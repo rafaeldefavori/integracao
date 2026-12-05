@@ -140,11 +140,11 @@ def guard_clinical(c, exam):
         conflict("Há conteúdo técnico ou patologista atribuído ao exame.")
 
 
-def validate_reserved(c):
-    for table, key, name, label in [
-        ("T_Pacientes", "No_Paciente", "Nome_Paciente", "paciente"),
-        ("T_Medicos", "No_Medico", "Nome_Medico", "médico"),
-    ]:
+def validate_reserved(c, *, reset_doctor=False):
+    cadastros=[("T_Pacientes", "No_Paciente", "Nome_Paciente", "paciente")]
+    if reset_doctor:
+        cadastros.append(("T_Medicos", "No_Medico", "Nome_Medico", "médico"))
+    for table, key, name, label in cadastros:
         row = c.execute(f"SELECT {name} FROM dbo.{table} WITH (HOLDLOCK) WHERE {key}=0").fetchone()
         if not row or (row[0] or "").strip().casefold() != "reservado":
             conflict(f"Confira o cadastro de {label} 0 (Reservado) na homologação.")
@@ -165,27 +165,39 @@ def association_order(c,origin,item,patient,mv):
 
 
 def available_exams(c,patient,search,before=None,exact=False):
-    # O número reservado só aparece pela identificação completa da etiqueta.
-    where=["e.Data_Saida IS NULL", "(e.No_Paciente=? OR (e.No_Paciente=0 AND e.Id_Exame=?))",
-           "LEN(e.Id_Exame) IN (8,9) AND e.Id_Exame LIKE '[A-Z]%' AND SUBSTRING(e.Id_Exame,2,9) NOT LIKE '%[^0-9]%'"]
+    # A pesquisa numérica abrange os prefixos do próprio paciente. A ficha 0 exige código completo.
+    where=["(e.No_Paciente=? OR (e.No_Paciente=0 AND e.Id_Exame=?))",
+           "LEN(e.Id_Exame) IN (8,9) AND e.Id_Exame LIKE '[A-Z]%' AND SUBSTRING(RTRIM(e.Id_Exame),2,9) NOT LIKE '%[^0-9]%'"]
     params=[patient,search]
     if search:
-        where.append("e.Id_Exame=?" if exact else "e.Id_Exame LIKE ?")
-        params.append(search if exact else search+"%")
+        if exact and not search.isdigit():
+            where.append("e.Id_Exame=?")
+            params.append(search)
+        else:
+            where.append("RTRIM(e.Id_Exame) LIKE ?" if exact else "e.Id_Exame LIKE ?")
+            params.append(("[A-Z]" if search.isdigit() else "")+search+("" if exact else "%"))
     if before:
         where.append("e.Id_Exame<?")
         params.append(before)
-    for table,col in (("T_Arq_Exames","Id_Exame"),("t_pedidos_ame2","iap_id_exame"),
-                      ("T_Tasy_Exames_Vinculo","Id_Exame"),("T_Unimed_Exames_Vinculo","IdExame"),
-                      ("IntegradorExameAssociado","exame")):
-        where.append(f"NOT EXISTS(SELECT 1 FROM dbo.{table} l WHERE l.{col}=e.Id_Exame)")
+    checks=["WHEN e.Data_Saida IS NOT NULL THEN N'O exame já tem data de saída.'"]
+    for table,col,reason in (
+            ("T_Arq_Exames","Id_Exame","O exame está arquivado."),
+            ("t_pedidos_ame2","iap_id_exame","O exame já está vinculado a um pedido Salutem."),
+            ("T_Tasy_Exames_Vinculo","Id_Exame","O exame já está vinculado a uma prescrição Tasy."),
+            ("T_Unimed_Exames_Vinculo","IdExame","O exame já está vinculado a um material Unimed."),
+            ("IntegradorExameAssociado","exame","O exame já está associado a outro item.")):
+        checks.append(f"WHEN EXISTS(SELECT 1 FROM dbo.{table} l WHERE l.{col}=e.Id_Exame) THEN N'{reason}'")
     if c.execute("SELECT COL_LENGTH('dbo.T_Exames','id_tasy_prescricao')").fetchval() is not None:
-        where.append("COALESCE(NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(128),e.id_tasy_prescricao))),''),'0')='0'")
-    return records(c.execute("""SELECT TOP (31) RTRIM(e.Id_Exame) AS exame,e.Data_Exame AS data,
-        t.Nome_Tipo_Exame AS tipo,m.Nome_Medico AS medico,CASE WHEN e.No_Paciente=0 THEN 1 ELSE 0 END AS reservado
-        FROM dbo.T_Exames e LEFT JOIN dbo.T_Tipos_Exame t ON t.No_Tipo_Exame=e.No_Tipo_Exame
-        LEFT JOIN dbo.T_Medicos m ON m.No_Medico=e.No_Medico WHERE """+" AND ".join(where)+
-        " ORDER BY e.Id_Exame DESC",*params))
+        checks.append("""WHEN COALESCE(NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(128),e.id_tasy_prescricao))),''),'0')<>'0'
+            THEN N'O exame já está vinculado a uma prescrição Tasy.'""")
+    if not exact:
+        where.append("situacao.motivo IS NULL")
+    return records(c.execute(f"""SELECT TOP (31) UPPER(RTRIM(e.Id_Exame)) AS exame,e.Data_Exame AS data,
+        t.Nome_Tipo_Exame AS tipo,m.Nome_Medico AS medico,CASE WHEN e.No_Paciente=0 THEN 1 ELSE 0 END AS reservado,
+        situacao.motivo FROM dbo.T_Exames e LEFT JOIN dbo.T_Tipos_Exame t ON t.No_Tipo_Exame=e.No_Tipo_Exame
+        LEFT JOIN dbo.T_Medicos m ON m.No_Medico=e.No_Medico
+        CROSS APPLY (SELECT CASE {' '.join(checks)} END AS motivo) situacao
+        WHERE {' AND '.join(where)} ORDER BY e.Id_Exame DESC""",*params))
 
 
 def fill_reserved(c,origin,item,exam,patient,unit,order,mv):
@@ -205,10 +217,11 @@ def fill_reserved(c,origin,item,exam,patient,unit,order,mv):
         payment=int(config[0] or 0)
     except ValueError:
         conflict("Confira a origem de pagamento configurada.")
-    doctor=config[2] if mv else c.execute("""SELECT CASE WHEN COUNT(*)=1 THEN MAX(No_Medico) END FROM dbo.T_Medicos
-        WHERE No_Medico>0 AND LTRIM(RTRIM(Nome_Medico)) COLLATE Latin1_General_CI_AI=LTRIM(RTRIM(?))""",order.medico).fetchval()
-    if doctor and not c.execute("SELECT 1 FROM dbo.T_Medicos WHERE No_Medico=?",doctor).fetchone():
-        conflict("O médico configurado não está cadastrado no IAP.")
+    if mv:
+        doctor=c.execute("SELECT No_Medico FROM dbo.T_Medicos WITH(HOLDLOCK) WHERE No_Medico=? AND No_Medico>0",config[2]).fetchval()
+    else:
+        doctor=c.execute("""SELECT CASE WHEN COUNT(*)=1 THEN MAX(No_Medico) END FROM dbo.T_Medicos WITH(HOLDLOCK)
+            WHERE No_Medico>0 AND LTRIM(RTRIM(Nome_Medico)) COLLATE Latin1_General_CI_AI=LTRIM(RTRIM(?))""",order.medico).fetchval()
     if payment and not c.execute("SELECT 1 FROM dbo.T_Origens_Pagto WHERE Id_Origem_Pagto=?",payment).fetchone():
         conflict("A origem de pagamento configurada não está cadastrada no IAP.")
     clinical="\n".join(v for v in (order.procedimento if mv else None,order.clinica) if v) or None
@@ -254,6 +267,8 @@ def associate(c,origin,item,exam,patient,reserved,unit,user,mv):
         conflict("O item já tem um exame associado.")
     active_exam(c,exam)
     choices=available_exams(c,patient,exam,exact=True)
+    if choices and choices[0]["motivo"]:
+        conflict(choices[0]["motivo"])
     if not choices or bool(choices[0]["reservado"])!=reserved:
         conflict("O exame não está mais disponível para este paciente e item. Atualize a pesquisa.")
     unit_ok(c,unit)
@@ -354,7 +369,7 @@ def unlink(c, origin, item, exam, reason, user, mv=False):
     if not proof:
         conflict("Paciente ou dados da reserva não correspondem ao pedido. Confira o vínculo antes de limpar.")
     guard_clinical(c, exam)
-    validate_reserved(c)
+    validate_reserved(c,reset_doctor=True)
     c.execute("""UPDATE dbo.T_Exames SET No_Paciente=0,No_Medico=0,No_Convenio=NULL,
         Procedencia=NULL,Local_Entrega=NULL,Data_Entrada=NULL,unidade_entrada=NULL,unidade_execucao=NULL,
         codigo_convenio=NULL,id_fonte_pagadora=NULL,fonte_pagadora=NULL,

@@ -345,6 +345,8 @@ class SQLTests(unittest.TestCase):
             for n,pat in [(1,13),(2,0),(3,13),(4,13),(5,13),(6,13)]:
                 c.execute("""INSERT T_Exames(Id_Exame,No_Paciente,No_Medico,Tipo_Convenio,Data_Exame,No_Tipo_Exame,
                           unidade_reserva,Procedencia) VALUES(?,?,0,17,'20261201',3,1,'Prévia')""",'B268810'+str(n),pat)
+            c.execute("UPDATE T_Exames SET Id_Exame=N'B2688101 ',No_Medico=23 WHERE Id_Exame='B2688101'")
+            c.execute("INSERT T_Arq_Exames(Id_Exame,No_Paciente) VALUES('B2688199',13),('B2688198',0)")
             c.execute("UPDATE T_Exames SET Data_Saida=GETDATE() WHERE Id_Exame='B2688103'")
             c.execute("INSERT T_Tasy_Exames_Vinculo(ID_EXAME) VALUES('B2688104')")
             c.execute("INSERT T_Exames_Anato(Id_Exame,Dados_Clinicos) VALUES('B2688101',N'Ficha existente')")
@@ -374,6 +376,14 @@ class SQLTests(unittest.TestCase):
         self.assertNotIn('B2688102',search(7,28101,'B26881'))
         self.assertEqual(search(7,28101,'b2688102'),{'B2688102'})
         self.assertFalse(search(7,28101,'B2688103') or search(7,28101,'B2688104'))
+        self.assertIn('B2688101',search(185,items[0]))
+        self.assertEqual(search(185,items[0],'2688101'),{'B2688101'})
+        self.assertFalse(search(185,items[0],'2688102'))  # Ficha 0 requer a letra e o número completo.
+        for number,reason in [('B2688103','saída'),('2688104','Tasy'),('2688199','arquivado')]:
+            result=main.existing_exams(185,items[0],13,'operador',number)
+            self.assertEqual(result['items'],[])
+            self.assertIn(reason,result['indisponiveis'][0]['motivo'])
+        self.assertEqual(main.existing_exams(185,items[0],13,'operador','B2688198')['indisponiveis'],[])
         own=body(7,28101,'B2688101')
         with self.assertRaises(HTTPException):
             main.associate_exam(own.model_copy(update={'paciente':14}),'operador')
@@ -386,6 +396,15 @@ class SQLTests(unittest.TestCase):
             self.assertEqual(tuple(c.execute("""SELECT No_Paciente,unidade_reserva,CONVERT(nvarchar(100),Dados_Clinicos)
                 FROM T_Exames e JOIN T_Exames_Anato a ON a.Id_Exame=e.Id_Exame WHERE e.Id_Exame=?""",own.exame).fetchone()),
                              (13,1,'Ficha existente'))
+        mv_own=body(185,items[2],own.exame)
+        main.associate_exam(mv_own,'operador')
+        with transaction() as c:
+            self.assertEqual(c.execute('SELECT No_Medico FROM T_Exames WHERE Id_Exame=?',own.exame).fetchval(),23)
+        detach(mv_own)
+        # Uma descrição legada do médico 0 e um padrão sem cadastro não impedem a associação.
+        with transaction() as c:
+            c.execute("UPDATE t_config_integracoes SET NO_MEDICO_PADRAO=94981 WHERE id_origem_int=185")
+            c.execute("UPDATE T_Medicos SET Nome_Medico=N'A informar' WHERE No_Medico=0")
         reserved=body(185,items[0],'B2688102',True)
         with self.assertRaises(HTTPException):
             main.associate_exam(reserved.model_copy(update={'reservado':False}),'operador')
@@ -394,7 +413,7 @@ class SQLTests(unittest.TestCase):
             marker=c.execute('SELECT origem,item,exame,paciente,reservado FROM IntegradorExameAssociado WHERE exame=?',reserved.exame).fetchone()
             self.assertIsNotNone(marker)
             self.assertEqual(tuple(marker),(185,items[0],reserved.exame,13,True))
-            self.assertEqual(c.execute('SELECT No_Paciente FROM T_Exames WHERE Id_Exame=?',reserved.exame).fetchval(),13)
+            self.assertEqual(tuple(c.execute('SELECT No_Paciente,No_Medico FROM T_Exames WHERE Id_Exame=?',reserved.exame).fetchone()),(13,0))
         main.associate_exam(reserved,'operador')
         queue=main.orders('operador',185,'todos','',1,None,None,None,'pedido',True)
         self.assertEqual(len(queue['items']),43)
@@ -415,6 +434,7 @@ class SQLTests(unittest.TestCase):
             self.assertEqual(tuple(c.execute("SELECT No_Paciente,Procedencia,unidade_reserva FROM T_Exames WHERE Id_Exame=?",reserved.exame).fetchone()),
                              (0,'Prévia',1))
             self.assertIsNone(c.execute("SELECT CONVERT(nvarchar(max),Dados_Clinicos) FROM T_Exames_Anato WHERE Id_Exame=?",reserved.exame).fetchval())
+            c.execute("UPDATE T_Medicos SET Nome_Medico=N'Reservado' WHERE No_Medico=0")
         # Dois materiais em origens diferentes concorrem pela mesma ficha.
         race=[body(7,28102,'B2688105'),body(185,items[1],'B2688105')]
         def link(b):

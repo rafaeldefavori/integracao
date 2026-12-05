@@ -50,10 +50,16 @@ def run():
    elif path=='/api/unimed/85/pedidos/41/pacientes':
     data={'candidatos':[dict(noPaciente=13,nome='Paciente Unimed',nascimento='2000-02-01',sexo=1,classificacao='OK',criterio='nomeData')]}
    elif path=='/api/exames/disponiveis':
-    data={'items':[dict(exame='B2611999',tipo='Anatomopatológico',data='2026-12-01',reservado=True)] if q.get('busca')==['B2611999'] else [],'proxima':False}
+    number=q.get('busca',[''])[0]
+    records={'B2611999':dict(exame='B2611999',reservado=True),'2611998':dict(exame='B2611998',reservado=False)}
+    own=records['2611998']
+    row=records.get(number,own if not number else None)
+    data={'items':[{**row,'tipo':'Anatomopatológico','data':'2026-12-01'}] if row else [],'proxima':False,
+          'indisponiveis':[dict(exame=number,motivo='O exame já tem data de saída.')] if number=='B2611997' else []}
    elif path=='/api/exames/associar':
-    assert body==dict(origem=85,item='82',unidade=2,exame='B2611999',paciente=13,reservado=True)
-    session['linked_mv']={'82':'B2611999'};data={'exame':'B2611999'}
+    number,reserved={'82':('B2611999',True),'83':('B2611998',False)}[body['item']]
+    assert body==dict(origem=85,item=body['item'],unidade=2,exame=number,paciente=13,reservado=reserved)
+    session.setdefault('linked_mv',{})[body['item']]=number;data={'exame':number}
    elif path=='/api/unimed/85/pedidos/41/conferir':
     assert req.method=='POST' and body['paciente']==13 and body['anterior']==session.get('mv_patient',0)
     session['mv_patient']=13;session['mv_confirm']=True;data={'conferido':True}
@@ -485,6 +491,18 @@ def run():
   expect(dialog).to_contain_text('paciente 0 (Reservado)')
   dialog.get_by_role('button',name='Confirmar associação').click()
   expect(second).to_contain_text('B2611999')
+  third=page.locator('#linhas tr[data-item="83"]')
+  third.get_by_role('button',name='Associar exame existente').click()
+  expect(dialog.get_by_role('button',name='Selecionar B2611998')).to_be_visible()
+  dialog.get_by_label('Número do exame').fill('B2611997')
+  dialog.get_by_role('button',name='Pesquisar',exact=True).click()
+  expect(dialog).to_contain_text('O exame já tem data de saída.')
+  dialog.get_by_label('Número do exame').fill('2611998')
+  dialog.get_by_role('button',name='Pesquisar',exact=True).click()
+  dialog.get_by_role('button',name='Selecionar B2611998').click()
+  expect(dialog).to_contain_text('O exame já pertence a este paciente')
+  dialog.get_by_role('button',name='Confirmar associação').click()
+  expect(third).to_contain_text('B2611998')
   expect(mvrow).to_contain_text('B2660001')
   page.get_by_role('button',name='Controle de etiquetas').click()
   expect(page.locator('#titulo-fila')).to_have_text('Controle de etiquetas')

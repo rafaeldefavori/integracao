@@ -568,7 +568,7 @@ async function existingExamDialog(r) {
   search.maxLength=9;
   const submit=dom('button','Pesquisar'); submit.type='submit'; form.append(submit);
   const results=dom('div'); results.setAttribute('aria-live','polite');
-  out.append(form,dom('p','Para localizar uma ficha do paciente 0 (Reservado), digite ou leia o número completo.','muted'),results);
+  out.append(form,dom('p','Os exames em aberto deste paciente aparecem abaixo. Pesquise com ou sem a letra inicial. Para uma ficha do paciente 0 (Reservado), informe o código completo com a letra.','muted'),results);
   async function list(before) {
     const value=search.value.trim().toUpperCase();
     if (!/^[A-Z0-9]{0,9}$/.test(value)) throw new Error('Confira o número do exame.');
@@ -593,7 +593,13 @@ async function existingExamDialog(r) {
       }));
       results.append(line);
     }
-    if (!data.items.length) results.append(dom('p','Nenhum exame disponível para esta pesquisa.'));
+    for (const exam of data.indisponiveis || []) {
+      results.append(dom('p',exam.exame+' · '+exam.motivo));
+    }
+    if (!data.items.length && !data.indisponiveis?.length) {
+      results.append(dom('p',value?'Nenhum exame disponível com esse número para o cadastro IAP #'+r.noPaciente+'.':
+        'Nenhum exame em aberto disponível para o cadastro IAP #'+r.noPaciente+'.'));
+    }
     if (data.proxima) results.append(button('Próximos exames',()=>list(data.items.at(-1).exame)));
   }
   form.onsubmit=e=>{e.preventDefault();action(()=>list());};

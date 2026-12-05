@@ -353,8 +353,20 @@ def existing_exams(origem: Positive,item: Item,paciente: Positive,user: User,
         order=operations.association_order(c,origem,item,paciente,mv)
         if (order.exame or "").strip():
             conflict("O item já tem um exame associado.")
-        rows=operations.available_exams(c,paciente,busca.upper(),antes)
-        return {"items":rows[:30],"proxima":len(rows)>30}
+        number=busca.upper()
+        rows=operations.available_exams(c,paciente,number,antes)
+        blocked=[]
+        if not rows and antes is None and re.fullmatch(r"[A-Z]?[0-9]{7,8}",number):
+            matches=operations.available_exams(c,paciente,number,exact=True)
+            blocked=[{"exame":r["exame"],"motivo":r["motivo"]} for r in matches if r["motivo"]]
+            if not matches:
+                clause="RTRIM(Id_Exame) LIKE ?" if number.isdigit() else "Id_Exame=?"
+                pattern="[A-Z]"+number if number.isdigit() else number
+                blocked=records(c.execute(f"""SELECT UPPER(RTRIM(Id_Exame)) AS exame,N'O exame está arquivado.' AS motivo
+                    FROM dbo.T_Arq_Exames WHERE No_Paciente=? AND {clause} ORDER BY Id_Exame DESC""",paciente,pattern))
+            else:
+                rows=[r for r in matches if not r["motivo"]]
+        return {"items":rows[:30],"proxima":len(rows)>30,"indisponiveis":blocked}
 
 
 @app.post("/api/exames/associar")
