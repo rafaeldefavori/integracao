@@ -189,6 +189,7 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
         CASE WHEN v.NoPaciente IS NOT NULL THEN 1 ELSE ident.total END AS correspondencias,
         CASE WHEN p.iap_entregue=1 OR p.iap_data_entrega IS NOT NULL THEN 1 ELSE 0 END AS enviado,
         ultima.solicitada AS etiquetaSolicitadaEm,ultima.usuario AS etiquetaSolicitadaPor,
+        ultima.reimpressao AS etiquetaReimpressao,ultima.motivo_reimpressao AS etiquetaMotivo,
         CASE WHEN ultima.confirmada IS NULL THEN CONVERT(varchar(36),ultima.lote) END AS etiquetaLotePendente,
         impressa.confirmada AS etiquetaImpressaEm,impressa.usuario AS etiquetaImpressaPor,
         cancelado.motivo AS motivoCancelamento,cancelado.usuario AS canceladoPor,cancelado.em_utc AS canceladoEmUtc,
@@ -198,7 +199,8 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
         COALESCE(e.unidade_execucao,a.unidade_execucao) AS execucao
       FROM pagina k JOIN dbo.t_pedidos_ame2 p ON p.id_origem_int=k.id_origem_int AND p.id_item_pedido=k.id_item_pedido
       """+laudos.EXAM_AND_PATIENT_JOINS+f"""
-      OUTER APPLY (SELECT TOP (1) et.lote,et.solicitada,et.confirmada,et.usuario FROM dbo.IntegradorEtiqueta et
+      OUTER APPLY (SELECT TOP (1) et.lote,et.solicitada,et.confirmada,et.usuario,et.reimpressao,et.motivo_reimpressao
+          FROM dbo.IntegradorEtiqueta et
           WHERE {label_match} ORDER BY et.solicitada DESC,et.lote DESC) ultima
       {printed_join}
       LEFT JOIN dbo.IntegradorPedidoCancelado cancelado ON cancelado.origem=k.id_origem_int AND cancelado.item=k.id_item_pedido
@@ -331,9 +333,11 @@ def history(user: User, origem: Positive, item: Item):
             FROM dbo.IntegradorEvento WHERE origem=? AND item=?
             UNION ALL SELECT N'CANCELAMENTO DO PEDIDO',exame,NULL,usuario,motivo,em_utc
             FROM dbo.IntegradorPedidoCancelado WHERE origem=? AND item=?
-            UNION ALL SELECT 'ETIQUETA SOLICITADA',exame,NULL,usuario,NULL,solicitada
+            UNION ALL SELECT CASE WHEN reimpressao=1 THEN N'REIMPRESSÃO SOLICITADA' ELSE N'ETIQUETA SOLICITADA' END,
+                exame,NULL,usuario,motivo_reimpressao,solicitada
             FROM dbo.IntegradorEtiqueta WHERE origem=? AND item=?
-            UNION ALL SELECT 'ETIQUETA CONFIRMADA',exame,NULL,usuario,NULL,confirmada
+            UNION ALL SELECT CASE WHEN reimpressao=1 THEN N'REIMPRESSÃO CONFIRMADA' ELSE N'ETIQUETA CONFIRMADA' END,
+                exame,NULL,usuario,motivo_reimpressao,confirmada
             FROM dbo.IntegradorEtiqueta WHERE origem=? AND item=? AND confirmada IS NOT NULL
             UNION ALL SELECT CASE WHEN execucao IS NOT NULL THEN N'SIMULAÇÃO AGENDADA' WHEN simulado=1 THEN N'SIMULAÇÃO DE ENVIO' ELSE N'ENVIO DE LAUDO' END,
                 exame,NULL,usuario,detalhe,criado
@@ -344,14 +348,26 @@ def history(user: User, origem: Positive, item: Item):
 
 
 
-class LabelRun(BaseModel):
+class LabelReason(BaseModel):
+    motivo: str | None = Field(default=None,max_length=200)
+
+    @field_validator("motivo")
+    @classmethod
+    def trim_reason(cls, value):
+        reason = (value or "").strip()
+        if len(reason.encode("utf-16-le")) > 400:
+            raise ValueError("Use até 200 caracteres no motivo da reimpressão.")
+        return reason or None
+
+
+class LabelRun(LabelReason):
     origem: Positive
     pedidos: list[Binding] = Field(min_length=1,max_length=500)
     layout: labels.Layout
     novasVias: list[Item] | None = Field(default=None,max_length=500)
 
 
-class Confirmation(BaseModel):
+class Confirmation(LabelReason):
     lote: UUID
     origem: Positive
     item: Item | None = None
@@ -371,22 +387,25 @@ def label_run(body: LabelRun, user: User):
         origin_ok(c,body.origem)
         lock_source(c,body.origem)
         slots = ",".join("?" for _ in expected)
-        orders = f"""FROM dbo.t_pedidos_ame2 p WITH (UPDLOCK,HOLDLOCK) WHERE p.id_origem_int=?
-            AND p.id_item_pedido IN ({slots}) AND (p.iap_status IS NULL OR p.iap_status<>N'CANCELADO')"""
-        actual = c.execute("SELECT id_item_pedido,LTRIM(RTRIM(iap_id_exame)) " + orders,
-                           body.origem, *expected).fetchall()
-        if dict(actual) != expected:
+        orders = f"""FROM dbo.t_pedidos_ame2 p WITH (UPDLOCK,HOLDLOCK)
+            CROSS APPLY (SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.IntegradorEtiqueta et
+                WHERE et.origem=p.id_origem_int AND et.item=p.id_item_pedido AND et.exame=p.iap_id_exame
+                AND et.cancelada IS NULL) THEN 1 ELSE 0 END AS reimpressao) v
+            WHERE p.id_origem_int=? AND p.id_item_pedido IN ({slots})
+              AND (p.iap_status IS NULL OR p.iap_status<>N'CANCELADO')"""
+        actual = c.execute("SELECT p.id_item_pedido,LTRIM(RTRIM(p.iap_id_exame)),v.reimpressao "+orders,
+                           body.origem,*expected).fetchall()
+        if {item:exam for item,exam,_ in actual} != expected:
             conflict("O vínculo para impressão mudou. Atualize a lista.")
-        if body.novasVias is not None:
-            previous = c.execute("SELECT p.id_item_pedido "+orders+""" AND EXISTS (
-                SELECT 1 FROM dbo.IntegradorEtiqueta et WHERE et.origem=p.id_origem_int
-                AND et.item=p.id_item_pedido AND et.exame=p.iap_id_exame AND et.cancelada IS NULL)""",
-                body.origem,*expected).fetchall()
-            if any(r[0] not in body.novasVias for r in previous):
-                conflict("Outra emissão já foi registrada. Atualize a fila e confira a etiqueta antes de gerar uma nova via.")
-        c.execute("""INSERT dbo.IntegradorEtiqueta(lote,origem,item,exame,usuario)
-                     SELECT ?,id_origem_int,id_item_pedido,LTRIM(RTRIM(iap_id_exame)),? """ + orders,
-                  run_id, user, body.origem, *expected)
+        repeats = {item for item,_,again in actual if again}
+        if body.novasVias is not None and not repeats.issubset(body.novasVias):
+            conflict("Outra emissão já foi registrada. Atualize a fila e confira a etiqueta antes de gerar uma nova via.")
+        if repeats and not body.motivo:
+            raise HTTPException(422,"Informe o motivo da reimpressão.")
+        c.execute("""INSERT dbo.IntegradorEtiqueta(lote,origem,item,exame,usuario,reimpressao,motivo_reimpressao)
+            SELECT ?,p.id_origem_int,p.id_item_pedido,LTRIM(RTRIM(p.iap_id_exame)),?,v.reimpressao,
+                CASE WHEN v.reimpressao=1 THEN CONVERT(nvarchar(200),?) END """+orders,
+            run_id,user,body.motivo,body.origem,*expected)
     return Response(contents,media_type="application/pdf",
                     headers={"X-Lote":run_id,"Content-Disposition":"attachment; filename=etiquetas.pdf"})
 
@@ -402,15 +421,34 @@ def confirm_labels(body: Confirmation, user: User):
         if body.item is not None:
             selection+=" AND item=?"
             args.append(body.item)
-        rows=c.execute("""SELECT l.cancelada,l.exame,p.iap_id_exame,p.iap_status
+        rows=c.execute("""SELECT l.cancelada,l.exame,p.iap_id_exame,p.iap_status,
+                l.confirmada,l.reimpressao,l.motivo_reimpressao
             FROM dbo.IntegradorEtiqueta l WITH (UPDLOCK,HOLDLOCK)
             LEFT JOIN dbo.t_pedidos_ame2 p WITH (UPDLOCK,HOLDLOCK)
               ON p.id_origem_int=l.origem AND p.id_item_pedido=l.item
             WHERE """+selection,*args).fetchall()
         if not rows or any(row[0] or row[1]!=(row[2] or "").strip() or (row[3] or "").strip().upper()=="CANCELADO" for row in rows):
             conflict("Lote de impressão inválido ou exame desassociado.")
-        c.execute("""UPDATE dbo.IntegradorEtiqueta SET confirmada=SYSUTCDATETIME()
-            WHERE """+selection+" AND confirmada IS NULL",*args)
+        if not body.motivo and any(r.reimpressao and r.confirmada is None and not r.motivo_reimpressao for r in rows):
+            raise HTTPException(422,"Informe o motivo da reimpressão.")
+        c.execute("""DECLARE @novas TABLE (item bigint,exame nvarchar(9),usuario nvarchar(20),
+                em_utc datetime2(3),motivo nvarchar(200));
+            UPDATE dbo.IntegradorEtiqueta SET confirmada=SYSUTCDATETIME(),
+                motivo_reimpressao=CASE WHEN reimpressao=1 THEN COALESCE(motivo_reimpressao,?) END
+            OUTPUT inserted.item,inserted.exame,inserted.usuario,inserted.confirmada,inserted.motivo_reimpressao INTO @novas
+            WHERE """+selection+""" AND confirmada IS NULL;
+            IF EXISTS (SELECT 1 FROM @novas WHERE motivo IS NOT NULL)
+            BEGIN
+                DECLARE @ultimo bigint;
+                SELECT @ultimo=ISNULL(MAX(id_alteracao),0) FROM dbo.T_log_caderno WITH (TABLOCKX,HOLDLOCK);
+                INSERT dbo.T_log_caderno(id_alteracao,id_exame,usuario,data,anterior,alteracao)
+                SELECT @ultimo+ROW_NUMBER() OVER(ORDER BY item),exame,usuario,
+                    CONVERT(datetime2(3),(em_utc AT TIME ZONE 'UTC') AT TIME ZONE 'E. South America Standard Time'),
+                    N'',N'Reimpressão de etiqueta. Motivo: '+motivo
+                FROM @novas WHERE motivo IS NOT NULL;
+            END""",body.motivo,*args)
+        while c.nextset():
+            pass
     return {"confirmado":True}
 
 class SimulateReport(Binding, extra="forbid"):

@@ -420,7 +420,7 @@ async function details(r) {
     const list=show('Histórico do pedido','Pedido '+r.item);
     for(const ev of rows) {
       const block=dom('div',null,'section');
-      const when=new Date(ev.data.replace(/Z$/,'')+'Z').toLocaleString('pt-BR');
+      const when=importTime(ev.data);
       block.append(dom('strong',ev.operacao+(ev.exame?' · '+ev.exame:'')),dom('small',when+' · '+ev.usuario,'muted'));
       if(ev.unidade!=null) block.append(dom('div',unitName(ev.unidade)));
       if(ev.motivo) block.append(dom('p',ev.motivo));list.append(block);
@@ -657,8 +657,25 @@ $('fechar').onclick=()=>$('dialogo').close();
 $('dialogo').oncancel=e=>{if(state.saving)e.preventDefault();};
 start().catch(e=>say(e.message,true));
 
-async function recordPrint(lote,item) {
+function reprintReason(parent) {
+  const label=dom('label','Motivo da reimpressão');
+  const input=dom('textarea');
+  input.required=true; input.maxLength=200; input.rows=2;
+  label.append(input); parent.append(label);
+  return input;
+}
+function readReprintReason(input) {
+  if (!input) return null;
+  const value=input.value.trim();
+  if (!value) {
+    input.focus();
+    throw new Error('Informe o motivo da reimpressão.');
+  }
+  return value;
+}
+async function recordPrint(lote,item,motivo) {
   const payload={origem:source(),lote};
+  if (motivo) payload.motivo=motivo;
   if (item!=null) payload.item=item;
   await api('api/etiquetas/confirmar','POST',payload);
   $('dialogo').close();
@@ -668,13 +685,17 @@ async function recordPrint(lote,item) {
 }
 function confirmLabelDialog(r) {
   const out=show('Confirmar etiqueta',r.exame+' · Pedido '+r.item);
-  out.append(dom('p','Confira a etiqueta física do exame '+r.exame+' gerada em '+importTime(r.etiquetaSolicitadaEm)+'.'),
-    button('Confirmar impressão desta etiqueta',()=>recordPrint(r.etiquetaLotePendente,r.item),'primary'));
+  out.append(dom('p','Confira a etiqueta física do exame '+r.exame+' gerada em '+importTime(r.etiquetaSolicitadaEm)+'.'));
+  if (r.etiquetaMotivo) out.append(fields([['Motivo da reimpressão',r.etiquetaMotivo]]));
+  const reason=r.etiquetaReimpressao && !r.etiquetaMotivo ? reprintReason(out) : null;
+  out.append(button('Confirmar impressão desta etiqueta',()=>recordPrint(r.etiquetaLotePendente,r.item,readReprintReason(reason)),'primary'));
 }
 function labelDialog(rows) {
   const out=show('Imprimir etiquetas',rows.length+' exame(s) · Data Matrix');
   const repeats=rows.filter(r=>r.etiquetaSolicitadaEm);
-  if (repeats.length) out.append(dom('p','Já foi gerado um PDF para '+repeats.map(r=>r.exame).join(', ')+'. Ao continuar, você emitirá uma nova via.'));
+  if (repeats.length) out.append(dom('p','Nova via para '+repeats.map(r=>r.exame).join(', ')+'.'+
+    (repeats.length>1?' O mesmo motivo será registrado nesses exames.':'')));
+  const reason=repeats.length ? reprintReason(out) : null;
   const grid=dom('div',null,'dialog-fields'), ml=dom('label','Impressora / modelo'), model=dom('select');
   for (const [v,k] of [['0718','Folha A4 · 0718 · 7 × 18'],['0925','Folha A4 · 0925 · 9 × 25'],['zebra','Zebra TLP2844 · rolo de 3 colunas']]) model.append(new Option(k,v));
   ml.append(model);grid.append(ml);out.append(grid);
@@ -706,6 +727,7 @@ function labelDialog(rows) {
   model.onchange=restore; model.value=localStorage.getItem('iap-modelo-etiqueta')||'0718'; restore();
   out.append(paper);
   out.append(button(repeats.length?'Gerar PDF com nova via':'Gerar PDF',async()=>{
+    const motivo=readReprintReason(reason);
     const layout={modelo:model.value};
     if (model.value === 'zebra') layout.rotacao_zebra = Number(orientation.value);
     for (const [k,input] of Object.entries(inputs)) {
@@ -713,7 +735,7 @@ function labelDialog(rows) {
       layout[k]=Number(input.value);
     }
     const response=await fetch('api/etiquetas',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({origem:source(),pedidos:rows.map(binding),layout,novasVias:repeats.map(r=>r.item)})});
+      body:JSON.stringify({origem:source(),pedidos:rows.map(binding),layout,novasVias:repeats.map(r=>r.item),motivo})});
     if(!response.ok) {
       if(response.status===401)loginScreen();
       const data=await response.json();

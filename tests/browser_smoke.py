@@ -80,12 +80,18 @@ def run():
    elif path=='/api/unidade':
     assert body['anterior'] is None;session[body['etapa']]=body['unidade'];data={}
    elif path=='/api/etiquetas':
-    assert body['layout']['rotacao_zebra']==270 and body['novasVias']==[]
+    if session.get('label_generated'):
+     assert body['novasVias']==['31'] and body['motivo']=='Impressão ilegível' and body['layout']['modelo']=='0925'
+     session['repeat_reason']=body['motivo']
+    else:
+     assert body['layout']['rotacao_zebra']==270 and body['novasVias']==[] and not body.get('motivo')
     session['label_generated']=True
     return r.fulfill(body=b'%PDF-mock',headers={'X-Lote':'synthetic','Content-Type':'application/pdf'})
    elif path=='/api/etiquetas/confirmar':
-    assert body=={'origem':7,'lote':'synthetic','item':'31'}
+    assert body==({'origem':7,'lote':'synthetic'} if session.get('repeat_reason') else {'origem':7,'lote':'synthetic','item':'31'})
     session['label_confirmed']=True; data={'confirmado':True}
+   elif path=='/api/historico':
+    data=[dict(operacao='REIMPRESSÃO CONFIRMADA',exame='B2600031',usuario='teste',data='2026-12-05T15:12:00',motivo=session['repeat_reason'])]
    elif path=='/api/laudos/preparar-simulacao': data={'simulado':True,'prontuario':'123'}
    elif path=='/api/laudos/simular':
     assert body['exame']=='B2600031' and body['cenario'] in ('positivo','negativo') and 'destino' not in body
@@ -222,6 +228,7 @@ def run():
   model.select_option('zebra')
   expect(orientation).to_have_value('90')
   expect(page.locator('#conteudo')).to_contain_text('103 × 19 mm')
+  expect(page.get_by_label('Motivo da reimpressão')).to_have_count(0)
   orientation.select_option('270')
   page.get_by_role('button',name='Gerar PDF').click()
   expect(page.get_by_role('button',name='Confirmar impressão')).to_be_visible()
@@ -243,6 +250,15 @@ def run():
   expect(orientation).to_have_value('270')
   model.select_option('0925')
   expect(orientation).to_be_hidden()
+  page.get_by_role('button',name='Gerar PDF com nova via').click()
+  expect(page.locator('#erro-dialogo')).to_contain_text('Informe o motivo')
+  page.get_by_label('Motivo da reimpressão').fill('Impressão ilegível')
+  page.get_by_role('button',name='Gerar PDF com nova via').click()
+  page.get_by_role('button',name='Confirmar impressão',exact=True).click()
+  row.get_by_role('button',name='Abrir').click()
+  page.get_by_role('button',name='Ver histórico').click()
+  expect(page.locator('#conteudo')).to_contain_text('Impressão ilegível')
+  expect(page.locator('#conteudo')).to_contain_text('12:12 · teste')
   page.locator('#fechar').click()
   page.get_by_role('button',name='Pedidos importados').click()
   page.get_by_role('button',name='Abrir').click()

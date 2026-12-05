@@ -114,6 +114,10 @@ class SQLTests(unittest.TestCase):
             VALUES(46,'CICLO','20261205','2026-12-06T02:58:40','2026-12-06T03:00:20');
             DECLARE @run bigint=SCOPE_IDENTITY();
             INSERT IntegradorImportacaoItem(execucao,item) VALUES(@run,501),(@run,504);""")
+        cur.execute((Path(__file__).resolve().parents[1]/"sql/002_operacao.sql").read_text())
+        cur.execute("""INSERT IntegradorEtiqueta(lote,origem,item,exame,usuario,solicitada,confirmada)
+            VALUES(NEWID(),7,964,'B2600964','operador','20261201','20261201'),
+                  ('99999999-0000-0000-0000-000000000964',7,964,'B2600964','operador','20261202',NULL);""")
         cur.execute(RESERVE_PROC);con.close()
         cls.env=patch.dict(os.environ,INTEGRACAO_ODBC=base+";Database=EXAMES2026");cls.env.start()
         schema.main();schema.main()
@@ -683,7 +687,7 @@ class SQLTests(unittest.TestCase):
         self.assertEqual([r["item"] for r in filtered],["1"])
         self.assertEqual(filtered[0]["etiquetaImpressaPor"],"operador")
         self.assertEqual([r["item"] for r in queue("impressas",dataPor="impressao")["items"]],["2","1"])
-        repeat=generate(request.model_copy(update={"pedidos":rows[:1],"novasVias":[1]}))
+        repeat=generate(request.model_copy(update={"pedidos":rows[:1],"novasVias":[1],"motivo":"Etiqueta danificada"}))
         self.assertTrue(queue("impressas",item=1)["items"][0]["etiquetaLotePendente"])
         with transaction() as c:
             c.execute("UPDATE t_pedidos_ame2 SET iap_id_exame=NULL WHERE id_origem_int=88 AND id_item_pedido=1")
@@ -691,3 +695,65 @@ class SQLTests(unittest.TestCase):
             main.confirm_labels(repeat,"operador")
         self.assertFalse(queue("impressas",item=1)["items"])
         self.assertEqual([e["operacao"] for e in main.history("operador",88,1)].count("ETIQUETA CONFIRMADA"),2)
+
+    def test_reprint_reason_audits_each_confirmed_exam_once(self):
+        from datetime import timedelta
+        from uuid import UUID
+        layout=main.labels.Layout(esquerda=7,topo=5,intervalo_x=2,intervalo_y=1,posicao=1)
+        items=[main.Binding(origem=7,item=i,exame=self.prepare(i)) for i in (961,962,963)]
+        reason="Rolo d'etiquetas danificado"
+        def request(rows,**opts):
+            return main.LabelRun(origem=7,pedidos=rows,layout=layout,**opts)
+        def generate(rows,user,**opts):
+            response=main.label_run(request(rows,**opts),user)
+            return main.Confirmation(origem=7,lote=UUID(response.headers["x-lote"]))
+        original=generate(items[:2],"operador")
+        main.confirm_labels(original,"operador")
+        with transaction() as c:
+            c.execute("INSERT T_Usuarios(Id_Usuario,ativo,p_reserva_exame) VALUES('impressao',1,1)")
+        for opts in ({}, {"novasVias":[961,962],"motivo":"  "}):
+            with self.assertRaises(HTTPException) as exc:
+                generate(items,"impressao",**opts)
+            self.assertEqual(exc.exception.status_code,422)
+        mixed=generate(items,"impressao",novasVias=[961,962],motivo=" "+reason+" ")
+        def audit():
+            with transaction() as c:
+                return c.execute("""SELECT log.id_exame,log.usuario,log.alteracao,log.data,l.confirmada
+                    FROM T_log_caderno log JOIN IntegradorEtiqueta l ON l.exame=log.id_exame
+                    WHERE l.lote=? ORDER BY log.id_exame""",str(mixed.lote)).fetchall()
+        self.assertEqual(audit(),[])
+        partial=mixed.model_copy(update={"item":961})
+        with self.assertRaises(HTTPException):
+            main.confirm_labels(partial,"operador")
+        main.confirm_labels(partial,"impressao")
+        self.assertEqual([r[0] for r in audit()],[items[0].exame])
+        main.confirm_labels(mixed,"impressao")
+        main.confirm_labels(mixed,"impressao")
+        rows=audit()
+        self.assertEqual([tuple(r)[:3] for r in rows],[(x.exame,"impressao","Reimpressão de etiqueta. Motivo: "+reason) for x in items[:2]])
+        for row in rows:
+            self.assertLess(abs(row[4]-timedelta(hours=3)-row[3]),timedelta(milliseconds=4))
+        for x in items:
+            events=[e for e in main.history("operador",7,x.item) if e["usuario"]=="impressao"]
+            self.assertEqual(len(events),2)
+            if x.item==963:
+                self.assertTrue(all(e["motivo"] is None for e in events))
+            else:
+                self.assertEqual({e["operacao"] for e in events},{"REIMPRESSÃO SOLICITADA","REIMPRESSÃO CONFIRMADA"})
+                self.assertTrue(all(e["motivo"]==reason for e in events))
+
+    def test_pending_reprint_before_migration_requests_reason_on_confirmation(self):
+        from uuid import UUID
+        self.prepare(964)
+        lot=main.Confirmation(origem=7,lote=UUID("99999999-0000-0000-0000-000000000964"))
+        row=main.orders("operador",7,"todos","",1,None,None,964)["items"][0]
+        self.assertTrue(row["etiquetaReimpressao"])
+        self.assertIsNone(row["etiquetaMotivo"])
+        with self.assertRaises(HTTPException) as exc:
+            main.confirm_labels(lot,"operador")
+        self.assertEqual(exc.exception.status_code,422)
+        main.confirm_labels(lot.model_copy(update={"motivo":"Falha no avanço"}),"operador")
+        main.confirm_labels(lot,"operador")
+        with transaction() as c:
+            self.assertEqual([r[0] for r in c.execute("SELECT alteracao FROM T_log_caderno WHERE id_exame='B2600964'")],
+                             ["Reimpressão de etiqueta. Motivo: Falha no avanço"])
