@@ -156,6 +156,19 @@ def salutem_import(origem: Positive,body: ImportSelection,user: User):
         return importador.manual_import(c,origem,body.itens,user)
 
 
+@app.get('/api/salutem/{origem}/pedidos/{item}')
+def salutem_order_detail(origem: Positive,item: Item,user: User):
+    with transaction() as c:
+        access(c,user)
+        origin_ok(c,origem,consulta=True)
+        # Algumas versões do Salutem possuem somente parte das colunas importadas.
+        rows=records(c.execute("SELECT * FROM dbo.t_pedidos_ame2 WHERE id_origem_int=? AND id_item_pedido=?",origem,item))
+        if not rows:
+            raise HTTPException(404,"Pedido não encontrado nesta origem.")
+        return {key.lower():str(value) if type(value) is int else value
+                for key,value in rows[0].items() if key.lower() in importador.FIELDS}
+
+
 @app.get("/api/pedidos")
 def orders(user: User, origem: Positive, status: Literal["abertos","reservados","pendentes","prontos","enviados","desassociados","falhas","cancelados","etiquetas_pendentes","etiquetas_impressas","todos"]="abertos",
            busca: str=Query("", max_length=80), pagina: int=Query(1, ge=1, le=100000),
@@ -874,10 +887,12 @@ def unimed_receipt_items(origem: Positive,pedido: Item,user: User):
     with transaction() as c:
         access(c,user)
         unimed.check_origin(c,origem)
-        rows=records(c.execute("""SELECT CONVERT(varchar(20),id_item_pedido) AS item,
-            CONVERT(varchar(20),codigo_pai) AS codigoPai,CONVERT(varchar(20),codigo) AS codigo,exame AS procedimento,
-            iap_conferido AS conferido,iap_status AS status,iap_id_exame AS exame,vinculo AS paciente
-            FROM dbo.IntegradorFilaUnimed WHERE id_origem_int=? AND pedido=? ORDER BY codigo_pai,codigo""",origem,pedido))
-        if not rows:
-            raise HTTPException(404,"Pedido não encontrado nesta origem.")
-        return rows
+        return unimed.receipt_items(c,origem,pedido)
+
+
+@app.get('/api/unimed/{origem}/pedidos/{pedido}/completo')
+def unimed_receipt_detail(origem: Positive,pedido: Item,user: User):
+    with transaction() as c:
+        access(c,user)
+        unimed.check_origin(c,origem)
+        return unimed.receipt_detail(c,origem,pedido)

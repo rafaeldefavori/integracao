@@ -203,6 +203,36 @@ def list_orders(c, origin, before, search, status):
     return dict(items=list(result.values()), proxima=len(rows)>PAGE)
 
 
+def receipt_items(c,origin,receipt):
+    rows=records(c.execute("""SELECT CONVERT(varchar(20),f.id_item_pedido) AS item,
+        CONVERT(varchar(20),f.codigo_pai) AS codigoPai,CONVERT(varchar(20),f.codigo) AS codigo,
+        f.exame AS procedimento,f.iap_conferido AS conferido,f.iap_status AS status,
+        f.iap_id_exame AS exame,f.vinculo AS paciente,m.Nome_Medico AS medicoIap
+        FROM dbo.IntegradorFilaUnimed f
+        LEFT JOIN dbo.T_Exames e ON e.Id_Exame=f.iap_id_exame
+        LEFT JOIN dbo.T_Arq_Exames a ON a.Id_Exame=f.iap_id_exame
+        LEFT JOIN dbo.T_Medicos m ON m.No_Medico=NULLIF(COALESCE(e.No_Medico,a.No_Medico),0)
+        WHERE f.id_origem_int=? AND f.pedido=? ORDER BY f.codigo_pai,f.codigo""",origin,receipt))
+    if not rows:
+        raise HTTPException(404,"Pedido não encontrado nesta origem.")
+    return rows
+
+
+def receipt_detail(c,origin,receipt):
+    row=c.execute("""SELECT r.Payload,p.recebido_utc,p.importado_utc,p.importado_por,p.conferido_utc,p.conferido_por
+        FROM dbo.IntegradorPedido p JOIN dbo.T_Unimed_Recebimentos r ON r.IdRecebimento=p.pedido
+        WHERE p.origem=? AND p.pedido=?""",origin,receipt).fetchone()
+    if not row:
+        raise HTTPException(404,"Pedido não encontrado nesta origem.")
+    data=json.loads(row.Payload,parse_int=str)
+    original={(i['codigoPai'],i['codigo']):i for i in data.pop('itens',[])}
+    items=receipt_items(c,origin,receipt)
+    for item in items:
+        item['dadosOrigem']=original.get((item['codigoPai'],item['codigo']),{})
+    return dict(dados=data,itens=items,recebidoEm=row.recebido_utc,importadoEm=row.importado_utc,
+                importadoPor=row.importado_por,conferidoEm=row.conferido_utc,conferidoPor=row.conferido_por)
+
+
 def order(c, origin, receipt, *, lock=False):
     hint = ' WITH(UPDLOCK,HOLDLOCK)' if lock else ''
     return one(c.execute(f"""SELECT r.NoPaciente,r.Payload,p.paciente_conferido FROM dbo.T_Unimed_Recebimentos r{hint}

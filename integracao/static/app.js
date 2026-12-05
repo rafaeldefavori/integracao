@@ -253,7 +253,7 @@ async function load(page = 1) {
   if (generation !== state.generation) return;
   state.rows = state.remote ? data.items.map(row => {
     const a = Object.fromEntries(Object.entries(row).map(([k,v])=>[k.toLowerCase(),v]));
-    return {item:String(a.id_item_pedido || ''),paciente:a.nm_paciente, nascimento:a.dt_nascimento,
+    return {dadosOrigem:a,item:String(a.id_item_pedido || ''),paciente:a.nm_paciente, nascimento:a.dt_nascimento,
       medico:a.nm_medico, procedimento:a.exame, data:a.dt_pedido, clinica:a.observacao_pedido};
   }) : data.items;
   state.next = Boolean(data.hasNext || data.proxima);
@@ -314,12 +314,65 @@ async function loadUnimed(page,generation) {
   }:null));
 }
 
+function sourceText(value) {
+  if (value==null || (typeof value==='string' && !value.trim())) return '—';
+  if (Array.isArray(value)) return value.map(sourceText).join(' · ') || '—';
+  if (typeof value==='object') return Object.entries(value).map(([k,v])=>k+': '+sourceText(v)).join(' · ') || '—';
+  return String(value);
+}
+
+function orderSection(out,title,pairs) {
+  const grid=fields(pairs.map(([k,v])=>[k,sourceText(v)]));
+  grid.classList.add('order-fields');
+  out.append(dom('h3',title),grid);
+}
+
+function unimedSourceFields(out,d) {
+  const shown=new Set();
+  function section(title,spec) {
+    orderSection(out,title,spec.map(([key,label,format])=>{
+      shown.add(key);
+      return [label,format ? format(d[key]) : d[key]];
+    }));
+  }
+  section('Paciente',[['paciente','Nome'],['dtNascimento','Nascimento',day],['sexo','Sexo',sexLabel],
+    ['nrCpf','CPF'],['telefone','Telefone'],['naturalidade','Naturalidade'],['raca','Raça/cor']]);
+  section('Atendimento',[['atendimento','Atendimento'],['prontuario','Prontuário'],['unidade','Unidade da origem'],
+    ['leito','Leito'],['convenio','Convênio'],['plano','Plano'],['nrCarteira','Carteirinha'],['codigoFaturamento','Código de faturamento']]);
+  const doctors=Object.keys(d).filter(k=>/m[eé]dic|crm|prestador|solicitante|conselho/i.test(k));
+  if (doctors.length) {
+    const labels={medico:'Médico',nmmedico:'Nome do médico',nomemedico:'Nome do médico',medicosolicitante:'Médico solicitante',
+      crm:'CRM',crmmedico:'CRM do médico',ufcrm:'UF do CRM'};
+    section('Solicitante',doctors.map(k=>[k,labels[k.toLowerCase().replaceAll('_','')] || k]));
+  } else {
+    orderSection(out,'Solicitante',[['Médico solicitante','Não informado pela origem']]);
+  }
+  section('Dados clínicos',[['procedimento','Procedimento'],['naturezaMaterial','Natureza do material'],
+    ['diagnostico','Diagnóstico'],['diagnosticoCli','Diagnóstico clínico'],['relatorioCli','Relatório clínico']]);
+  const extra=Object.entries(d).filter(([k])=>!shown.has(k));
+  if(extra.length) orderSection(out,'Outros dados da origem',extra);
+}
+
 async function unimedReceipt(r) {
-  const items=await api(unimedPath(r)+'/itens');
-  const out=agendaList('Pedido '+r.pedido,r.paciente+' · Atendimento '+r.atendimento);
+  const detail=await api(unimedPath(r)+'/completo'),items=detail.itens;
+  const out=agendaList('Pedido '+r.pedido,[detail.dados.paciente,'Atendimento '+detail.dados.atendimento,
+    $('origem').selectedOptions[0].text].join(' · '));
+  $('dialogo').classList.add('order-detail');
   const active=items.filter(i=>!i.status),pending=active.filter(i=>!i.exame);
-  out.append(agendaTable('Materiais do pedido','import-table',['Código pai / Item','Material','Situação','Exame IAP'],
-    items.map(i=>[i.codigoPai+' / '+i.codigo,i.procedimento,i.status||(i.exame?'Reservado':'Em aberto'),i.exame])));
+  unimedSourceFields(out,detail.dados);
+  orderSection(out,'Registro no IAP',[['Recebimento na FastAPI',importTime(detail.recebidoEm)],
+    ['Importação no IAP',importTime(detail.importadoEm)],['Importado por',detail.importadoPor],
+    ['Cadastro do paciente',items[0].paciente],['Conferência',items[0].conferido?'Conferido':'Pendente'],
+    ['Conferido por',detail.conferidoPor],['Data da conferência',importTime(detail.conferidoEm)]]);
+  out.append(dom('h3','Materiais do pedido'),agendaTable('Materiais do pedido','import-table',
+    ['Código pai / Item','Material','Situação','Exame IAP','Médico da ficha IAP'],items.map(i=>{
+      const original=i.dadosOrigem || {};
+      const material=dom('div',original.descricao ?? i.procedimento);
+      for(const [k,v] of Object.entries(original)) {
+        if (!['descricao','codigoPai','codigo'].includes(k)) material.append(dom('small',k+': '+sourceText(v)));
+      }
+      return [i.codigoPai+' / '+i.codigo,material,i.status||(i.exame?'Reservado':'Em aberto'),i.exame,i.medicoIap];
+    })));
   if(!unimedOperator() || !active.length) return;
   const actions=dom('div',null,'actions dialog-footer');
   const current={...r,vinculo:items[0].paciente,conferido:items[0].conferido};
@@ -544,7 +597,7 @@ function confirmSelected() {
   },'primary'));
 }
 function show(title, subtitle, identification=false) {
-  $('dialogo').classList.remove('agenda-list');
+  $('dialogo').classList.remove('agenda-list','order-detail');
   $('dialogo').classList.toggle('identification',identification);
   $('dialog-titulo').textContent=title; $('dialog-sub').textContent=subtitle;
   $('erro-dialogo').textContent=''; $('conteudo').replaceChildren();
@@ -608,11 +661,28 @@ async function existingExamDialog(r) {
 }
 
 async function details(r) {
+  const sal=!isUnimed();
+  const d=sal ? (r.dadosOrigem || await api('api/salutem/'+source()+'/pedidos/'+r.item)) : null;
   const out=show(r.paciente || 'Pedido', 'Pedido '+orderName(r)+' · '+$('origem').selectedOptions[0].text);
-  out.append(fields([[isUnimed()?'Recebimento na FastAPI':'Data do pedido no Salutem',day(r.data)],['Importação no IAP',received(r,state.remote)],['Procedimento',r.procedimento],['Nascimento',day(r.nascimento)],['Médico',r.medico],['Nº do exame',r.exame]]));
+  if (sal) {
+    $('dialogo').classList.add('agenda-list','order-detail');
+    orderSection(out,'Paciente',[['Nome',d.nm_paciente??r.paciente],['Nome social',d.nm_social],
+      ['Nascimento',day(d.dt_nascimento??r.nascimento)],['Sexo',sexLabel(d.sexo??r.sexo)],['CPF',d.cpf??r.cpf],
+      ['Celular',d.celular??r.celular],['Prontuário',d.prontuario],['Cadastro IAP',r.noPaciente]]);
+    orderSection(out,'Solicitante',[['Médico',d.nm_medico??r.medico],['CRM',d.crm_medico],
+      ['Especialidade',d.especialidade],['Procedência',d.procedencia]]);
+    orderSection(out,'Pedido',[['Data do pedido no Salutem',day(d.dt_pedido??r.data)],['Importação no IAP',received(r,state.remote)],
+      ['Código do exame na origem',d.id_exame],['Procedimento',d.exame??r.procedimento],
+      ['Material biológico',d.material_biologico],['Dados clínicos',d.observacao_pedido??r.clinica],['Nº do exame IAP',r.exame],
+      ['ID IAP na origem',d.id_iap],['Importado na origem',d.importado]]);
+  } else {
+    out.append(fields([['Recebimento na FastAPI',day(r.data)],['Importação no IAP',received(r,state.remote)],
+      ['Procedimento',r.procedimento],['Nascimento',day(r.nascimento)],['Nº do exame',r.exame]]),
+      button('Ver pedido completo',()=>unimedReceipt(r)));
+  }
   if (r.pacienteNovo) out.append(dom('span','Novo · cadastrado na importação','tag ok'));
   if (r.revisaoPaciente) out.append(dom('p',r.revisaoPaciente));
-  if (r.clinica) out.append(dom('h3','Dados clínicos'),dom('p',r.clinica,'notes'));
+  if (!sal && r.clinica) out.append(dom('h3','Dados clínicos'),dom('p',r.clinica,'notes'));
   if (state.remote) return;
   if (r.motivoCancelamento) out.append(dom('h3','Cancelamento do pedido'),
     fields([['Motivo',r.motivoCancelamento],['Responsável',r.canceladoPor],['Cancelado em',importTime(r.canceladoEmUtc)]]));

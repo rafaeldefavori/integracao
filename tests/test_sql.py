@@ -59,7 +59,7 @@ ALTER TABLE t_config_integracoes ADD ENDPOINT_DEVOLUCAO nvarchar(1000),ENDPOINT_
 ALTER TABLE t_config_integracoes ADD BANCO_IP varchar(100),BANCO_database nvarchar(100),BANCO_user nvarchar(100),BANCO_senha nvarchar(128);
 ALTER TABLE t_pedidos_ame2 ADD iap_data_sincronismo datetime2,prontuario bigint,iap_resp_entrega nvarchar(100),iap_obs_entrega ntext;
 ALTER TABLE T_Exames ADD oculta_paciente bit,auditoria bit,auditoria_baixa bit,entregue_em nvarchar(50),ultima_alteracao_caderno nvarchar(250);
-ALTER TABLE T_Arq_Exames ADD No_Paciente int,Laudo_Liberado bit,Data_Saida datetime,oculta_paciente bit,
+ALTER TABLE T_Arq_Exames ADD No_Medico int,No_Paciente int,Laudo_Liberado bit,Data_Saida datetime,oculta_paciente bit,
  auditoria bit,auditoria_baixa bit,entregue_em nvarchar(50),ultima_alteracao_caderno nvarchar(250),data_entrega datetime;
 CREATE TABLE T_log_caderno(id_alteracao int PRIMARY KEY,id_exame nvarchar(9),usuario nvarchar(20),data datetime,anterior nvarchar(1000),alteracao nvarchar(1000));
 """
@@ -352,7 +352,7 @@ class SQLTests(unittest.TestCase):
             c.execute("INSERT T_Tasy_Exames_Vinculo(ID_EXAME) VALUES('B2688104')")
             c.execute("INSERT T_Exames_Anato(Id_Exame,Dados_Clinicos,Diagnostico) VALUES('B2688101',N'Ficha existente',N'Laudo de teste')")
             c.execute("INSERT T_Blocos(ID_EXAME) VALUES('B2688101')")
-            data=dict(atendimento=18,paciente='Paciente Teste',dtNascimento='2000-01-01',
+            data=dict(atendimento=18,nrCarteira='000054',codigoFaturamento=123,convenio='Convênio fictício',paciente='Paciente Teste',dtNascimento='2000-01-01',
                       naturezaMaterial='Material clínico',itens=[dict(codigoPai=880001,codigo=i,descricao='Material '+str(i))
                             for i in range(1,44)])
             unimed.persist(c,185,880001,'operador','mysql:teste',datetime(2026,12,3),json.dumps(data))
@@ -406,6 +406,24 @@ class SQLTests(unittest.TestCase):
         main.associate_exam(mv_own,'operador')
         with transaction() as c:
             self.assertEqual(c.execute('SELECT No_Medico FROM T_Exames WHERE Id_Exame=?',own.exame).fetchval(),23)
+        req=main.unimed_receipt_detail(185,880001,'operador')
+        self.assertEqual(req['dados']['nrCarteira'],'000054')
+        self.assertEqual(req['dados']['codigoFaturamento'],'123')
+        self.assertEqual(req['importadoPor'],'operador')
+        self.assertEqual(len(req['itens']),43)
+        material=next(i for i in req['itens'] if i['item']==str(items[2]))
+        self.assertEqual(material['dadosOrigem']['descricao'],'Material 3')
+        self.assertEqual(material['medicoIap'],'Médico Teste')
+        self.assertIsNone(req['itens'][0]['medicoIap'])
+        self.assertNotIn('medico',req['dados'])
+        with self.assertRaises(HTTPException):
+            main.unimed_receipt_detail(7,880001,'operador')
+        sal_detail=main.salutem_order_detail(7,28101,'operador')
+        self.assertEqual(sal_detail['nm_medico'],'Médico Teste')
+        self.assertEqual(sal_detail['observacao_pedido'],'Clínica do pedido')
+        self.assertNotIn('iap_resp_conferencia',sal_detail)
+        with self.assertRaises(HTTPException):
+            main.salutem_order_detail(7,880001,'operador')
         detach(mv_own)
         # Uma descrição legada do médico 0 e um padrão sem cadastro não impedem a associação.
         with transaction() as c:

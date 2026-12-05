@@ -317,3 +317,8 @@ dialog.agenda-list[open] {
 @media (pointer: coarse) {
   .unimed-queue :is(.tablewrap,.batch) button { min-height: 34px; padding-inline: 8px; }
 }
+
+.order-detail #conteudo { display: block; overflow-y: auto; overscroll-behavior: contain; }
+.order-detail .order-fields { grid-template-columns: repeat(auto-fit,minmax(min(100%,195px),1fr)); gap: 8px 16px; }
+.order-fields strong, .order-detail .agenda-table td { white-space: pre-line; overflow-wrap: anywhere; }
+.order-detail .order-fields strong { font-weight: 500; }

@@ -43,10 +43,16 @@ def run():
         vinculo=n,noPaciente=n,correspondencias=int(bool(n)),conferido=session.get('mv_confirm',False),
         procedimento='Material '+str(i),nascimento='2000-02-01',sexo='F') for i in (1,2,3)]
     data={'items':rows if session.get('mv_import') else [],'proxima':False}
-   elif path=='/api/unimed/85/pedidos/41/itens':
-    data=[dict(item=str(80+i),codigoPai='88',codigo=str(i),procedimento='Material '+str(i),status=None,
+   elif path=='/api/unimed/85/pedidos/41/completo':
+    items=[dict(item=str(80+i),codigoPai='88',codigo=str(i),procedimento='Material '+str(i),status=None,
         conferido=session.get('mv_confirm',False),exame=session.get('linked_mv',{}).get(str(80+i)) or
         ('B266000'+str(i) if str(80+i) in session.get('mv_exams',[]) else None),paciente=session.get('mv_patient')) for i in (1,2,3)]
+    for i in items:
+     i['dadosOrigem']={'descricao':i['procedimento']}
+     i['medicoIap']='Médica da ficha' if i['exame'] else None
+    data=dict(itens=items,dados=dict(paciente='Paciente Unimed',atendimento='68',dtNascimento='2000-02-01',
+              nrCarteira='0000044',plano='Plano de teste',leito='A-12',relatorioCli='Linha um\nLinha dois'),
+              importadoPor='teste',recebidoEm='2026-12-01T11:00:00',importadoEm='2026-12-05T10:30:00')
    elif path=='/api/unimed/85/pedidos/41/pacientes':
     data={'candidatos':[dict(noPaciente=13,nome='Paciente Unimed',nascimento='2000-02-01',sexo=1,classificacao='OK',criterio='nomeData')]}
    elif path=='/api/exames/disponiveis':
@@ -106,6 +112,8 @@ def run():
            'classificacao':'POSSIVEIS','criterio':'data'} for i in range(2,42)]
     data={'candidatos':[match]+(rows if name=='Paciente Fictício' else [])}
    elif path=='/api/integracoes/salutem/pacientes/associar': session['identified']=True;data={'noPaciente':1}
+   elif path.startswith('/api/salutem/7/pedidos/'):
+    data={'nm_medico':'Médico da solicitação','crm_medico':'000099-SP','material_biologico':'Fragmentos de teste'}
    elif path=='/api/pedidos':
     list_reads.append(q.get('item'))
     rows=[{'item':'31','paciente':'Paciente Fictício','nascimento':'2000-02-01','cpf':'00000000009','celular':'19000000002','sexo':'M','data':'2026-11-18','importadoEm':'2026-12-05T23:58:00','procedimento':'Biópsia','conferido':session['confirmed'],'exame':session['exam'],'enviado':session.get('sent',False),'laudoDisponivel':session.get('released',False),'statusEnvio':None,'envioEstado':session.get('result'),'envioSimulado':bool(session.get('result')),'noPaciente':1 if session.get('identified') else None,'correspondencias':1 if session.get('identified') else 0,'entrada':session['entrada'],'execucao':session['execucao'],'reserva':1 if session['exam'] else None,'clinica':'Material de teste'}] if session['issued'] else []
@@ -214,6 +222,8 @@ def run():
   assert session['date_filter']==['pedido']
   row.get_by_role('button',name='Abrir').click()
   expect(page.get_by_role('dialog')).to_contain_text('05/12/2026 às 23:58')
+  for value in ['Médico da solicitação','000099-SP','Fragmentos de teste']:
+   expect(page.get_by_role('dialog')).to_contain_text(value)
   page.locator('#fechar').click()
   expect(row).to_contain_text('Nascimento 01/02/2000')
   expect(row).to_contain_text('Material de teste')
@@ -455,7 +465,13 @@ def run():
   expect(heading).to_have_count(1)
   expect(page.locator('#linhas').get_by_text('Paciente Unimed',exact=True)).to_have_count(1)
   heading.get_by_role('button',name='Ver pedido completo').click()
+  for value in ['0000044','Plano de teste','A-12','Linha dois','Não informado pela origem']:
+   expect(dialog).to_contain_text(value)
+  page.set_viewport_size({'width':390,'height':760})
+  content=dialog.locator('#conteudo')
+  assert content.evaluate('(el)=>el.scrollHeight>el.clientHeight && el.scrollWidth<=el.clientWidth+1')
   expect(dialog.get_by_role('table',name='Materiais do pedido')).to_contain_text('88 / 3')
+  page.set_viewport_size({'width':1360,'height':850})
   expect(dialog.get_by_role('button',name='Identificar paciente da solicitação')).to_be_visible()
   page.locator('#fechar').click()
   expect(page.locator('tr[data-item]').get_by_role('button',name='Identificar paciente')).to_have_count(0)
@@ -506,6 +522,9 @@ def run():
   expect(dialog.get_by_text('03/12/2026',exact=True)).to_be_visible()
   dialog.get_by_role('button',name='Confirmar associação').click()
   expect(third).to_contain_text('B2611998')
+  heading.get_by_role('button',name='Ver pedido completo').click()
+  expect(dialog.get_by_role('table',name='Materiais do pedido')).to_contain_text('Médica da ficha')
+  page.locator('#fechar').click()
   expect(mvrow).to_contain_text('B2660001')
   page.get_by_role('button',name='Controle de etiquetas').click()
   expect(page.locator('#titulo-fila')).to_have_text('Controle de etiquetas')
