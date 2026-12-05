@@ -299,3 +299,10 @@ dialog.agenda-list[open] {
 .patient-policy { margin: 12px 0; padding: 12px 16px; border: 1px solid var(--ui-border); border-radius: 8px; }
 .patient-policy legend { padding: 0 6px; font-weight: 650; }
 .patient-policy label { display: flex; flex-direction: row; align-items: center; gap: 8px; margin: 7px 0; }
+
+.receipt-head th { padding: 10px 12px; border-top: 2px solid var(--ui-border-strong); background: var(--ui-sunken); text-transform: none; letter-spacing: normal; font-weight: 400; }
+.receipt-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; color: var(--ui-text); }
+.receipt-title strong { font-size: 15px; }
+.receipt-title button { margin-left: auto; min-height: 28px; }
+.receipt-head small, .receipt-clinical { display: block; color: var(--ui-muted); font-size: 12px; }
+.receipt-clinical { margin-top: 4px; white-space: pre-line; overflow-wrap: anywhere; }

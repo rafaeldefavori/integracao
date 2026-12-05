@@ -39,7 +39,9 @@ VISIBLE_ON_INTERNET = """EXISTS (SELECT 1 FROM dbo.exames_geral_internet web
     AND ISNULL(web.oculta_paciente,0)=0 AND (ISNULL(web.auditoria,0)=0 OR web.auditoria_baixa=1))"""
 
 UNIQUE_EXAM = """(SELECT COUNT_BIG(*) FROM dbo.t_pedidos_ame2 other_order
-    WHERE other_order.iap_id_exame=p.iap_id_exame)=1"""
+    WHERE other_order.iap_id_exame=p.iap_id_exame)=1
+    AND NOT EXISTS(SELECT 1 FROM dbo.T_Unimed_Exames_Vinculo WHERE IdExame=p.iap_id_exame)
+    AND NOT EXISTS(SELECT 1 FROM dbo.T_Tasy_Exames_Vinculo WHERE Id_Exame=p.iap_id_exame)"""
 
 NO_PRIOR_DELIVERY = """NOT EXISTS (SELECT 1 FROM dbo.IntegradorEnvioSalutem log
     WHERE log.origem=p.id_origem_int AND log.item=p.id_item_pedido AND log.exame=p.iap_id_exame

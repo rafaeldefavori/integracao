@@ -36,9 +36,10 @@ def run():
    elif path=='/api/unimed/85/recebimentos/41/importar':
     data={'novo':not session.get('mv_import'),'itens':3};session['mv_import']=True
    elif path=='/api/pedidos' and q.get('origem')==['85']:
+    assert q.get('agrupar')==['true'] or q.get('item')
     n=13 if session.get('mv_confirm') else None
     rows=[dict(item=str(80+i),pedido='41',codigoPai='88',codigo=str(i),paciente='Paciente Unimed',atendimento='68',
-        exame='B266000'+str(i) if str(80+i) in session.get('mv_exams',[]) else None,
+        exame=session.get('linked_mv',{}).get(str(80+i)) or ('B266000'+str(i) if str(80+i) in session.get('mv_exams',[]) else None),
         vinculo=n,noPaciente=n,correspondencias=int(bool(n)),conferido=i in session.get('mv_confirm',[]),
         procedimento='Material '+str(i),nascimento='2000-02-01',sexo='F') for i in (1,2,3)]
     data={'items':rows if session.get('mv_import') else [],'proxima':False}
@@ -47,6 +48,13 @@ def run():
         conferido=i in session.get('mv_confirm',[]),exame=None,paciente=13 if session.get('mv_confirm') else None) for i in (1,2,3)]
    elif path=='/api/unimed/85/pedidos/41/pacientes':
     data={'candidatos':[dict(noPaciente=13,nome='Paciente Unimed',nascimento='2000-02-01',sexo=1,classificacao='OK',criterio='nomeData')]}
+   elif path=='/api/exames/disponiveis':
+    data={'items':[dict(exame='B2611999',tipo='Anatomopatológico',data='2026-12-01',reservado=True)] if q.get('busca')==['B2611999'] else [],'proxima':False}
+   elif path=='/api/exames/associar':
+    assert body==dict(origem=85,item='82',unidade=2,exame='B2611999',paciente=13,reservado=True)
+    session['linked_mv']={'82':'B2611999'};data={'exame':'B2611999'}
+   elif path=='/api/unimed/85/itens/82/conferencia':
+    session['mv_confirm']=[1,2];data={'conferido':True}
    elif path=='/api/unimed/85/itens/81/conferencia':
     assert body['paciente']==13 and body['anterior']==0
     session['mv_confirm']=[1];data={'conferido':True}
@@ -434,16 +442,29 @@ def run():
   expect(page.locator('#mensagem')).to_contain_text('1 já importado')
   page.get_by_role('button',name='Pedidos importados').click()
   mvrow=page.locator('#linhas tr[data-item="81"]')
-  mvrow.get_by_role('button',name='Ver pedido completo').click()
+  heading=page.locator('#linhas .receipt-head')
+  expect(heading).to_have_count(1)
+  expect(page.locator('#linhas').get_by_text('Paciente Unimed',exact=True)).to_have_count(1)
+  heading.get_by_role('button',name='Ver pedido completo').click()
   expect(dialog.get_by_role('table',name='Materiais do pedido')).to_contain_text('88 / 3')
   expect(dialog.get_by_role('button',name='Conferir paciente do pedido completo')).to_be_visible()
   page.locator('#fechar').click()
   mvrow.get_by_role('button',name='Identificar paciente').click()
   dialog.get_by_role('button',name='Selecionar cadastro').click()
   dialog.get_by_role('button',name='Confirmar paciente').click()
-  expect(mvrow.locator('.identified-name')).to_have_text('Paciente Unimed')
+  expect(heading.locator('.identified-name')).to_have_text('Paciente Unimed')
   mvrow.get_by_role('button',name='Reservar exame').click()
   dialog.get_by_role('button',name='Confirmar reserva').click()
+  expect(mvrow).to_contain_text('B2660001')
+  second=page.locator('#linhas tr[data-item="82"]')
+  second.get_by_role('button',name='Confirmar conferência').click()
+  second.get_by_role('button',name='Associar exame existente').click()
+  dialog.get_by_label('Número do exame').fill('B2611999')
+  dialog.get_by_role('button',name='Pesquisar',exact=True).click()
+  dialog.get_by_role('button',name='Selecionar B2611999').click()
+  expect(dialog).to_contain_text('paciente 0 (Reservado)')
+  dialog.get_by_role('button',name='Confirmar associação').click()
+  expect(second).to_contain_text('B2611999')
   expect(mvrow).to_contain_text('B2660001')
   page.get_by_role('button',name='Controle de etiquetas').click()
   expect(page.locator('#titulo-fila')).to_have_text('Controle de etiquetas')

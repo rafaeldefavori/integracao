@@ -2,7 +2,8 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 
 from fastapi import HTTPException
 
-from .db import conflict, event, lock_source, one, queue_table, unit_ok
+from . import laudos
+from .db import records, conflict, event, lock_source, one, queue_table, unit_ok
 
 
 def reserve(c, origin, items, unit, kind, user):
@@ -149,12 +150,159 @@ def validate_reserved(c):
             conflict(f"Confira o cadastro de {label} 0 (Reservado) na homologação.")
 
 
+def association_order(c,origin,item,patient,mv):
+    table=queue_table("unimed" if mv else "salutem")
+    row=one(c.execute(f"""SELECT p.iap_id_exame AS exame,p.iap_entregue,p.iap_status,p.iap_data_entrega,
+        p.iap_conferido AS conferido,COALESCE(v.NoPaciente,CASE WHEN ident.total=1 THEN ident.NoPaciente END) AS paciente,
+        CONVERT(nvarchar(max),p.observacao_pedido) AS clinica,p.exame AS procedimento,p.nm_medico AS medico
+        FROM {table} p """+laudos.patient_joins(mv)+"""
+        WHERE p.id_origem_int=? AND p.id_item_pedido=?""",origin,item),"Item não localizado nesta origem.")
+    if row[1] or row[2] is not None or row[3] is not None:
+        conflict("Este item está cancelado, em envio ou já foi entregue.")
+    if not row.conferido or row.paciente!=patient or not patient:
+        conflict("Confira o paciente atual do item antes de associar o exame.")
+    return row
+
+
+def available_exams(c,patient,search,before=None,exact=False):
+    # O número reservado só aparece pela identificação completa da etiqueta.
+    where=["e.Data_Saida IS NULL", "(e.No_Paciente=? OR (e.No_Paciente=0 AND e.Id_Exame=?))",
+           "LEN(e.Id_Exame) IN (8,9) AND e.Id_Exame LIKE '[A-Z]%' AND SUBSTRING(e.Id_Exame,2,9) NOT LIKE '%[^0-9]%'"]
+    params=[patient,search]
+    if search:
+        where.append("e.Id_Exame=?" if exact else "e.Id_Exame LIKE ?")
+        params.append(search if exact else search+"%")
+    if before:
+        where.append("e.Id_Exame<?")
+        params.append(before)
+    for table,col in (("T_Arq_Exames","Id_Exame"),("t_pedidos_ame2","iap_id_exame"),
+                      ("T_Tasy_Exames_Vinculo","Id_Exame"),("T_Unimed_Exames_Vinculo","IdExame"),
+                      ("IntegradorExameAssociado","exame")):
+        where.append(f"NOT EXISTS(SELECT 1 FROM dbo.{table} l WHERE l.{col}=e.Id_Exame)")
+    if c.execute("SELECT COL_LENGTH('dbo.T_Exames','id_tasy_prescricao')").fetchval() is not None:
+        where.append("ISNULL(e.id_tasy_prescricao,0)=0")
+    return records(c.execute("""SELECT TOP (31) RTRIM(e.Id_Exame) AS exame,e.Data_Exame AS data,
+        t.Nome_Tipo_Exame AS tipo,m.Nome_Medico AS medico,CASE WHEN e.No_Paciente=0 THEN 1 ELSE 0 END AS reservado
+        FROM dbo.T_Exames e LEFT JOIN dbo.T_Tipos_Exame t ON t.No_Tipo_Exame=e.No_Tipo_Exame
+        LEFT JOIN dbo.T_Medicos m ON m.No_Medico=e.No_Medico WHERE """+" AND ".join(where)+
+        " ORDER BY e.Id_Exame DESC",*params))
+
+
+def fill_reserved(c,origin,item,exam,patient,unit,order,mv):
+    validate_reserved(c)
+    guard_clinical(c,exam)
+    original=c.execute("""SELECT CONVERT(nvarchar(max),Dados_Clinicos) FROM dbo.T_Exames_Anato
+        WITH(UPDLOCK,HOLDLOCK) WHERE Id_Exame=?""",exam).fetchone()
+    if original and (original[0] or "").strip():
+        conflict("A ficha reservada contém dados clínicos. Confira a ficha antes de preencher.")
+    if not original and not c.execute("""SELECT 1 FROM dbo.T_Exames e JOIN dbo.T_Tipos_Exame t
+        ON t.No_Tipo_Exame=e.No_Tipo_Exame WHERE e.Id_Exame=? AND t.Prefixo_Codigo='B' AND
+        (t.No_Tipo_Exame=3 OR t.Tipo_Geral=(SELECT Tipo_Geral FROM dbo.T_Tipos_Exame WHERE No_Tipo_Exame=3))""",exam).fetchone():
+        conflict("Esta ficha reservada não possui o modelo anatomopatológico utilizado pela integração.")
+    config=one(c.execute("SELECT ORIGEM,PROCEDENCIA,NO_MEDICO_PADRAO FROM dbo.t_config_integracoes WHERE id_origem_int=?",origin),
+               "Configuração da origem não localizada.")
+    try:
+        payment=int(config[0] or 0)
+    except ValueError:
+        conflict("Confira a origem de pagamento configurada.")
+    doctor=config[2] if mv else c.execute("""SELECT CASE WHEN COUNT(*)=1 THEN MAX(No_Medico) END FROM dbo.T_Medicos
+        WHERE No_Medico>0 AND LTRIM(RTRIM(Nome_Medico)) COLLATE Latin1_General_CI_AI=LTRIM(RTRIM(?))""",order.medico).fetchval()
+    if doctor and not c.execute("SELECT 1 FROM dbo.T_Medicos WHERE No_Medico=?",doctor).fetchone():
+        conflict("O médico configurado não está cadastrado no IAP.")
+    if payment and not c.execute("SELECT 1 FROM dbo.T_Origens_Pagto WHERE Id_Origem_Pagto=?",payment).fetchone():
+        conflict("A origem de pagamento configurada não está cadastrada no IAP.")
+    clinical="\n".join(v for v in (order.procedimento if mv else None,order.clinica) if v) or None
+    c.execute("""INSERT dbo.IntegradorExameAssociado(origem,item,exame,paciente,reservado,medico_antes,
+        convenio_antes,procedencia_antes,entrega_antes,reserva_antes,entrada_antes,data_entrada_antes,clinica_antes,clinica_gravada)
+        SELECT ?,?,Id_Exame,?,1,No_Medico,Tipo_Convenio,Procedencia,Local_Entrega,unidade_reserva,unidade_entrada,
+        Data_Entrada,CAST(? AS nvarchar(max)),CAST(? AS nvarchar(max)) FROM dbo.T_Exames WHERE Id_Exame=? AND No_Paciente=0""",
+        origin,item,patient,original[0] if original else None,clinical,exam)
+    c.execute("""UPDATE dbo.T_Exames SET No_Paciente=?,No_Medico=COALESCE(NULLIF(No_Medico,0),?,0),
+        Tipo_Convenio=COALESCE(?,Tipo_Convenio),Procedencia=COALESCE(?,Procedencia),Local_Entrega=N'Internet',
+        unidade_reserva=COALESCE(unidade_reserva,?) WHERE Id_Exame=? AND No_Paciente=0""",
+        patient,doctor,payment or None,config[1] or None,unit,exam)
+    if original:
+        c.execute("UPDATE dbo.T_Exames_Anato SET Dados_Clinicos=CAST(? AS nvarchar(max)) WHERE Id_Exame=?",clinical,exam)
+    else:
+        c.execute("INSERT dbo.T_Exames_Anato(Id_Exame,Dados_Clinicos,Id_Relatorio) VALUES(?,CAST(? AS nvarchar(max)),9)",exam,clinical)
+
+
+def associate(c,origin,item,exam,patient,reserved,unit,user,mv):
+    lock_source(c,origin)
+    if c.execute("""DECLARE @r int; EXEC @r=sys.sp_getapplock @Resource=?,@LockMode='Exclusive',
+        @LockOwner='Transaction',@LockTimeout=15000; SELECT @r""","IAP_ASSOCIAR_"+exam).fetchval()<0:
+        conflict("O exame está em uso. Atualize a lista.")
+    order_for_update(c,origin,item,mv)
+    order=association_order(c,origin,item,patient,mv)
+    if (order.exame or "").strip():
+        if order.exame.strip()==exam and c.execute("""SELECT 1 FROM dbo.IntegradorExameAssociado a
+            JOIN dbo.T_Exames e ON e.Id_Exame=a.exame AND e.No_Paciente=a.paciente
+            WHERE a.origem=? AND a.item=? AND a.exame=? AND a.paciente=? AND a.reservado=?""",
+            origin,item,exam,patient,reserved).fetchone():
+            return
+        conflict("O item já tem um exame associado.")
+    active_exam(c,exam)
+    choices=available_exams(c,patient,exam,exact=True)
+    if not choices or bool(choices[0]["reservado"])!=reserved:
+        conflict("O exame não está mais disponível para este paciente e item. Atualize a pesquisa.")
+    unit_ok(c,unit)
+    if reserved:
+        fill_reserved(c,origin,item,exam,patient,unit,order,mv)
+    else:
+        c.execute("""INSERT dbo.IntegradorExameAssociado(origem,item,exame,paciente,reservado) VALUES(?,?,?,?,0)""",
+                  origin,item,exam,patient)
+    if mv:
+        c.execute("INSERT dbo.T_Unimed_Exames_Vinculo(IdExame,IdItem,Usuario) VALUES(?,?,?)",exam,item,user)
+    else:
+        c.execute("UPDATE dbo.t_pedidos_ame2 SET iap_id_exame=? WHERE id_origem_int=? AND id_item_pedido=?",exam,origin,item)
+    event(c,origin,item,exam,"ASSOCIACAO",unit,user,"Número reservado preenchido." if reserved else "Exame existente do paciente.")
+
+
+def detach_existing(c,origin,item,exam,reason,user,mv,association):
+    if c.execute("""SELECT 1 FROM dbo.IntegradorEnvioSalutem WHERE origem=? AND item=? AND exame=?
+        AND estado IN ('ENVIADO','A_CONFIRMAR')""",origin,item,exam).fetchone():
+        conflict("Confira a entrega do laudo antes de desassociar.")
+    if mv:
+        c.execute("DELETE dbo.T_Unimed_Exames_Vinculo WHERE IdItem=? AND IdExame=?",item,exam)
+        c.execute("UPDATE dbo.IntegradorPedidoItem SET paciente_conferido=NULL WHERE origem=? AND item_legado=?",origin,item)
+    else:
+        c.execute("""UPDATE dbo.t_pedidos_ame2 SET iap_id_exame=NULL,iap_conferido=0,iap_resp_conferencia=NULL,
+                  iap_data_conf=NULL WHERE id_origem_int=? AND id_item_pedido=?""",origin,item)
+    if association.reservado:
+        active_exam(c,exam)
+        guard_clinical(c,exam)
+        if c.execute("SELECT 1 FROM dbo.t_pedidos_ame2 WITH(UPDLOCK,HOLDLOCK) WHERE iap_id_exame=?",exam).fetchone():
+            conflict("A ficha reservada possui outro vínculo ativo.")
+        validate_reserved(c)
+        c.execute("""UPDATE e SET No_Paciente=0,No_Medico=a.medico_antes,Tipo_Convenio=a.convenio_antes,
+            Procedencia=a.procedencia_antes,Local_Entrega=a.entrega_antes,unidade_reserva=a.reserva_antes,
+            unidade_entrada=a.entrada_antes,Data_Entrada=a.data_entrada_antes FROM dbo.T_Exames e
+            JOIN dbo.IntegradorExameAssociado a ON a.exame=e.Id_Exame AND a.paciente=e.No_Paciente
+            WHERE a.origem=? AND a.item=? AND a.exame=?; SELECT @@ROWCOUNT""",origin,item,exam)
+        if c.fetchval()!=1:
+            conflict("A identificação da ficha mudou. Confira o exame.")
+        c.execute("""UPDATE e SET Dados_Clinicos=a.clinica_antes FROM dbo.T_Exames_Anato e
+            JOIN dbo.IntegradorExameAssociado a ON a.exame=e.Id_Exame WHERE a.origem=? AND a.item=?
+            AND ISNULL(CONVERT(nvarchar(max),e.Dados_Clinicos),N'') COLLATE Latin1_General_BIN2
+                =ISNULL(a.clinica_gravada,N'') COLLATE Latin1_General_BIN2; SELECT @@ROWCOUNT""",origin,item)
+        if c.fetchval()!=1:
+            conflict("Os dados clínicos foram alterados depois da associação. Confira o exame.")
+    c.execute("DELETE dbo.IntegradorExameAssociado WHERE origem=? AND item=? AND exame=?",origin,item,exam)
+    c.execute("""UPDATE dbo.IntegradorEtiqueta SET cancelada=SYSUTCDATETIME() WHERE origem=?
+        AND item=? AND exame=? AND confirmada IS NULL AND cancelada IS NULL""",origin,item,exam)
+    event(c,origin,item,exam,"DESASSOCIACAO",None,user,reason)
+
+
 def unlink(c, origin, item, exam, reason, user, mv=False):
     order = order_for_update(c, origin, item,mv)
     if order[0] is None and c.execute("""SELECT 1 FROM dbo.IntegradorEvento WHERE origem=? AND item=?
         AND exame=? AND operacao='DESASSOCIACAO'""", origin, item, exam).fetchone():
         return
     check_order(order, exam)
+    association=c.execute("""SELECT reservado FROM dbo.IntegradorExameAssociado WITH(UPDLOCK,HOLDLOCK)
+        WHERE origem=? AND item=? AND exame=?""",origin,item,exam).fetchone()
+    if association:
+        return detach_existing(c,origin,item,exam,reason,user,mv,association)
     active_exam(c, exam)
     if mv:
         proof=c.execute("""SELECT 1 FROM dbo.IntegradorFilaUnimed p

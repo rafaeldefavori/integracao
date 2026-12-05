@@ -160,14 +160,14 @@ def salutem_import(origem: Positive,body: ImportSelection,user: User):
 def orders(user: User, origem: Positive, status: Literal["abertos","reservados","pendentes","prontos","enviados","desassociados","falhas","cancelados","etiquetas_pendentes","etiquetas_impressas","todos"]="abertos",
            busca: str=Query("", max_length=80), pagina: int=Query(1, ge=1, le=100000),
            inicio: date | None=None, fim: date | None=None, item: Item | None=None,
-           dataPor: Literal["pedido","importacao","impressao"]="pedido"):
+           dataPor: Literal["pedido","importacao","impressao"]="pedido", agrupar: bool=False):
     with transaction() as c:
         access(c,user)
         situation=origin_ok(c,origem,consulta=True,unimed=True)
-        return order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor)
+        return order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor,agrupar)
 
 
-def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor):
+def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor,agrupar=False):
     mv=situation.startswith("unimed")
     table=queue_table(situation)
     if inicio and fim and inicio > fim:
@@ -244,11 +244,26 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor):
     extra = ("CONVERT(varchar(20),p.pedido) AS pedido,CONVERT(varchar(20),p.codigo_pai) AS codigoPai,"
              "CONVERT(varchar(20),p.codigo) AS codigo,CONVERT(varchar(20),p.atendimento) AS atendimento,p.vinculo," if mv else "")
     readiness = "p.iap_conferido=1 AND p.vinculo>0" if mv else "p.prontuario>0"
-    sql = f"""WITH pedidos AS (
-      SELECT TOP (?) p.id_origem_int,p.id_item_pedido,ROW_NUMBER() OVER(ORDER BY {ordering}) AS linha
-      FROM {table} p """ + filter_joins + " WHERE " + " AND ".join(where) + f"""
-      ORDER BY {ordering}), pagina AS (
-      SELECT * FROM pedidos WHERE linha BETWEEN ? AND ?)
+    start=(pagina-1)*40+1
+    grouped=mv and agrupar and item is None
+    filtered=f" FROM {table} p "+filter_joins+" WHERE "+" AND ".join(where)
+    if grouped:
+        # A unidade da paginação é a solicitação. Os filtros continuam selecionando materiais.
+        cte=f"""WITH filtrados AS (
+            SELECT p.id_origem_int,p.pedido,p.id_item_pedido,{column} AS data_ordem {filtered}),
+          grupos AS (SELECT TOP (?) pedido,
+              ROW_NUMBER() OVER(ORDER BY MAX(data_ordem) DESC,pedido DESC) AS linha
+              FROM filtrados GROUP BY pedido ORDER BY MAX(data_ordem) DESC,pedido DESC),
+          pagina AS (SELECT f.id_origem_int,f.id_item_pedido,g.linha
+              FROM grupos g JOIN filtrados f ON f.pedido=g.pedido WHERE g.linha BETWEEN ? AND ?)"""
+        args=[*params,start+40,start,start+39]
+        extra+=" (SELECT MAX(linha) FROM grupos) AS ultimoGrupo,"
+    else:
+        cte=f"""WITH pedidos AS (SELECT TOP (?) p.id_origem_int,p.id_item_pedido,
+              ROW_NUMBER() OVER(ORDER BY {ordering}) AS linha {filtered} ORDER BY {ordering}),
+          pagina AS (SELECT * FROM pedidos WHERE linha BETWEEN ? AND ?)"""
+        args=[start+40,*params,start,start+40]
+    sql=cte+f"""
       SELECT {extra} CONVERT(varchar(20),p.id_item_pedido) AS item,p.nm_paciente AS paciente,p.dt_nascimento AS nascimento,
         p.cpf,p.celular,p.sexo,p.nm_medico AS medico,p.exame AS procedimento,p.dt_pedido AS data,p.iap_conferido AS conferido,
         p.integrador_recebido_em AS importadoEm,p.integrador_fuso_incerto AS fusoIncerto,
@@ -264,6 +279,7 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor):
         CASE WHEN ultima.confirmada IS NULL THEN CONVERT(varchar(36),ultima.lote) END AS etiquetaLotePendente,
         impressa.confirmada AS etiquetaImpressaEm,impressa.usuario AS etiquetaImpressaPor,
         cancelado.motivo AS motivoCancelamento,cancelado.usuario AS canceladoPor,cancelado.em_utc AS canceladoEmUtc,
+        CASE associado.reservado WHEN 1 THEN 'reservado' WHEN 0 THEN 'paciente' END AS origemVinculo,
         p.iap_status AS statusEnvio, l.estado AS envioEstado,l.simulado AS envioSimulado,l.id AS tentativaEnvio,
         CASE WHEN {readiness} AND """+laudos.READY+f""" THEN 1 ELSE 0 END AS laudoDisponivel,
         COALESCE(e.unidade_reserva,a.unidade_reserva) AS reserva,COALESCE(e.unidade_entrada,a.unidade_entrada) AS entrada,
@@ -274,15 +290,23 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor):
           FROM dbo.IntegradorEtiqueta et
           WHERE {label_match} ORDER BY et.solicitada DESC,et.lote DESC) ultima
       {printed_join}
+      LEFT JOIN dbo.IntegradorExameAssociado associado ON associado.origem=k.id_origem_int
+          AND associado.item=k.id_item_pedido AND associado.exame=p.iap_id_exame
       LEFT JOIN dbo.IntegradorPacienteImportacao pi ON pi.origem=k.id_origem_int
           AND pi.pedido={("p.pedido" if mv else "p.id_item_pedido")}
       LEFT JOIN dbo.IntegradorPedidoCancelado cancelado ON cancelado.origem=k.id_origem_int AND cancelado.item=k.id_item_pedido
       OUTER APPLY (SELECT TOP (1) id,estado,simulado FROM dbo.IntegradorEnvioSalutem WHERE origem=p.id_origem_int
         AND item=p.id_item_pedido AND exame=p.iap_id_exame ORDER BY id DESC) l ORDER BY k.linha"""
-    start = (pagina-1)*40+1
+    if grouped:
+        sql+=",p.codigo_pai,p.codigo,p.id_item_pedido"
     if status == "prontos" and situation not in ("salutem","unimed"):
         return {"items": [], "proxima": False}
-    rows = records(c.execute(sql, start+40, *params, start, start+40))
+    rows = records(c.execute(sql,*args))
+    if grouped:
+        more=bool(rows and rows[0]["ultimoGrupo"]>=start+40)
+        for row in rows:
+            del row["ultimoGrupo"]
+        return {"items":rows,"proxima":more}
     return {"items": rows[:40], "proxima": len(rows)>40}
 
 
@@ -312,6 +336,35 @@ class Binding(BaseModel):
     origem: Positive
     item: Item
     exame: Exam
+
+
+class ExistingExam(Binding,extra="forbid"):
+    paciente: Positive
+    unidade: Positive
+    reservado: bool
+
+
+@app.get("/api/exames/disponiveis")
+def existing_exams(origem: Positive,item: Item,paciente: Positive,user: User,
+                   busca: str=Query("",max_length=9,pattern="^[A-Za-z0-9]*$"),antes: Exam | None=None):
+    with transaction() as c:
+        access(c,user,"operar")
+        mv=origin_ok(c,origem,unimed=True)=="unimed"
+        order=operations.association_order(c,origem,item,paciente,mv)
+        if (order.exame or "").strip():
+            conflict("O item já tem um exame associado.")
+        rows=operations.available_exams(c,paciente,busca.upper(),antes)
+        return {"items":rows[:30],"proxima":len(rows)>30}
+
+
+@app.post("/api/exames/associar")
+def associate_exam(body: ExistingExam,user: User):
+    with transaction() as c:
+        c.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        access(c,user,"operar")
+        mv=origin_ok(c,body.origem,unimed=True)=="unimed"
+        operations.associate(c,body.origem,body.item,body.exame,body.paciente,body.reservado,body.unidade,user,mv)
+    return {"exame":body.exame}
 
 
 class UnitChange(Binding):
@@ -774,9 +827,11 @@ def unimed_cancellation_preview(origem: Positive,body: ReceiptSelection,user: Us
         unimed.check_origin(c,origem,write=True)
         ids=sorted(set(body.pedidos))
         slots=",".join("?" for _ in ids)
-        rows=records(c.execute(f"""SELECT CONVERT(varchar(20),pedido) AS pedido,CONVERT(varchar(20),id_item_pedido) AS item,
-            CONVERT(varchar(20),codigo_pai) AS codigoPai,CONVERT(varchar(20),codigo) AS codigo,iap_id_exame AS exame
-            FROM dbo.IntegradorFilaUnimed WHERE id_origem_int=? AND pedido IN ({slots}) ORDER BY pedido,id_item_pedido""",
+        rows=records(c.execute(f"""SELECT CONVERT(varchar(20),f.pedido) AS pedido,CONVERT(varchar(20),f.id_item_pedido) AS item,
+            CONVERT(varchar(20),f.codigo_pai) AS codigoPai,CONVERT(varchar(20),f.codigo) AS codigo,f.iap_id_exame AS exame,
+            CASE a.reservado WHEN 1 THEN 'reservado' WHEN 0 THEN 'paciente' END AS origemVinculo
+            FROM dbo.IntegradorFilaUnimed f LEFT JOIN dbo.IntegradorExameAssociado a ON a.origem=f.id_origem_int
+            AND a.item=f.id_item_pedido AND a.exame=f.iap_id_exame WHERE f.id_origem_int=? AND f.pedido IN ({slots}) ORDER BY pedido,id_item_pedido""",
                                origem,*ids))
         if {int(r["pedido"]) for r in rows}!=set(ids) or len(rows)>500:
             conflict("Confira os pedidos e selecione até 500 itens por lote.")

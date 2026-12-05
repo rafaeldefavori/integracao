@@ -321,6 +321,113 @@ class SQLTests(unittest.TestCase):
         self.assertEqual(len({r['noPaciente'] for r in rows}),1)
         self.assertIn('CADASTRO AUTOMÁTICO',[e['operacao'] for e in main.history('operador',143,int(rows[0]['item']))])
 
+    def test_associar_exame_do_paciente_e_reservado(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from datetime import datetime
+        from integracao import unimed
+        def body(origin,item,exam,reserved=False):
+            return main.ExistingExam(origem=origin,item=item,exame=exam,paciente=13,unidade=2,reservado=reserved)
+        def search(origin,item,text=''):
+            return {r['exame'] for r in main.existing_exams(origin,item,13,'operador',text)['items']}
+        def detach(b):
+            main.unlink(main.Unlink(origem=b.origem,item=b.item,exame=b.exame,motivo="Conferência de teste"),'operador')
+        def deactivate():
+            with transaction() as c:
+                c.execute("UPDATE t_config_integracoes SET ativo=0 WHERE id_origem_int=185")
+        self.addCleanup(deactivate)
+        with transaction() as c:
+            c.execute("""INSERT t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo,ORIGEM,PROCEDENCIA)
+                VALUES(185,'Unimed Piracicaba','MV',1,'17','Origem de teste')""")
+            for i in range(4):
+                c.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,dt_nascimento,
+                    iap_conferido,nm_medico,observacao_pedido) VALUES(7,?,'Paciente Teste','20000101',1,N'Médico Teste',N'Clínica do pedido')""",28101+i)
+            for n,pat in [(1,13),(2,0),(3,13),(4,13),(5,13),(6,13)]:
+                c.execute("""INSERT T_Exames(Id_Exame,No_Paciente,No_Medico,Tipo_Convenio,Data_Exame,No_Tipo_Exame,
+                          unidade_reserva,Procedencia) VALUES(?,?,0,17,'20261201',3,1,'Prévia')""",'B268810'+str(n),pat)
+            c.execute("UPDATE T_Exames SET Data_Saida=GETDATE() WHERE Id_Exame='B2688103'")
+            c.execute("INSERT T_Tasy_Exames_Vinculo(ID_EXAME) VALUES('B2688104')")
+            c.execute("INSERT T_Exames_Anato(Id_Exame,Dados_Clinicos) VALUES('B2688101',N'Ficha existente')")
+            c.execute("INSERT T_Blocos(ID_EXAME) VALUES('B2688101')")
+            data=dict(atendimento=18,paciente='Paciente Teste',dtNascimento='2000-01-01',
+                      naturezaMaterial='Material clínico',itens=[dict(codigoPai=880001,codigo=i,descricao='Material '+str(i))
+                            for i in range(1,44)])
+            unimed.persist(c,185,880001,'operador','mysql:teste',datetime(2026,12,3),json.dumps(data))
+            unimed.confirm(c,185,880001,0,13,'','operador')
+            items=[r[0] for r in c.execute("SELECT item_legado FROM IntegradorPedidoItem WHERE origem=185 ORDER BY codigo")]
+        self.assertIn('B2688101',search(7,28101,'B26881'))
+        self.assertNotIn('B2688102',search(7,28101,'B26881'))
+        self.assertEqual(search(7,28101,'b2688102'),{'B2688102'})
+        self.assertFalse(search(7,28101,'B2688103') or search(7,28101,'B2688104'))
+        own=body(7,28101,'B2688101')
+        with self.assertRaises(HTTPException):
+            main.associate_exam(own.model_copy(update={'paciente':14}),'operador')
+        for _ in range(2):
+            main.associate_exam(own,'operador')
+        with self.assertRaises(HTTPException):
+            main.associate_exam(body(185,items[0],own.exame),'operador')
+        detach(own)
+        with transaction() as c:
+            self.assertEqual(tuple(c.execute("""SELECT No_Paciente,unidade_reserva,CONVERT(nvarchar(100),Dados_Clinicos)
+                FROM T_Exames e JOIN T_Exames_Anato a ON a.Id_Exame=e.Id_Exame WHERE e.Id_Exame=?""",own.exame).fetchone()),
+                             (13,1,'Ficha existente'))
+        reserved=body(185,items[0],'B2688102',True)
+        with self.assertRaises(HTTPException):
+            main.associate_exam(reserved.model_copy(update={'reservado':False}),'operador')
+        main.associate_exam(reserved,'operador')
+        main.associate_exam(reserved,'operador')
+        queue=main.orders('operador',185,'todos','',1,None,None,None,'pedido',True)
+        self.assertEqual(len(queue['items']),43)
+        self.assertFalse(queue['proxima'])
+        self.assertEqual([(r['exame'],r['origemVinculo']) for r in queue['items'] if r['exame']],[(reserved.exame,'reservado')])
+        with transaction() as c:
+            self.assertEqual(tuple(c.execute("SELECT No_Paciente,Procedencia FROM T_Exames WHERE Id_Exame=?",reserved.exame).fetchone()),
+                             (13,'Origem de teste'))
+            self.assertIn('Material 1',c.execute("SELECT CONVERT(nvarchar(max),Dados_Clinicos) FROM T_Exames_Anato WHERE Id_Exame=?",reserved.exame).fetchval())
+            c.execute("INSERT T_Blocos(ID_EXAME) VALUES(?)",reserved.exame)
+        with self.assertRaises(HTTPException):
+            detach(reserved)
+        with transaction() as c:
+            self.assertEqual(c.execute("SELECT IdItem FROM T_Unimed_Exames_Vinculo WHERE IdExame=?",reserved.exame).fetchval(),items[0])
+            c.execute("DELETE T_Blocos WHERE ID_EXAME=?",reserved.exame)
+        detach(reserved)
+        with transaction() as c:
+            self.assertEqual(tuple(c.execute("SELECT No_Paciente,Procedencia,unidade_reserva FROM T_Exames WHERE Id_Exame=?",reserved.exame).fetchone()),
+                             (0,'Prévia',1))
+            self.assertIsNone(c.execute("SELECT CONVERT(nvarchar(max),Dados_Clinicos) FROM T_Exames_Anato WHERE Id_Exame=?",reserved.exame).fetchval())
+        # Dois materiais em origens diferentes concorrem pela mesma ficha.
+        race=[body(7,28102,'B2688105'),body(185,items[1],'B2688105')]
+        def link(b):
+            try:
+                main.associate_exam(b,'operador')
+                return True
+            except HTTPException as exc:
+                self.assertEqual(exc.status_code,409)
+                return False
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(sorted(pool.map(link,race)),[False,True])
+        with transaction() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM IntegradorEvento WHERE exame='B2688105' AND operacao='ASSOCIACAO'").fetchval(),1)
+        # O número volta a poder preencher outra reserva, desta vez do Salutem.
+        sal=body(7,28103,reserved.exame,True)
+        main.associate_exam(sal,'operador')
+        with transaction() as c:
+            self.assertEqual(c.execute("SELECT No_Medico FROM T_Exames WHERE Id_Exame=?",sal.exame).fetchval(),23)
+        main.cancel_orders(main.Cancelamento(origem=7,pedidos=[dict(item=28103,exame=sal.exame)],motivo='Teste'),'operador')
+        with transaction() as c:
+            self.assertEqual(c.execute("SELECT No_Paciente FROM T_Exames WHERE Id_Exame=?",sal.exame).fetchval(),0)
+        with transaction() as c:
+            for i in range(40):
+                key=881000+i
+                payload=dict(data,itens=[dict(codigoPai=key,codigo=1,descricao='Outro material')])
+                unimed.persist(c,185,key,'operador','mysql:teste',datetime(2026,12,2),json.dumps(payload))
+        page1=main.orders('operador',185,'todos','',1,None,None,None,'pedido',True)
+        page2=main.orders('operador',185,'todos','',2,None,None,None,'pedido',True)
+        self.assertTrue(page1['proxima'])
+        self.assertFalse(page2['proxima'])
+        self.assertEqual(len(page1['items']),82)
+        self.assertEqual(len(page2['items']),1)
+        self.assertTrue({r['pedido'] for r in page1['items']}.isdisjoint({r['pedido'] for r in page2['items']}))
+
     def test_catalog_with_legacy_names_and_imported_orders(self):
         from integracao.db import origin_ok
         with transaction() as c:

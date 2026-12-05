@@ -213,6 +213,8 @@ async function load(page = 1) {
   $('controle-etiquetas').setAttribute('aria-pressed',String(labels));
   const headers = labels ? ['Exame / Pedido','Paciente','Último PDF gerado','Impressão','Ações']
     : ['Paciente / Pedido','Procedimento / Médico','Dados clínicos','Conferência / Exame IAP','Ações'];
+  if (mv && labels) headers.splice(0,2,'Exame IAP','Código pai / Item');
+  else if (mv) headers.splice(0,3,'Código pai','Item','Procedimento / material');
   headers.forEach((title,i)=>{
     const th=$('cabecalho-fila').cells[i+1];
     th.textContent=title; th.classList.toggle('clinical-column',!labels && i===2);
@@ -236,6 +238,7 @@ async function load(page = 1) {
     p.set('integracaoId',source()); p.set('somenteNovos','true'); url = service+'pedidos';
   } else {
     localFilters(p);
+    if (mv) p.set('agrupar','true');
     url = 'api/pedidos';
   }
   let data;
@@ -346,8 +349,32 @@ function identified(r) {
 function canConfirm(r) {
   return canIdentify(r) && identified(r);
 }
+function receiptHeader(r) {
+  const tr=dom('tr',null,'receipt-head'), cell=dom('th');
+  cell.colSpan=6;
+  const line=dom('div',null,'receipt-title');
+  line.append(dom('strong',r.paciente||'Sem identificação',identified(r)?'identified-name':''));
+  if (r.pacienteNovo) line.append(dom('span','Novo','tag ok'));
+  line.append(dom('span','Solicitação '+r.pedido),button('Ver pedido completo',()=>unimedReceipt(r)));
+  const parts=['Nascimento '+day(r.nascimento)];
+  if (r.atendimento) parts.push('Atendimento '+r.atendimento);
+  if (identified(r)) parts.push('Paciente IAP #'+r.noPaciente);
+  parts.push('Recebimento '+day(r.data),'Importação '+received(r));
+  cell.append(line,dom('small',parts.join(' · ')));
+  if (r.revisaoPaciente) cell.append(dom('small',r.revisaoPaciente));
+  if (!inLabelQueue() && r.clinica?.trim()) cell.append(dom('div',r.clinica.trim(),'receipt-clinical'));
+  tr.append(cell); tr.dataset.pedido=r.pedido;
+  return tr;
+}
 function renderRows() {
-  $('linhas').replaceChildren(...state.rows.map(orderRow));
+  const elements=[];
+  let previous=null;
+  for (const r of state.rows) {
+    if (r.pedido && r.pedido!==previous) elements.push(receiptHeader(r));
+    elements.push(orderRow(r));
+    previous=r.pedido;
+  }
+  $('linhas').replaceChildren(...elements);
 }
 function orderRow(r) {
   const tr = dom('tr'), check = dom('input'); check.type='checkbox';
@@ -360,9 +387,14 @@ function orderRow(r) {
   const td = dom('td'); td.append(check);
   if (inLabelQueue()) {
     check.disabled=!permission('operar');
-    const exam=dom('td'); exam.append(dom('strong',r.exame),dom('small','Pedido '+orderName(r)));
-    const patient=dom('td'); patient.append(dom('strong',r.paciente||'Sem identificação',identified(r)?'identified-name':''));
-    if (r.pacienteNovo) patient.append(dom('span','Novo','tag ok'));
+    const exam=dom('td'); exam.append(dom('strong',r.exame));
+    const patient=dom('td');
+    if (r.pedido) patient.textContent=r.codigoPai+' / '+r.codigo;
+    else {
+      exam.append(dom('small','Pedido '+orderName(r)));
+      patient.append(dom('strong',r.paciente||'Sem identificação',identified(r)?'identified-name':''));
+      if (r.pacienteNovo) patient.append(dom('span','Novo','tag ok'));
+    }
     const generated=dom('td',r.etiquetaSolicitadaEm ? importTime(r.etiquetaSolicitadaEm) : 'Ainda não gerado');
     if (r.etiquetaSolicitadaPor) generated.append(dom('small',r.etiquetaSolicitadaPor));
     const print=dom('td');
@@ -392,8 +424,8 @@ function orderRow(r) {
   const delivery = {FALHA:r.envioSimulado?'Falha na simulação':'Falha no envio',A_CONFIRMAR:'Entrega a confirmar'}[r.envioEstado];
   const badge = state.remote ? 'Na origem' : r.enviado ? (simulatedDelivery ? 'Entrega simulada' : 'Enviado') : delivery || (r.statusEnvio==='CANCELADO'?'Cancelado':r.statusEnvio) || (r.laudoDisponivel ? 'Laudo liberado' : '') || (r.exame ? 'Reservado' : r.conferido ? 'Conferido' : 'A conferir');
   status.append(dom('span',badge,'tag '+(r.statusEnvio==='CANCELADO'?'fail':r.conferido || r.exame?'ok':'warn')));
-  if (!state.remote) status.append(dom('small',identified(r) ? 'Paciente IAP #'+r.noPaciente : Number(r.correspondencias)>1 ? 'Possíveis cadastros' : 'Paciente a identificar'));
-  if (r.revisaoPaciente) status.append(dom('small',r.revisaoPaciente));
+  if (!state.remote && !r.pedido) status.append(dom('small',identified(r) ? 'Paciente IAP #'+r.noPaciente : Number(r.correspondencias)>1 ? 'Possíveis cadastros' : 'Paciente a identificar'));
+  if (!r.pedido && r.revisaoPaciente) status.append(dom('small',r.revisaoPaciente));
   if (r.exame) status.append(dom('strong',r.exame),dom('small',r.etiquetaImpressaEm?'Etiqueta impressa':
     r.etiquetaLotePendente?'Etiqueta a confirmar':'Etiqueta a imprimir'));
   const last = dom('td'), actions = dom('div',null,'row-actions');
@@ -403,6 +435,7 @@ function orderRow(r) {
     confirm.disabled = !canConfirm(r);
     actions.append(confirm);
   }
+  if (!r.exame && r.conferido && canConfirm(r)) actions.append(button('Associar exame existente',()=>existingExamDialog(r)));
   if (!state.remote && r.exame) {
     if (r.enviado && (!isUnimed() || r.envioSimulado)) {
       const pdf = dom('a',simulatedDelivery?'Ver laudo da simulação':'Ver laudo enviado');
@@ -416,17 +449,18 @@ function orderRow(r) {
   }
   if (isUnimed() && r.conferido && !r.exame && canConfirm(r))
     actions.append(button('Reservar exame',()=>batch([r])));
-  if(isUnimed() && !state.remote) actions.append(button('Ver pedido completo',()=>unimedReceipt(r)));
   if (canCancel(r)) actions.append(button(isUnimed()?'Cancelar item':'Cancelar pedido',()=>orderCancelDialog([r])));
   actions.append(button('Abrir',()=>details(r))); last.append(actions);
-  tr.append(td,who,procedure,dom('td',r.clinica || '—','row-clinical'),status,last);
+  if (r.pedido) tr.append(td,dom('td',r.codigoPai),dom('td',r.codigo),procedure,status,last);
+  else tr.append(td,who,procedure,dom('td',r.clinica || '—','row-clinical'),status,last);
   return tr;
 }
 function replaceRow(r) {
   const index = state.rows.findIndex(old => old.item === r.item);
   if (index < 0) return;
   state.rows[index] = r;
-  $('linhas').children[index].replaceWith(orderRow(r));
+  if (r.pedido) renderRows();
+  else $('linhas').children[index].replaceWith(orderRow(r));
 }
 async function refreshItem(r, msg) {
   if ($('dialogo').open) $('dialogo').close();
@@ -449,8 +483,9 @@ async function setConference(r, checked) {
   if(isUnimed()) {
     const current=state.rows.find(row=>row.item===r.item) || r;
     await api(unimedItem(r)+'/conferencia','PUT',{paciente:r.noPaciente,anterior:current.vinculo||0,conferido:checked});
-    for(const sibling of state.rows.filter(x=>x.pedido===r.pedido)) replaceRow({...sibling,vinculo:r.noPaciente,noPaciente:r.noPaciente,
-      correspondencias:1,conferido:sibling.item===r.item?checked:sibling.conferido});
+    state.rows=state.rows.map(sibling=>sibling.pedido===r.pedido?{...sibling,vinculo:r.noPaciente,noPaciente:r.noPaciente,
+      correspondencias:1,conferido:sibling.item===r.item?checked:sibling.conferido}:sibling);
+    renderRows();
     return;
   }
   await api(service+'conferir','PUT',{integracaoId:source(),idItemPedido:r.item,conferido:checked},true);
@@ -497,6 +532,46 @@ const unitName = id => state.context.unidades.find(x=>x.id===id)?.nome || (id==n
 const binding = r => ({origem:source(),item:r.item,exame:r.exame});
 async function finish(msg) { if ($('dialogo').open) $('dialogo').close(); await load(state.page); say(msg); }
 
+async function existingExamDialog(r) {
+  const origin=source(), workUnit=unit();
+  const out=show('Associar exame existente','Pedido '+orderName(r));
+  out.append(fields([['Paciente',r.paciente],['Cadastro IAP',r.noPaciente],['Material',r.procedimento]]));
+  const form=dom('form',null,'toolbar'), search=field(form,'Número do exame','','search');
+  search.maxLength=9;
+  const submit=dom('button','Pesquisar'); submit.type='submit'; form.append(submit);
+  const results=dom('div'); results.setAttribute('aria-live','polite');
+  out.append(form,dom('p','Para localizar uma ficha do paciente 0 (Reservado), digite ou leia o número completo.','muted'),results);
+  async function list(before) {
+    const value=search.value.trim().toUpperCase();
+    if (!/^[A-Z0-9]{0,9}$/.test(value)) throw new Error('Confira o número do exame.');
+    const params=new URLSearchParams({origem:origin,item:r.item,paciente:r.noPaciente,busca:value});
+    if (before) params.set('antes',before);
+    const data=await api('api/exames/disponiveis?'+params);
+    results.replaceChildren();
+    for (const exam of data.items) {
+      const line=dom('div',null,'section');
+      line.append(dom('strong',exam.exame+(exam.reservado?' · Reservado':'')),
+        dom('small',[day(exam.data),exam.tipo,exam.medico].filter(Boolean).join(' · '),'muted'));
+      line.append(button('Selecionar '+exam.exame,()=>{
+        const panel=show('Confirmar associação','Pedido '+orderName(r));
+        panel.append(fields([['Exame',exam.exame],['Paciente',r.paciente],['Cadastro IAP',r.noPaciente],
+          ['Material',r.procedimento],['Unidade de trabalho',unitName(workUnit)]]));
+        panel.append(dom('p',exam.reservado?'A ficha do paciente 0 (Reservado) será preenchida com o paciente conferido e os dados deste pedido.':
+          'O exame já pertence a este paciente. Será criado o vínculo com este item.'));
+        panel.append(dialogFooter(button('Voltar',()=>existingExamDialog(r)),button('Confirmar associação',async()=>{
+          await api('api/exames/associar','POST',{origem:origin,item:r.item,paciente:r.noPaciente,unidade:workUnit,exame:exam.exame,reservado:Boolean(exam.reservado)});
+          await finish('Exame '+exam.exame+' associado ao pedido '+orderName(r)+'.');
+        },'primary')));
+      }));
+      results.append(line);
+    }
+    if (!data.items.length) results.append(dom('p','Nenhum exame disponível para esta pesquisa.'));
+    if (data.proxima) results.append(button('Próximos exames',()=>list(data.items.at(-1).exame)));
+  }
+  form.onsubmit=e=>{e.preventDefault();action(()=>list());};
+  await list(); search.focus();
+}
+
 async function details(r) {
   const out=show(r.paciente || 'Pedido', 'Pedido '+orderName(r)+' · '+$('origem').selectedOptions[0].text);
   out.append(fields([[isUnimed()?'Recebimento na FastAPI':'Data do pedido no Salutem',day(r.data)],['Importação no IAP',received(r,state.remote)],['Procedimento',r.procedimento],['Nascimento',day(r.nascimento)],['Médico',r.medico],['Nº do exame',r.exame]]));
@@ -509,6 +584,7 @@ async function details(r) {
   if (canIdentify(r)) {
     const a=dom('div',null,'actions');
     a.append(button('Identificar paciente',()=>patient(r)));
+    if (!r.exame && r.conferido && canConfirm(r)) a.append(button('Associar exame existente',()=>existingExamDialog(r)));
     if (canConfirm(r)) a.append(button(r.conferido?'Retirar conferência':'Confirmar conferência',()=>confer(r),'primary'));
     out.append(a);
   }
@@ -588,7 +664,9 @@ function orderCancelDialog(rows,whole=false) {
     const all=await api('api/unimed/'+source()+'/cancelamento/itens','POST',{pedidos:[...new Set(rows.map(r=>r.pedido))]});
     orderCancelDialog(all,true);
   }));
-  const exams=rows.filter(r=>r.exame).map(r=>r.exame);
+  const existing=rows.filter(r=>r.exame && r.origemVinculo==='paciente').map(r=>r.exame);
+  if(existing.length) out.append(dom('p','O vínculo com o pedido será retirado dos exames '+existing.join(', ')+'. As fichas desses pacientes serão preservadas.'));
+  const exams=rows.filter(r=>r.exame && r.origemVinculo!=='paciente').map(r=>r.exame);
   if (exams.length) out.append(dom('p','As reservas '+exams.join(', ')+' serão desassociadas. As fichas voltarão ao paciente e ao médico Reservado, com os dados clínicos limpos.'));
   const label=dom('label','Motivo do cancelamento'), reason=dom('textarea');
   reason.rows=3; reason.maxLength=300; reason.required=true; label.append(reason);
@@ -603,7 +681,7 @@ function orderCancelDialog(rows,whole=false) {
 }
 function cancelDialog(r) {
   const out=show('Desassociar exame '+r.exame,'Pedido '+orderName(r));
-  out.append(dom('p','O pedido voltará para conferência. O exame mantém o número e passa ao paciente e ao médico 0 (Reservado). Os dados clínicos do pedido serão limpos da ficha do exame.'));
+  out.append(dom('p',r.origemVinculo==='paciente'?'O vínculo com o pedido será retirado. A ficha existente do paciente será preservada.':r.origemVinculo==='reservado'?'O pedido voltará para conferência e a ficha preenchida na associação voltará ao paciente 0 (Reservado).':'O pedido voltará para conferência. O exame mantém o número e passa ao paciente e ao médico 0 (Reservado). Os dados clínicos do pedido serão limpos da ficha do exame.'));
   const label=dom('label','Motivo da desassociação'), reason=dom('textarea'); reason.maxLength=300; reason.rows=3;label.append(reason);
   const actions=dom('div',null,'actions');
   actions.append(button('Voltar',()=>details(r)),button('Confirmar desassociação',async()=>{
