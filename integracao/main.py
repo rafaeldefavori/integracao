@@ -1,17 +1,19 @@
 import logging
 import os
+import re
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Literal
+from uuid import UUID, uuid4
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import operations
-from .db import ORIGENS, access, origin_ok, records, transaction
+from . import labels, operations
+from .db import ORIGENS, access, conflict, lock_source, origin_ok, records, transaction
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 assets = Path(__file__).with_name("static")
@@ -65,6 +67,21 @@ async def response_headers(request, call_next):
 @app.exception_handler(Exception)
 async def database_error(request, exc):
     # ODBC pode incluir nomes, conteúdo de campos e a instrução SQL nas mensagens.
+    if type(exc).__module__ == "pyodbc":
+        messages = {
+            "51136": "O usuário não possui permissão para reservar exames.",
+            "51138": "Outra reserva está em andamento. Atualize a lista.",
+            "51140": "Um pedido já foi entregue ou está em envio.",
+            "51141": "Todos os pedidos selecionados precisam estar conferidos.",
+            "51142": "Confira o cadastro do paciente antes de reservar.",
+            "51143": "A reserva Salutem atual não inclui imuno-histoquímica.",
+            "51144": "O paciente do pedido diverge do exame já vinculado.",
+            "1205": "Outra operação alterou a fila. Atualize e tente novamente.",
+            "1222": "Aguarde a operação em andamento e atualize a lista.",
+        }
+        for code in re.findall(r"\((\d+)\)",str(exc)):
+            if code in messages:
+                return JSONResponse({"detail":messages[code]},409)
     logging.error("Falha na operação %s (%s)", request.url.path, type(exc).__name__)
     return JSONResponse({"detail": "Operação indisponível. Verifique a conexão e o esquema de homologação."}, 503)
 
@@ -121,7 +138,7 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
       SELECT * FROM pedidos WHERE linha BETWEEN ? AND ?)
       SELECT CONVERT(varchar(20),p.id_item_pedido) AS item,p.nm_paciente AS paciente,p.dt_nascimento AS nascimento,
         p.cpf,p.celular,p.nm_medico AS medico,p.exame AS procedimento,p.dt_pedido AS data,p.iap_conferido AS conferido,
-        CONVERT(nvarchar(max),p.observacao_pedido) AS clinica,p.iap_id_exame AS exame,
+        CONVERT(nvarchar(max),p.observacao_pedido) AS clinica,NULLIF(LTRIM(RTRIM(p.iap_id_exame)),'') AS exame,
         COALESCE(v.NoPaciente,ident.NoPaciente) AS noPaciente,
         CASE WHEN v.NoPaciente IS NOT NULL THEN 1 ELSE ident.total END AS correspondencias,
         CASE WHEN p.iap_entregue=1 OR p.iap_data_entrega IS NOT NULL THEN 1 ELSE 0 END AS enviado,
@@ -222,10 +239,6 @@ def history(user: User, origem: Positive, item: Item):
             FROM dbo.IntegradorEtiqueta WHERE origem=? AND item=? AND confirmada IS NOT NULL
             ORDER BY data DESC""",origem,item,origem,item,origem,item))
 
-from uuid import UUID, uuid4
-from fastapi.responses import Response
-from . import labels
-from .db import conflict, lock_source
 
 
 class LabelRun(BaseModel):

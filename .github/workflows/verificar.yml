@@ -13,6 +13,11 @@ jobs:
           node --check integracao/static/app.js
           bash -n deploy/homologar.sh
           python -m compileall -q integracao tests
+      - name: Navegação do operador no Chrome
+        run: |
+          python -m venv /tmp/iap-browser
+          /tmp/iap-browser/bin/pip -q install playwright
+          /tmp/iap-browser/bin/python tests/browser_smoke.py
       - name: Banco descartável e testes de integração
         run: |
           set -euo pipefail
