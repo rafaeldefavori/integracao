@@ -24,6 +24,28 @@ READY = """(COALESCE(e.Laudo_Liberado,a.Laudo_Liberado,0)=1
     AND COALESCE(e.No_Paciente,a.No_Paciente)=COALESCE(v.NoPaciente,CASE WHEN ident.total=1 THEN ident.NoPaciente END))"""
 
 
+EXAM_AND_PATIENT_JOINS = """
+LEFT JOIN dbo.T_Exames e ON e.Id_Exame=p.iap_id_exame
+LEFT JOIN dbo.T_Arq_Exames a ON a.Id_Exame=p.iap_id_exame
+LEFT JOIN dbo.Web_Salutem_PacienteVinculo v ON v.IntegracaoId=p.id_origem_int AND v.IdItemPedido=p.id_item_pedido
+OUTER APPLY (SELECT COUNT_BIG(*) AS total,MAX(No_Paciente) AS NoPaciente FROM dbo.T_Pacientes
+    WHERE v.NoPaciente IS NULL AND No_Paciente<>0 AND Nome_Paciente COLLATE Latin1_General_CI_AI =
+    p.nm_paciente COLLATE Latin1_General_CI_AI AND Data_Nascimento>=p.dt_nascimento
+    AND Data_Nascimento<DATEADD(day,1,p.dt_nascimento)) ident
+"""
+
+VISIBLE_ON_INTERNET = """EXISTS (SELECT 1 FROM dbo.exames_geral_internet web
+    WHERE web.id_exame=p.iap_id_exame AND web.laudo_liberado=1 AND web.data_saida IS NOT NULL
+    AND ISNULL(web.oculta_paciente,0)=0 AND (ISNULL(web.auditoria,0)=0 OR web.auditoria_baixa=1))"""
+
+UNIQUE_EXAM = """(SELECT COUNT_BIG(*) FROM dbo.t_pedidos_ame2 other_order
+    WHERE other_order.iap_id_exame=p.iap_id_exame)=1"""
+
+NO_PRIOR_DELIVERY = """NOT EXISTS (SELECT 1 FROM dbo.IntegradorEnvioSalutem log
+    WHERE log.origem=p.id_origem_int AND log.item=p.id_item_pedido AND log.exame=p.iap_id_exame
+    AND log.estado IN ('A_CONFIRMAR','ENVIADO'))"""
+
+
 def url_checked(value, label):
     url = (value or "").strip()
     try:
@@ -93,30 +115,23 @@ def eligible(c, body, user):
     origin_ok(c,body.origem)
     row = c.execute("""SELECT p.prontuario,p.iap_entregue,p.iap_data_entrega,p.iap_status,
         CASE WHEN """+READY+""" THEN 1 ELSE 0 END AS pronto,
-        COALESCE(e.No_Paciente,a.No_Paciente) AS paciente
+        COALESCE(e.No_Paciente,a.No_Paciente) AS paciente,
+        CASE WHEN """+VISIBLE_ON_INTERNET+""" THEN 1 ELSE 0 END AS visivel,
+        CASE WHEN """+UNIQUE_EXAM+""" THEN 1 ELSE 0 END AS exclusivo,
+        CASE WHEN """+NO_PRIOR_DELIVERY+""" THEN 1 ELSE 0 END AS sem_entrega
         FROM dbo.t_pedidos_ame2 p WITH (UPDLOCK,HOLDLOCK)
-        LEFT JOIN dbo.T_Exames e ON e.Id_Exame=p.iap_id_exame
-        LEFT JOIN dbo.T_Arq_Exames a ON a.Id_Exame=p.iap_id_exame
-        LEFT JOIN dbo.Web_Salutem_PacienteVinculo v ON v.IntegracaoId=p.id_origem_int AND v.IdItemPedido=p.id_item_pedido
-        OUTER APPLY (SELECT COUNT_BIG(*) AS total,MAX(No_Paciente) AS NoPaciente FROM dbo.T_Pacientes
-            WHERE v.NoPaciente IS NULL AND No_Paciente<>0 AND Nome_Paciente COLLATE Latin1_General_CI_AI =
-            p.nm_paciente COLLATE Latin1_General_CI_AI AND Data_Nascimento>=p.dt_nascimento
-            AND Data_Nascimento<DATEADD(day,1,p.dt_nascimento)) ident
+        """+EXAM_AND_PATIENT_JOINS+"""
         WHERE p.id_origem_int=? AND p.id_item_pedido=? AND p.iap_id_exame=?""",
         body.origem,body.item,body.exame).fetchone()
     if not row or row[1] or row[2] or row[3] is not None:
         conflict("O pedido mudou, já está em envio ou foi entregue. Atualize a lista.")
-    if not row.pronto or not row.prontuario:
+    if not row.pronto or not row.prontuario or row.prontuario<=0:
         conflict("Confira paciente, prontuário, liberação, saída, visibilidade e auditoria do exame.")
-    if not c.execute("""SELECT TOP (1) 1 FROM dbo.exames_geral_internet WHERE id_exame=?
-            AND laudo_liberado=1 AND data_saida IS NOT NULL AND ISNULL(oculta_paciente,0)=0
-            AND (ISNULL(auditoria,0)=0 OR auditoria_baixa=1)""",body.exame).fetchone():
+    if not row.visivel:
         conflict("O exame não está liberado para entrega na consulta usada pelo Salutem.")
-    if c.execute("""SELECT COUNT_BIG(*) FROM dbo.t_pedidos_ame2 WHERE iap_id_exame=?""",body.exame).fetchone()[0]!=1:
+    if not row.exclusivo:
         conflict("O exame está associado a mais de um pedido.")
-    if c.execute("""SELECT TOP (1) 1 FROM dbo.IntegradorEnvioSalutem
-        WHERE origem=? AND item=? AND exame=? AND estado IN ('A_CONFIRMAR','ENVIADO')""",
-        body.origem,body.item,body.exame).fetchone():
+    if not row.sem_entrega:
         conflict("Confira o histórico antes de tentar outro envio.")
     return row.prontuario,row.paciente
 

@@ -53,6 +53,8 @@ A desassociação exige supervisão administrativa, administração de usuários
 
 O integrador usa o **IAPBackend Delphi** configurado em `MedicalPdf__BaseUrl` no `.env` do IAP Web de homologação. Ele autentica o operador em `/api/v1/auth/login` e chama `/api/v1/laudos/gerar-pdf` com o token temporário desse usuário, o número do exame e o timbrado. A aplicação valida o número do exame retornado, o tipo do arquivo e os bytes do PDF.
 
+Em **Pedidos importados**, escolha a origem e selecione **Situação → Prontos para envio**. A lista inclui as recusas que já podem ser tentadas novamente. Após o aceite, o pedido passa para **Enviados**.
+
 Em um exame reservado e liberado, **Simular envio** mostra o pedido, o paciente, o exame e o prontuário. A aplicação verifica saída, visibilidade, auditoria e vínculo do paciente. Ela prepara o JSON do Salutem com `itemPedidoExameId`, `pacienteId` (prontuário), `crm` vazio e `arquivo` em Base64. O retorno é produzido pelo próprio integrador. O endereço e as credenciais de devolução do AME não são consultados.
 
 Para testar os dois resultados no mesmo pedido, siga esta ordem.

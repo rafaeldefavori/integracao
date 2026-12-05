@@ -250,6 +250,7 @@ class SQLTests(unittest.TestCase):
             self.assertEqual(main.prepare_simulation("operador",7,80,body.exame),{"simulado":True,"prontuario":"123"})
             result=main.simulate_report(body.model_copy(update={"cenario":"negativo"}),"operador")
             self.assertEqual((result["simulado"],result["estado"],result["http_status"]),(True,"FALHA",422))
+            self.assertEqual([r["item"] for r in rows("prontos")],["80"])
             self.assertTrue(rows("falhas")[0]["envioSimulado"])
             self.assertFalse(rows("falhas")[0]["enviado"])
             with transaction() as c:
@@ -263,6 +264,7 @@ class SQLTests(unittest.TestCase):
                 main.simulate_report(body,"operador")
             self.assertEqual(main.sent_report("operador",7,80,body.exame).body,pdf)
         self.assertEqual(seen,allowed*2)
+        self.assertFalse(rows("prontos"))
         self.assertFalse(rows("falhas"))
         self.assertTrue(rows("enviados")[0]["envioSimulado"])
         with transaction() as c:
@@ -278,6 +280,39 @@ class SQLTests(unittest.TestCase):
             self.assertEqual(list(map(tuple,attempts)),[(True,"FALHA",422,"operador",pdf),(True,"ENVIADO",200,"operador",pdf)])
         history=main.history("operador",7,80)
         self.assertEqual(sum(r["operacao"]=="SIMULAÇÃO DE ENVIO" for r in history),2)
+
+    def test_ready_filter_before_pagination_and_delivery_guards(self):
+        # Um exame arquivado liberado, depois de mais de uma página de pedidos sem laudo.
+        with transaction() as c:
+            c.execute("""INSERT t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo)
+                VALUES (45,'AME Teste','Salutem',1)""")
+            c.execute("""WITH novos AS (SELECT TOP (50) ROW_NUMBER() OVER (ORDER BY object_id) AS n FROM sys.all_objects)
+                INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,dt_pedido)
+                SELECT 45,n,'20261205' FROM novos""")
+            c.execute("""UPDATE t_pedidos_ame2 SET iap_id_exame='B2611001',prontuario=123,
+                dt_nascimento='20000101',nm_paciente=N'Paciente Teste' WHERE id_origem_int=45 AND id_item_pedido=1""")
+            c.execute("""INSERT T_Arq_Exames(Id_Exame,No_Paciente,Laudo_Liberado,Data_Saida)
+                VALUES('B2611001',13,1,'20261205')""")
+        def ready():
+            return main.orders("operador",45,"prontos","",1,None,None)
+        page=ready()
+        self.assertEqual(([r["item"] for r in page["items"]],page["proxima"]),(["1"],False))
+        self.assertFalse(main.orders("operador",45,"prontos","Outro nome",1,None,None)["items"])
+        for field, blocked, released in [("Laudo_Liberado",0,1),("Data_Saida",None,"20261205"),
+                                        ("auditoria",1,0),("oculta_paciente",1,0),("No_Paciente",0,13)]:
+            with transaction() as c:
+                c.execute(f"UPDATE T_Arq_Exames SET {field}=? WHERE Id_Exame='B2611001'",blocked)
+            self.assertFalse(ready()["items"],field)
+            with transaction() as c:
+                c.execute(f"UPDATE T_Arq_Exames SET {field}=? WHERE Id_Exame='B2611001'",released)
+        with transaction() as c:
+            c.execute("INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,iap_id_exame) VALUES(7,15101,'B2611001')")
+        self.assertFalse(ready()["items"])
+        with transaction() as c:
+            c.execute("DELETE t_pedidos_ame2 WHERE id_origem_int=7 AND id_item_pedido=15101")
+            c.execute("""INSERT IntegradorEnvioSalutem(origem,item,exame,prontuario,destino,estado,usuario,detalhe)
+                VALUES(45,1,'B2611001',123,'teste','A_CONFIRMAR','operador','Pendente')""")
+        self.assertFalse(ready()["items"])
 
     def test_review_legacy_uncertain_delivery(self):
         body=self.delivery(81)

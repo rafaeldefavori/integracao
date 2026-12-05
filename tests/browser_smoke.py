@@ -36,6 +36,8 @@ def run():
    elif path=='/api/pedidos':
     list_reads.append(q.get('item'))
     rows=[{'item':'31','paciente':'Paciente Fictício','nascimento':'2000-02-01','cpf':'00000000009','celular':'19000000002','sexo':'M','data':'2026-12-05','procedimento':'Biópsia','conferido':session['confirmed'],'exame':session['exam'],'enviado':session.get('sent',False),'laudoDisponivel':session.get('released',False),'statusEnvio':None,'envioEstado':session.get('result'),'envioSimulado':bool(session.get('result')),'noPaciente':1 if session.get('identified') else None,'correspondencias':1 if session.get('identified') else 0,'entrada':session['entrada'],'execucao':session['execucao'],'reserva':1 if session['exam'] else None,'clinica':'Material de teste'}] if session['issued'] else []
+    if q.get('status')==['prontos']:
+     rows=[row for row in rows if row['laudoDisponivel'] and not row['enviado']]
     data={'items':rows,'proxima':False}
    elif path=='/api/integracoes/salutem/conferir': session['confirmed']=body['conferido'];data={}
    elif path=='/api/reservas': assert body['unidade']==1;session['exam']='B2600031';data=[{'exame':'B2600031','item':'31'}]
@@ -187,7 +189,7 @@ def run():
   expect(page.locator('#mensagem')).to_contain_text('desassociado')
   assert session['exam'] is None and session['confirmed'] is False and not errs,errs
   session.update(exam='B2600031', released=True, confirmed=True)
-  page.locator('#buscar').click()
+  page.get_by_label('Situação').select_option(label='Prontos para envio')
   row.get_by_role('button',name='Simular envio').click()
   expect(page.locator('#conteudo')).to_contain_text('Prontuário na origem')
   page.get_by_role('button',name='Simular recusa (HTTP 422)').click()
@@ -195,6 +197,8 @@ def run():
   expect(row).to_contain_text('Falha na simulação')
   row.get_by_role('button',name='Repetir simulação').click()
   page.get_by_role('button',name='Simular aceite (HTTP 200)').click()
+  expect(page.locator('#vazio')).to_have_text('Nenhum pedido encontrado para os filtros selecionados.')
+  page.get_by_label('Situação').select_option(label='Enviados')
   expect(row).to_contain_text('Entrega simulada')
   expect(row.get_by_role('link',name='Ver laudo da simulação')).to_have_attribute('href','api/laudos/enviado?origem=7&item=31&exame=B2600031')
   expect(row.get_by_role('button',name='Simular envio')).to_have_count(0)

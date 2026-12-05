@@ -104,7 +104,7 @@ def context(user: User):
 
 
 @app.get("/api/pedidos")
-def orders(user: User, origem: Positive, status: Literal["abertos","reservados","pendentes","enviados","desassociados","falhas","todos"]="abertos",
+def orders(user: User, origem: Positive, status: Literal["abertos","reservados","pendentes","prontos","enviados","desassociados","falhas","todos"]="abertos",
            busca: str=Query("", max_length=80), pagina: int=Query(1, ge=1, le=100000),
            inicio: date | None=None, fim: date | None=None, item: Item | None=None):
     if inicio and fim and inicio > fim:
@@ -116,7 +116,12 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
         params.append(item)
     sent = "(ISNULL(p.iap_entregue,0)=1 OR p.iap_data_entrega IS NOT NULL)"
     reserved = "NULLIF(LTRIM(RTRIM(p.iap_id_exame)),'')"
-    if status in ("abertos","reservados","pendentes"):
+    filter_joins = ""
+    if status == "prontos":
+        filter_joins = laudos.EXAM_AND_PATIENT_JOINS
+        where.extend(["p.iap_status IS NULL","p.prontuario>0",laudos.READY,
+                      laudos.VISIBLE_ON_INTERNET,laudos.UNIQUE_EXAM,laudos.NO_PRIOR_DELIVERY])
+    if status in ("abertos","reservados","pendentes","prontos"):
         where.append("NOT " + sent)
     if status == "falhas":
         where.extend(["NOT "+sent,"""(SELECT TOP (1) l.estado FROM dbo.IntegradorEnvioSalutem l
@@ -141,7 +146,7 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
         params.extend([like, like, busca.strip()])
     sql = """WITH pedidos AS (
       SELECT TOP (?) p.id_origem_int,p.id_item_pedido,ROW_NUMBER() OVER(ORDER BY p.dt_pedido DESC,p.id_item_pedido DESC) AS linha
-      FROM dbo.t_pedidos_ame2 p WHERE """ + " AND ".join(where) + """
+      FROM dbo.t_pedidos_ame2 p """ + filter_joins + " WHERE " + " AND ".join(where) + """
       ORDER BY p.dt_pedido DESC,p.id_item_pedido DESC), pagina AS (
       SELECT * FROM pedidos WHERE linha BETWEEN ? AND ?)
       SELECT CONVERT(varchar(20),p.id_item_pedido) AS item,p.nm_paciente AS paciente,p.dt_nascimento AS nascimento,
@@ -155,19 +160,15 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
         COALESCE(e.unidade_reserva,a.unidade_reserva) AS reserva,COALESCE(e.unidade_entrada,a.unidade_entrada) AS entrada,
         COALESCE(e.unidade_execucao,a.unidade_execucao) AS execucao
       FROM pagina k JOIN dbo.t_pedidos_ame2 p ON p.id_origem_int=k.id_origem_int AND p.id_item_pedido=k.id_item_pedido
-      LEFT JOIN dbo.Web_Salutem_PacienteVinculo v ON v.IntegracaoId=p.id_origem_int AND v.IdItemPedido=p.id_item_pedido
-      OUTER APPLY (SELECT COUNT_BIG(*) AS total,MAX(No_Paciente) AS NoPaciente FROM dbo.T_Pacientes
-        WHERE v.NoPaciente IS NULL AND Nome_Paciente COLLATE Latin1_General_CI_AI=p.nm_paciente COLLATE Latin1_General_CI_AI
-        AND Data_Nascimento>=p.dt_nascimento AND Data_Nascimento<DATEADD(day,1,p.dt_nascimento)
-        AND No_Paciente<>0) ident
-      LEFT JOIN dbo.T_Exames e ON e.Id_Exame=p.iap_id_exame
-      LEFT JOIN dbo.T_Arq_Exames a ON a.Id_Exame=p.iap_id_exame
+      """+laudos.EXAM_AND_PATIENT_JOINS+"""
       OUTER APPLY (SELECT TOP (1) id,estado,simulado FROM dbo.IntegradorEnvioSalutem WHERE origem=p.id_origem_int
         AND item=p.id_item_pedido AND exame=p.iap_id_exame ORDER BY id DESC) l ORDER BY k.linha"""
     start = (pagina-1)*40+1
     with transaction() as c:
         access(c, user)
-        origin_ok(c, origem, consulta=True)
+        situation = origin_ok(c, origem, consulta=True)
+        if status == "prontos" and situation != "salutem":
+            return {"items": [], "proxima": False}
         rows = records(c.execute(sql, start+40, *params, start, start+40))
     return {"items": rows[:40], "proxima": len(rows)>40}
 
