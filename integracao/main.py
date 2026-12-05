@@ -382,7 +382,9 @@ def existing_exams(origem: Positive,item: Item,paciente: Positive,user: User,
         access(c,user,"operar")
         situation=origin_ok(c,origem,unimed=True,tasy=True)
         if situation=="tasy":
-            tasy_operacao.sequence(c,origem,item,paciente)
+            seq=tasy_operacao.sequence(c,origem,item,paciente)
+            if tasy_operacao.linked_exams(c,seq):
+                conflict("A sequência já tem exame vinculado. Atualize a fila.")
         else:
             order=operations.association_order(c,origem,item,paciente,situation=="unimed")
             if (order.exame or "").strip():

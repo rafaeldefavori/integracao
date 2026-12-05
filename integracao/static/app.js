@@ -425,6 +425,9 @@ function identified(r) {
 function canConfirm(r) {
   return canIdentify(r) && identified(r);
 }
+function canAssociate(r) {
+  return r.conferido && canConfirm(r) && !r.exame && (!isTasy() || r.totalExames === 0);
+}
 async function tasyDetail(r) {
   const rows=await api(prescriptionPath(r)+'/completo');
   const out=agendaList('Prescrição '+r.pedido,r.paciente);
@@ -554,7 +557,7 @@ function orderRow(r) {
     confirm.disabled = !canConfirm(r);
     actions.append(confirm);
   }
-  if ((!r.exame || isTasy()) && r.conferido && canConfirm(r)) actions.append(button('Associar exame existente',()=>existingExamDialog(r)));
+  if (canAssociate(r)) actions.append(button('Associar exame existente',()=>existingExamDialog(r)));
   if (!state.remote && r.exame) {
     if (r.enviado && (!isUnimed() || r.envioSimulado)) {
       const pdf = dom('a',simulatedDelivery?'Ver laudo da simulação':'Ver laudo enviado');
@@ -736,7 +739,7 @@ async function details(r) {
   if (canIdentify(r)) {
     const a=dom('div',null,'actions');
     if (!r.pedido) a.append(button('Identificar paciente',()=>patient(r)));
-    if (!r.exame && r.conferido && canConfirm(r)) a.append(button('Associar exame existente',()=>existingExamDialog(r)));
+    if (canAssociate(r)) a.append(button('Associar exame existente',()=>existingExamDialog(r)));
     if (!r.pedido && canConfirm(r)) a.append(button(r.conferido?'Retirar conferência':'Confirmar conferência',()=>confer(r),'primary'));
     if (a.childElementCount) out.append(a);
   }

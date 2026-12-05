@@ -1313,8 +1313,17 @@ class SQLTests(unittest.TestCase):
             self.assertEqual(c.execute('SELECT No_Paciente FROM T_Exames WHERE Id_Exame=?',b['exame']).fetchval(),0)
             c.execute("UPDATE T_Exames SET Data_Saida=GETDATE(),Laudo_Liberado=1 WHERE Id_Exame=?",a['exame'])
         req=main.ExistingExam(origem=96,item=key,exame=b['exame'],paciente=13,unidade=1,reservado=True)
-        main.associate_exam(req,user)
-        main.associate_exam(req,user)
+        with self.assertRaises(HTTPException) as search:
+            main.existing_exams(96,key,13,user,b['exame'],None)
+        self.assertEqual(search.exception.status_code,409)
+        with self.assertRaises(HTTPException) as attach:
+            main.associate_exam(req,user)
+        self.assertEqual(attach.exception.status_code,409)
+        self.assertEqual([row['exame'] for row in queue('reservados')],[a['exame']])
+        with transaction() as c:
+            self.assertEqual(c.execute('SELECT No_Paciente FROM T_Exames WHERE Id_Exame=?',b['exame']).fetchval(),0)
+        main.tasy_reserve(96,body,user)
+        b=next(row for row in queue('reservados') if row['exame']!=a['exame'])
         self.assertEqual(len(queue('reservados')),2)
         self.assertEqual(queue('prontos')[0]['exame'],a['exame'])
         from io import BytesIO
@@ -1369,8 +1378,20 @@ class SQLTests(unittest.TestCase):
             c.execute("""INSERT T_Exames(Id_Exame,No_Paciente,No_Medico,Tipo_Convenio,Data_Saida)
                 VALUES('B2699904',?,0,0,GETDATE())""",number)
         other=main.ExistingExam(origem=96,item=keys[0],exame='B2699904',paciente=number,unidade=1,reservado=False)
+        with transaction() as c:
+            c.execute('UPDATE T_Tasy_Prescricoes SET ID_EXAME=? WHERE ID=?',other.exame,keys[0])
+        with self.assertRaises(HTTPException) as legacy:
+            main.associate_exam(req.model_copy(update={'item':keys[0],'paciente':number}),user)
+        self.assertEqual(legacy.exception.status_code,409)
+        self.assertIn('já tem exame vinculado',legacy.exception.detail)
+        with transaction() as c:
+            c.execute('UPDATE T_Tasy_Prescricoes SET ID_EXAME=NULL WHERE ID=?',keys[0])
         self.assertEqual(main.existing_exams(96,keys[0],number,user,'B2699904',None)['items'][0]['exame'],other.exame)
         main.associate_exam(other,user)
+        main.associate_exam(other,user)
+        reserved=req.model_copy(update={'item':keys[1],'paciente':number})
+        self.assertEqual(main.existing_exams(96,keys[1],number,user,reserved.exame,None)['items'][0]['exame'],reserved.exame)
+        main.associate_exam(reserved,user)
         batch=main.tasy_reserve(96,main.TasyBatch(itens=[dict(sequencia=keys[1],paciente=number,quantidade=2)],unidade=1,tipo=3),user)
         with transaction() as c:
             actual={row[0] for row in c.execute('SELECT ID_EXAME FROM T_Tasy_Exames_Vinculo WHERE ID_TASY_PRESCRICAO=?',keys[1])}

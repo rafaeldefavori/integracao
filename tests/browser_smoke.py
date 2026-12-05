@@ -32,7 +32,8 @@ def run():
     assert body==dict(conferir=False,cadastrar=True);session['policy85']=data=body
    elif path=='/api/pedidos' and q.get('origem')==['96']:
     base=dict(paciente='Paciente Tasy Fictício',pedido='5500',codigo='1',codigoPai='4',sequenciaId='4',conferido=True,vinculo=13,noPaciente=13,correspondencias=1,totalExames=2)
-    data={'items':[dict(base,item='13',exame='B2688881'),dict(base,item='15',exame='B2688882')],'proxima':False}
+    data={'items':[dict(base,item='13',exame='B2688881'),dict(base,item='15',exame='B2688882'),
+                   dict(base,item='10',codigo='2',sequenciaId='5',totalExames=0,exame=None)],'proxima':False}
    elif path=='/api/tasy/96/reservas':
     assert body['itens']==[dict(sequencia='4',paciente=13,quantidade=3)]
     data=[dict(exame='B2688883')]
@@ -547,6 +548,15 @@ def run():
   expect(grid.get_by_text('Paciente Tasy Fictício',exact=True)).to_have_count(1)
   expect(grid).to_contain_text('B2688881')
   expect(grid).to_contain_text('B2688882')
+  associate='Associar exame existente'
+  expect(grid.get_by_role('button',name=associate,exact=True)).to_have_count(1)
+  expect(grid.locator('tr[data-item="10"]').get_by_role('button',name=associate,exact=True)).to_be_visible()
+  grid.locator('tr[data-item="13"]').get_by_role('button',name='Abrir',exact=True).click()
+  expect(dialog.get_by_role('button',name=associate,exact=True)).to_have_count(0)
+  page.locator('#fechar').click()
+  grid.locator('tr[data-item="10"]').get_by_role('button',name='Abrir',exact=True).click()
+  expect(dialog.get_by_role('button',name=associate,exact=True)).to_be_visible()
+  page.locator('#fechar').click()
   grid.get_by_role('button',name='Ver pedido completo').click()
   expect(dialog).to_contain_text('Médico Tasy')
   page.locator('#fechar').click()

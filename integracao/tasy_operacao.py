@@ -137,9 +137,9 @@ def linked_exams(c,seq):
     exams=[x[0].strip() for x in rows]
     if len(set(exams))!=len(exams):
         conflict("Há números repetidos nos vínculos do Delphi.")
-    direct=c.execute("SELECT ID_EXAME FROM dbo.T_Tasy_Prescricoes WHERE ID=?",seq.sequencia_id).fetchval()
-    if direct and direct.strip() not in exams:
-        exams.append(direct.strip())
+    direct=(c.execute("SELECT ID_EXAME FROM dbo.T_Tasy_Prescricoes WHERE ID=?",seq.sequencia_id).fetchval() or '').strip()
+    if direct and direct not in exams:
+        exams.append(direct)
     return sorted(exams)
 
 
@@ -213,12 +213,15 @@ def reserve(c,origin,key,patient,unit,kind,total,user):
 
 def associate(c,origin,key,exam,patient,reserved,unit,user):
     r=sequence(c,origin,key,patient)
+    current=linked_exams(c,r)
+    if current:
+        if exam in current and c.execute("""SELECT 1 FROM dbo.IntegradorFilaTasy f JOIN dbo.IntegradorExameAssociado a
+            ON a.origem=f.id_origem_int AND a.item=f.id_item_pedido AND a.exame=f.iap_id_exame
+            WHERE a.origem=? AND f.sequencia_id=? AND a.exame=? AND a.paciente=? AND a.reservado=?""",
+            origin,key,exam,patient,reserved).fetchone():
+            return
+        conflict("A sequência já tem exame vinculado. Atualize a fila.")
     app_lock(c,'IAP_ASSOCIAR_'+exam)
-    prior=c.execute("""SELECT a.reservado FROM dbo.IntegradorFilaTasy f JOIN dbo.IntegradorExameAssociado a
-        ON a.origem=f.id_origem_int AND a.item=f.id_item_pedido AND a.exame=f.iap_id_exame
-        WHERE a.origem=? AND f.sequencia_id=? AND a.exame=? AND a.paciente=?""",origin,key,exam,patient).fetchone()
-    if prior and bool(prior[0])==reserved:
-        return
     operations.active_exam(c,exam)
     unit_ok(c,unit)
     choices=operations.available_exams(c,patient,exam,exact=True)
