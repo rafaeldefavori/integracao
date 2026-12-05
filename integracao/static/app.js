@@ -109,6 +109,7 @@ async function start() {
   document.body.classList.add('signed-in');
   $('app').hidden = false;
   $('sair').hidden = false;
+  $('configuracoes').hidden = !state.context.permissoes.agendar;
   $('usuario').textContent = me.name || state.context.usuario;
   options($('unidade'), state.context.unidades, 'Selecione a unidade', sessionStorage.getItem('integracao-unidade'));
   const catalog = state.context.origens;
@@ -361,6 +362,7 @@ function orderRow(r) {
     check.disabled=!permission('operar');
     const exam=dom('td'); exam.append(dom('strong',r.exame),dom('small','Pedido '+orderName(r)));
     const patient=dom('td'); patient.append(dom('strong',r.paciente||'Sem identificação',identified(r)?'identified-name':''));
+    if (r.pacienteNovo) patient.append(dom('span','Novo','tag ok'));
     const generated=dom('td',r.etiquetaSolicitadaEm ? importTime(r.etiquetaSolicitadaEm) : 'Ainda não gerado');
     if (r.etiquetaSolicitadaPor) generated.append(dom('small',r.etiquetaSolicitadaPor));
     const print=dom('td');
@@ -381,6 +383,7 @@ function orderRow(r) {
   }
   const who = dom('td');
   who.append(dom('strong',r.paciente || 'Sem identificação',identified(r) ? 'identified-name' : ''),dom('small','Nascimento '+day(r.nascimento)),dom('small','Pedido '+orderName(r)+(isUnimed()?' · Recebimento: ':' · Data do pedido: ')+day(r.data)),dom('small','Importação: '+received(r,state.remote)));
+  if (r.pacienteNovo) who.append(dom('span','Novo','tag ok'));
   const procedure = dom('td',r.procedimento || '—');
   if(r.atendimento) who.append(dom('small','Atendimento '+r.atendimento));
   if (r.medico) procedure.append(dom('small',r.medico));
@@ -496,6 +499,7 @@ async function finish(msg) { if ($('dialogo').open) $('dialogo').close(); await 
 async function details(r) {
   const out=show(r.paciente || 'Pedido', 'Pedido '+orderName(r)+' · '+$('origem').selectedOptions[0].text);
   out.append(fields([[isUnimed()?'Recebimento na FastAPI':'Data do pedido no Salutem',day(r.data)],['Importação no IAP',received(r,state.remote)],['Procedimento',r.procedimento],['Nascimento',day(r.nascimento)],['Médico',r.medico],['Nº do exame',r.exame]]));
+  if (r.pacienteNovo) out.append(dom('span','Novo · cadastrado na importação','tag ok'));
   if (r.clinica) out.append(dom('h3','Dados clínicos'),dom('p',r.clinica,'notes'));
   if (state.remote) return;
   if (r.motivoCancelamento) out.append(dom('h3','Cancelamento do pedido'),
@@ -747,7 +751,7 @@ function batch(rows=state.rows.filter(r=>state.selected.has(r.item))) {
   if(!remote) out.append(fields([['Unidade de reserva',unitName(unit())],['Tipo de exame',$('tipo').selectedOptions[0].text]]));
   out.append(button(remote?'Confirmar importação':'Confirmar reserva',async()=>{
     if(remote){
-      await api(service+'importar','POST',{integracaoId:source(),itens:ids},true);
+      await api('api/salutem/'+source()+'/importar','POST',{itens:ids});
       state.remote=false; $('status').value='pendentes'; state.page=1; await finish('Pedidos importados para conferência.');
     }else{
       const items=isUnimed()?await api('api/unimed/'+source()+'/reservas','POST',{
@@ -786,6 +790,53 @@ $('fechar').onclick=()=>$('dialogo').close();
 $('dialogo').oncancel=e=>{if(state.saving)e.preventDefault();};
 start().catch(e=>say(e.message,true));
 
+async function settingsDialog() {
+  const config=await api('api/configuracoes');
+  const out=show('Configurações','Integrações');
+  const labelForm=dom('form');
+  labelForm.append(dom('h3','Etiquetas'),dom('p','Aplicado a todas as origens e impressoras.'));
+  const grid=dom('div',null,'dialog-fields');
+  const format=dom('label','Tipo de código'), symbol=dom('select');
+  symbol.append(new Option('Data Matrix','datamatrix'),new Option('QR Code','qr'));
+  symbol.value=config.etiqueta.simbolo;
+  format.append(symbol); grid.append(format);
+  const font=field(grid,'Fonte do número do exame (pt)',config.etiqueta.fonte,'number');
+  const size=field(grid,'Lado do código (mm)',config.etiqueta.lado,'number');
+  for (const [control,min,max] of [[font,4,24],[size,6,17]]) {
+    control.min=min; control.max=max; control.step='any'; control.placeholder='Padrão do modelo';
+  }
+  const submit=dom('button','Salvar etiqueta','primary');
+  const labelMessage=dom('p',null,'muted'); labelMessage.setAttribute('role','status');
+  labelForm.append(grid,dom('p','Campos em branco usam o padrão do modelo. Em etiquetas pequenas, os tamanhos são reduzidos para caber.' ,'muted'),
+    dialogFooter(submit,labelMessage));
+  labelForm.onsubmit=e=>{e.preventDefault();action(async()=>{
+    await api('api/configuracoes/etiqueta','POST',{simbolo:symbol.value,fonte:font.value===''?null:font.valueAsNumber,
+      lado:size.value===''?null:size.valueAsNumber});
+    labelMessage.textContent='Etiqueta salva para todas as origens.';
+  });};
+  out.append(labelForm,dom('h3','Pacientes por integração'),dom('p',
+    'As opções valem para os próximos pedidos importados. Cadastros semelhantes ou divergentes ficam para conferência manual.'));
+  if (!config.origens.length) out.append(dom('p','Nenhuma integração ativa para configurar.'));
+  for (const origin of config.origens) {
+    const group=dom('fieldset',null,'patient-policy');
+    group.append(dom('legend',origin.nome));
+    function toggle(label,value) {
+      const wrap=dom('label'), check=dom('input'); check.type='checkbox'; check.checked=Boolean(value);
+      wrap.append(check,document.createTextNode(label)); group.append(wrap); return check;
+    }
+    const check=toggle('Conferir automaticamente o paciente identificado',origin.conferir);
+    const create=toggle('Cadastrar paciente não encontrado e marcar como Novo',origin.cadastrar);
+    const feedback=dom('span',null,'muted'); feedback.setAttribute('role','status');
+    const save=button('Salvar '+origin.nome,async()=>{
+      await api('api/configuracoes/pacientes/'+origin.id,'POST',{conferir:check.checked,cadastrar:create.checked});
+      feedback.textContent='Configuração salva.';
+    });
+    group.onchange=()=>feedback.textContent='';
+    group.append(dialogFooter(save,feedback)); out.append(group);
+  }
+}
+$('configuracoes').onclick=()=>action(settingsDialog);
+
 function reprintReason(parent) {
   const label=dom('label','Motivo da reimpressão');
   const input=dom('textarea');
@@ -820,7 +871,7 @@ function confirmLabelDialog(r) {
   out.append(dialogFooter(button('Confirmar impressão desta etiqueta',()=>recordPrint(r.etiquetaLotePendente,r.item,readReprintReason(reason)),'primary')));
 }
 function labelDialog(rows) {
-  const out=show('Imprimir etiquetas',rows.length+' exame(s) · Data Matrix');
+  const out=show('Imprimir etiquetas',rows.length+' exame(s)');
   const repeats=rows.filter(r=>r.etiquetaSolicitadaEm);
   if (repeats.length) out.append(dom('p','Nova via para '+repeats.map(r=>r.exame).join(', ')+'.'+
     (repeats.length>1?' O mesmo motivo será registrado nesses exames.':'')));

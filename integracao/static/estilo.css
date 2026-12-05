@@ -295,3 +295,7 @@ dialog.agenda-list[open] {
   .import-table td::before { content: attr(data-label); color: var(--ui-muted); display: block; font-size: 11px; }
   .import-table td[data-label="Ações"] { grid-column: 1/-1; text-align: left; }
 }
+
+.patient-policy { margin: 12px 0; padding: 12px 16px; border: 1px solid var(--ui-border); border-radius: 8px; }
+.patient-policy legend { padding: 0 6px; font-weight: 650; }
+.patient-policy label { display: flex; flex-direction: row; align-items: center; gap: 8px; margin: 7px 0; }

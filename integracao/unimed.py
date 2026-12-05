@@ -4,7 +4,7 @@ from datetime import date
 
 from fastapi import HTTPException
 
-from . import pacientes
+from . import pacientes, paciente_importacao
 from .mysql_unimed import mysql_reader
 from .db import ORIGENS_CADASTRADAS, conflict, event, one, records, unit_ok
 
@@ -93,7 +93,7 @@ def import_order(c, origin, receipt, user):
 
 
 def persist(c,origin,receipt,user,marker,received,raw):
-    data, _, pairs = decode(raw)
+    data, birth, pairs = decode(raw)
     # O Delphi também bloqueia primeiro o recebimento, inclusive enquanto ele ainda não existe.
     old = c.execute("""SELECT UrlApi,Payload,CASE WHEN RecebidoEmUtc=CAST(? AS datetime2(3)) THEN 1 ELSE 0 END
         FROM dbo.T_Unimed_Recebimentos WITH(UPDLOCK,HOLDLOCK) WHERE IdRecebimento=?""", received, receipt).fetchone()
@@ -139,6 +139,23 @@ def persist(c,origin,receipt,user,marker,received,raw):
         if not other:
             c.execute("""INSERT dbo.IntegradorPedidoItem(origem,pedido,codigo_pai,codigo,descricao,item_legado)
                          VALUES(?,?,?,?,?,?)""",origin,receipt,parent,code,desc,item_id)
+    if not existing:
+        check,create=paciente_importacao.policy(c,origin)
+        if check or create:
+            current=order(c,origin,receipt)[0] or 0
+            # Um recebimento adotado do Delphi pode ter vínculo ou exame previamente trabalhado.
+            worked=old and (current or c.execute("""SELECT TOP(1) 1 FROM dbo.IntegradorFilaUnimed
+                WHERE id_origem_int=? AND pedido=? AND (iap_status IS NOT NULL OR iap_id_exame IS NOT NULL)""",
+                origin,receipt).fetchone())
+            if not worked:
+                patient,new,reason=paciente_importacao.identify(c,dict(nm_paciente=data["paciente"],dt_nascimento=birth,
+                    cpf=data.get("nrCpf"),sexo=data.get("sexo"),celular=data.get("telefone")),create,user)
+                checked=bool(check and patient)
+                if checked:
+                    confirm(c,origin,receipt,0,patient,reason,user)
+                elif new:
+                    c.execute("EXEC dbo.Unimed_VincularPaciente @Id=?,@Anterior=0,@Paciente=?,@Usuario=?",receipt,patient,user)
+                paciente_importacao.record(c,origin,receipt,patient,new,checked,reason,user)
     return dict(novo=not existing, itens=len(pairs))
 
 
@@ -319,14 +336,8 @@ def create_patient(c,origin,item,body,user):
     cpf="".join(ch for ch in (body.cpf or "") if ch.isdigit())
     if cpf and (len(cpf)!=11 or len(set(cpf))==1):
         conflict("Confira o CPF informado.")
-    if c.execute("""SELECT 1 FROM dbo.T_Pacientes WITH(UPDLOCK,HOLDLOCK)
-        WHERE (Nome_Paciente COLLATE Latin1_General_CI_AI=? AND Data_Nascimento>=?
-            AND Data_Nascimento<DATEADD(day,1,CAST(? AS date)))
-            OR (?<>'' AND REPLACE(REPLACE(REPLACE(CPF,'.',''),'-',''),' ','')=?)""",
-        name,body.nascimento,body.nascimento,cpf,cpf).fetchone():
+    patient=paciente_importacao.insert_if_absent(c,name,body.nascimento,body.sexo,cpf,body.celular,user)
+    if patient is None:
         conflict("Há cadastro com esse CPF ou com o mesmo nome e nascimento. Selecione o paciente existente.")
-    patient=c.execute("""INSERT dbo.T_Pacientes(Nome_Paciente,Data_Nascimento,Representa_Idade,Raca,Sexo,CPF,CELULAR,CADASTRADO_POR,DATA_CADASTRO)
-        VALUES(?,?,0,0,?,?,?,?,GETDATE()); SELECT CONVERT(int,SCOPE_IDENTITY())""",
-        name,body.nascimento,body.sexo,cpf or None,body.celular or None,user).fetchone()[0]
     confirm(c,origin,receipt,0,patient,body.justificativa.strip(),user,item)
     return {"noPaciente":patient}

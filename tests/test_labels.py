@@ -5,7 +5,7 @@ from PIL import Image
 from reportlab.lib.units import mm
 from reportlab.pdfgen.canvas import Canvas
 
-from integracao.labels import Layout, pdf
+from integracao.labels import Layout, Style, pdf
 
 
 class LabelOrientationTests(unittest.TestCase):
@@ -41,3 +41,24 @@ class LabelOrientationTests(unittest.TestCase):
                         self.assertAlmostEqual(size[0]/mm, 210)
                         self.assertAlmostEqual(size[1]/mm, 297)
                         self.assertEqual((dx,dy), (1,0))
+
+    def test_configured_font_and_barcode_size(self):
+        layout=Layout(modelo='0718',esquerda=0,topo=0,intervalo_x=0,intervalo_y=0,posicao=1)
+        from reportlab.graphics import renderPDF
+        with patch.object(renderPDF,'draw',wraps=renderPDF.draw) as qr:
+            with patch.object(Canvas,'drawCentredString',autospec=True) as printed:
+                result=pdf(['B26000123'],layout,estilo=Style(simbolo='qr',fonte=7.5,lado=8))
+            self.assertEqual(qr.call_count,1)
+            drawing=qr.call_args.args[0]
+            widget=drawing.contents[0]
+            self.assertAlmostEqual(widget.barWidth/mm,8)
+            self.assertEqual((widget.barBorder,widget.value),(4,'B26000123'))
+            self.assertEqual(printed.call_args.args[-1],'B26000123')
+            self.assertIn(b'%PDF',result)
+        class Inspect(Canvas):
+            def drawCentredString(canvas,*args):
+                self.assertEqual(canvas._fontsize,7.5)
+                super(Inspect,canvas).drawCentredString(*args)
+        with patch('reportlab.pdfgen.canvas.Canvas',Inspect),patch.object(Canvas,'drawImage',autospec=True) as image:
+            pdf(['B26000123'],layout,lambda _:Image.new('RGB',(32,32)),estilo=Style(fonte=7.5,lado=8))
+            self.assertAlmostEqual(image.call_args.args[4]/mm,8)

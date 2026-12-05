@@ -22,6 +22,14 @@ def run():
    elif path=='/api/auth/csrf': data={'token':'ficticio'}
    elif path=='/api/auth/login': session['logged']=True;data={'authenticated':True}
    elif path=='/api/contexto': data={'usuario':'teste','unidades':[{'id':1,'nome':'Unidade A'},{'id':2,'nome':'Unidade B'}],'origens':[{'id':7,'nome':'Clínica Limeira','situacao':'salutem'},{'id':8,'nome':'Unidade histórica','situacao':'inativa'},{'id':9,'nome':'Outro sistema','situacao':'outro'},{'id':85,'nome':'Unimed Piracicaba','situacao':'unimed'}],'tipos':[{'id':3,'nome':'Anatomopatológico'}],'permissoes':{'operar':True,'cancelar':True,'agendar':True,'ler':True}}
+   elif path=='/api/configuracoes':
+    data={'etiqueta':session.get('label_style',{'simbolo':'datamatrix','fonte':None,'lado':None}),
+          'origens':[{'id':n,'nome':name,**session.get('policy'+str(n),{'conferir':False,'cadastrar':False})}
+                     for n,name in [(7,'Clínica Limeira'),(85,'Unimed Piracicaba')]]}
+   elif path=='/api/configuracoes/etiqueta':
+    assert body==dict(simbolo='qr',fonte=8,lado=7.5);session['label_style']=data=body
+   elif path=='/api/configuracoes/pacientes/85':
+    assert body==dict(conferir=False,cadastrar=True);session['policy85']=data=body
    elif path=='/api/unimed/85/recebimentos':
     data={'items':[dict(item='41',paciente='Paciente Unimed',atendimento='68',recebidoEm='2026-12-05T18:00:00',
         total=3,importado=session.get('mv_import',False))],'proxima':False}
@@ -71,7 +79,7 @@ def run():
                detalhe='Recusa simulada (HTTP 422).' if i%2 else 'Aceite simulado (HTTP 200).')
                for i in range(start+1,min(start+50,113)+1)],'proxima':start+50<113}
    elif path=='/api/integracoes/salutem/pedidos': data={'items':[{'id_item_pedido':'31','nm_paciente':'Paciente Fictício','dt_pedido':'11/18/2026 00:00:00','exame':'Biópsia'}]}
-   elif path=='/api/integracoes/salutem/importar': session['issued']=True;data={'importados':1}
+   elif path=='/api/salutem/7/importar': session['issued']=True;data={'importados':1}
    elif path=='/api/pacientes':
     assert q['item']==['31'] and q['origem']==['7']
     name=q.get('busca',[''])[0]; searches.append(name)
@@ -160,6 +168,23 @@ def run():
   })""")
   assert overflow['document'] <= overflow['width'], overflow
   page.set_viewport_size({'width':1360,'height':850})
+  page.get_by_role('button',name='Configurações',exact=True).click()
+  settings=page.get_by_role('dialog',name='Configurações')
+  settings.get_by_label('Tipo de código').select_option('qr')
+  settings.get_by_label('Fonte do número').fill('8')
+  settings.get_by_label('Lado do código').fill('7.5')
+  settings.get_by_role('button',name='Salvar etiqueta').click()
+  expect(settings).to_contain_text('Etiqueta salva')
+  policy=settings.get_by_role('group',name='Unimed Piracicaba')
+  policy.get_by_label('Cadastrar paciente').check()
+  policy.get_by_role('button',name='Salvar Unimed Piracicaba').click()
+  expect(policy).to_contain_text('Configuração salva')
+  page.locator('#fechar').click()
+  page.get_by_role('button',name='Configurações',exact=True).click()
+  expect(settings.get_by_label('Tipo de código')).to_have_value('qr')
+  expect(policy.get_by_label('Cadastrar paciente')).to_be_checked()
+  expect(settings.get_by_role('group',name='Clínica Limeira').get_by_label('Cadastrar paciente')).not_to_be_checked()
+  page.locator('#fechar').click()
   page.get_by_role('button',name='Buscar no Salutem').click()
   page.get_by_role('checkbox',name='Selecionar pedido 31').check()
   page.locator('#lote').click();page.get_by_role('button',name='Confirmar importação').click()

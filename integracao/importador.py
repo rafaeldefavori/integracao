@@ -1,4 +1,5 @@
 """Leitura do Salutem e importação para EXAMES2026 na homologação."""
+from contextlib import contextmanager
 import logging
 import os
 import signal
@@ -7,7 +8,7 @@ from threading import Event
 
 from fastapi import HTTPException
 
-from . import agenda, agenda_importacao, unimed
+from . import agenda, agenda_importacao, paciente_importacao, unimed
 from .db import origin_ok, transaction
 
 # Mesmas colunas do SalutemWorkflowRepository.ImportAsync do IAP Web.
@@ -69,20 +70,29 @@ def already_present(c,origin,ids):
     return {r[0] for r in rows}
 
 
+def lock_import(c,origin):
+    lock=c.execute("""DECLARE @n int; EXEC @n=sys.sp_getapplock @Resource=?,@LockMode='Exclusive',
+        @LockOwner='Transaction',@LockTimeout=15000; SELECT @n""","SALUTEM_IMPORT_"+str(origin)).fetchval()
+    if lock<0:
+        raise ImportProblem("Origem ocupada por outra importação. Tente novamente.")
+
+
+def insert_salutem(c,origin,key,cols,values,settings,user):
+    columns=",".join("["+col+"]" for col in cols)
+    markers=",".join("?" for _ in cols)
+    c.execute(f"INSERT dbo.t_pedidos_ame2 ({columns},id_origem_int,iap_data_sincronismo) "
+              f"VALUES ({markers},?,SYSUTCDATETIME())",*values,origin)
+    paciente_importacao.salutem(c,origin,key,dict(zip(cols,values)),settings,user)
+
+
 def record_batch(run,ids,cols,source,forced_error=None):
     import pyodbc
     try:
         with transaction() as c:
             origin_ok(c,run.origem)
-            # Mesmo nome de applock e mesmo escopo de transação que a importação manual do IAP Web.
-            lock=c.execute("""DECLARE @n int; EXEC @n=sys.sp_getapplock @Resource=?,@LockMode='Exclusive',
-                @LockOwner='Transaction',@LockTimeout=15000; SELECT @n""","SALUTEM_IMPORT_"+str(run.origem)).fetchone()[0]
-            if lock<0:
-                raise ImportProblem("Origem ocupada por outra importação. Tente novamente.")
+            lock_import(c,run.origem)
             existing=already_present(c,run.origem,ids)
-            columns=",".join("["+col+"]" for col in cols)
-            markers=",".join("?" for _ in cols)
-            insert=f"INSERT dbo.t_pedidos_ame2 ({columns},id_origem_int,iap_data_sincronismo) VALUES ({markers},?,SYSUTCDATETIME())"
+            settings=paciente_importacao.policy(c,run.origem)
             added=failed=0
             for key in ids:
                 if key in existing:
@@ -99,7 +109,7 @@ def record_batch(run,ids,cols,source,forced_error=None):
                 if problem:
                     failed+=1
                 else:
-                    c.execute(insert,*values,run.origem)
+                    insert_salutem(c,run.origem,key,cols,values,settings,run.solicitante or "SISTEMA")
                     added+=1
                 c.execute("INSERT dbo.IntegradorImportacaoItem(execucao,item,erro) VALUES(?,?,?)",run.id,key,problem)
             c.execute("""UPDATE dbo.IntegradorImportacaoExecucao SET ultimo_item=?,novos=novos+?,
@@ -169,20 +179,16 @@ def import_unimed(run,cfg):
                               skipped,after,run.id)
 
 
-def import_orders(run):
+@contextmanager
+def salutem_source(origin):
     import psycopg
-    with transaction() as c:
-        mv=origin_ok(c,run.origem,unimed=True)=="unimed"
-        cfg=unimed.config(c,run.origem) if mv else None
-    if mv:
-        return import_unimed(run,cfg)
     if os.getenv("Integracoes__PermitirOperacoesSalutem","false").lower() not in ("true","1"):
         raise ImportProblem("Importação desabilitada na configuração de homologação do IAP Web.")
     with transaction() as c:
-        origin_ok(c,run.origem)
+        origin_ok(c,origin)
         dest=sql_fields(c)
         config=c.execute("""SELECT BANCO_IP,BANCO_porta,BANCO_database,BANCO_user,BANCO_senha
-            FROM dbo.t_config_integracoes WHERE id_origem_int=?""",run.origem).fetchone()
+            FROM dbo.t_config_integracoes WHERE id_origem_int=?""",origin).fetchone()
     if not config or not all(config[i] for i in (0,2,3,4)):
         raise ImportProblem("Configuração PostgreSQL incompleta em t_config_integracoes.")
     with psycopg.connect(host=str(config[0]).strip(),port=config[1] or 5432,dbname=str(config[2]).strip(),
@@ -194,6 +200,46 @@ def import_orders(run):
         cols=[col for col in FIELDS if col in available and col in dest]
         if not REQUIRED.issubset(cols) or "status" not in available:
             raise ImportProblem("Confira os campos obrigatórios em public.vw_patologia.")
+        yield pg,cols
+
+
+def read_selected(pg,cols,ids):
+    source={}
+    if ids:
+        result=pg.execute("SELECT "+",".join(cols)+" FROM public.vw_patologia WHERE "+PENDING+
+                          " AND id_item_pedido=ANY(%s)",(ids,))
+        column=cols.index("id_item_pedido")
+        for row in result:
+            source.setdefault(row[column],[]).append(row)
+    return source
+
+
+def manual_import(c,origin,ids,user):
+    try:
+        with salutem_source(origin) as (pg,cols):
+            source=read_selected(pg,cols,ids)
+        if any(len(source.get(key,[]))!=1 for key in ids):
+            raise ImportProblem("Pedido ausente, concluído ou duplicado no Salutem. Atualize a lista.")
+        lock_import(c,origin)
+        existing=already_present(c,origin,ids)
+        settings=paciente_importacao.policy(c,origin)
+        for key in sorted(set(ids)-existing):
+            values=[convert(col,val) for col,val in zip(cols,source[key][0])]
+            insert_salutem(c,origin,key,cols,values,settings,user)
+    except ImportProblem as exc:
+        raise HTTPException(409,str(exc)) from exc
+    except (ValueError,TypeError,OverflowError) as exc:
+        raise HTTPException(422,"Há um campo incompatível no pedido do Salutem.") from exc
+    return {"importados":len(ids)-len(existing),"jaExistiam":len(existing)}
+
+
+def import_orders(run):
+    with transaction() as c:
+        mv=origin_ok(c,run.origem,unimed=True)=="unimed"
+        cfg=unimed.config(c,run.origem) if mv else None
+    if mv:
+        return import_unimed(run,cfg)
+    with salutem_source(run.origem) as (pg,cols):
         # Cada consulta percorre os itens pendentes independentemente da data do pedido.
         with pg.cursor(name="itens_pendentes") as cursor:
             cursor.execute("SELECT DISTINCT id_item_pedido FROM public.vw_patologia WHERE "+PENDING+
@@ -203,14 +249,7 @@ def import_orders(run):
                 with transaction() as c:
                     existing=already_present(c,run.origem,ids)
                 missing=[key for key in ids if key not in existing]
-                source={}
-                if missing:
-                    # Somente as colunas conhecidas do contrato e apenas os dados dos pedidos novos.
-                    result=pg.execute("SELECT "+",".join(cols)+" FROM public.vw_patologia WHERE "+PENDING+
-                                      " AND id_item_pedido=ANY(%s)",(missing,))
-                    id_column=cols.index("id_item_pedido")
-                    for row in result:
-                        source.setdefault(row[id_column],[]).append(row)
+                source=read_selected(pg,cols,missing)
                 record_batch(run,ids,cols,source)
 
 

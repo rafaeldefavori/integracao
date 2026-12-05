@@ -42,7 +42,7 @@ CREATE TABLE t_pedidos_ame2(id_origem_int int,id_item_pedido bigint,iap_id_exame
  iap_status nvarchar(100),iap_data_entrega datetime,iap_conferido bit,iap_data_conf datetime,iap_resp_conferencia nvarchar(20),
  nm_paciente nvarchar(80),dt_nascimento date,dt_pedido date,observacao_pedido ntext, nm_medico nvarchar(80),
  exame nvarchar(80),cpf nvarchar(20),celular nvarchar(30),sexo nvarchar(50),PRIMARY KEY(id_origem_int,id_item_pedido));
-CREATE TABLE Web_Salutem_PacienteVinculo(IntegracaoId int,IdItemPedido bigint,NoPaciente int);
+CREATE TABLE Web_Salutem_PacienteVinculo(IntegracaoId int,IdItemPedido bigint,NoPaciente int,Usuario nvarchar(20),Origem nvarchar(20),PRIMARY KEY(IntegracaoId,IdItemPedido));
 CREATE TABLE Web_Integracao_Salutem_Auditoria(IntegracaoId int,IdItemPedido bigint,IdExame nvarchar(9),Operacao nvarchar(32));
 CREATE TABLE Web_Integracao_Etiquetas(Id_Exame nvarchar(9),GerarEtiqueta bit);
 INSERT t_unidades_iap VALUES(1,'Unidade A'),(2,'Unidade B');
@@ -223,6 +223,97 @@ class SQLTests(unittest.TestCase):
             with transaction() as c:
                 self.assertEqual(c.execute("SELECT COUNT(*) FROM t_pedidos_ame2 WHERE id_origem_int=72").fetchone()[0],259)
                 self.assertEqual(c.execute("SELECT COUNT(*) FROM t_pedidos_ame2 WHERE id_origem_int=73").fetchone()[0],0)
+            main.save_patient_policy(73,main.PatientPolicy(conferir=True,cadastrar=False),'operador')
+            with psycopg.connect(host="127.0.0.1",dbname="postgres",user="postgres",password=password) as pg:
+                pg.execute("INSERT INTO fila_ci VALUES(265,'ABERTO','Paciente Teste','20261201','20000101',NULL,'777')")
+            selection=main.ImportSelection(itens=[265])
+            self.assertEqual(main.salutem_import(73,selection,'operador')['importados'],1)
+            self.assertEqual(main.salutem_import(73,selection,'operador')['jaExistiam'],1)
+            with transaction() as c:
+                self.assertTrue(c.execute("SELECT iap_conferido FROM t_pedidos_ame2 WHERE id_origem_int=73 AND id_item_pedido=265").fetchval())
+            main.save_patient_policy(72,main.PatientPolicy(conferir=True,cadastrar=False),'operador')
+            with transaction() as c:
+                runid=imp.run_now(c,72,"operador")["id"]
+                run=c.execute("SELECT id,origem,ultimo_item,solicitante FROM IntegradorImportacaoExecucao WHERE id=?",runid).fetchone()
+            importador.import_orders(run)
+            with transaction() as c:
+                self.assertTrue(c.execute("SELECT iap_conferido FROM t_pedidos_ame2 WHERE id_origem_int=72 AND id_item_pedido=265").fetchval())
+                c.execute("UPDATE IntegradorImportacaoExecucao SET fim=SYSUTCDATETIME() WHERE id=?",runid)
+
+
+    def test_patient_automation_and_global_settings(self):
+        from datetime import date,datetime
+        from concurrent.futures import ThreadPoolExecutor
+        from integracao import importador,labels,unimed
+
+        def policy(origin,check,create):
+            main.save_patient_policy(origin,main.PatientPolicy(conferir=check,cadastrar=create),'operador')
+
+        def row(origin,receipt):
+            return main.orders('operador',origin,'todos',str(receipt),1,None,None,None,'pedido')['items'][0]
+
+        with transaction() as c:
+            c.execute("""INSERT t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo)
+                VALUES(141,'AME CI A','Salutem',1),(142,'AME CI B','Salutem',1),(143,'Unimed Piracicaba','MV',1)""")
+        cfg=main.settings('operador')
+        self.assertFalse(next(o for o in cfg['origens'] if o['id']==141)['cadastrar'])
+        with self.assertRaises(HTTPException):
+            main.save_label_style(labels.Style(simbolo='qr'),'inexistente')
+        main.save_label_style(labels.Style(simbolo='qr',lado=8,fonte=7.5),'operador')
+        self.assertEqual(main.settings('operador')['etiqueta'],labels.Style(simbolo='qr',lado=8,fonte=7.5))
+        main.save_label_style(cfg['etiqueta'],'operador')
+        policy(141,False,True)
+        policy(142,True,False)
+        name='ÁGATA DAS HORTÊNSIAS'
+        birthday=date(1981,4,17)
+        cpf='45612378901'
+        def add(origin,key,who=name,doc=cpf):
+            from integracao.paciente_importacao import policy as read_policy
+            cols=['id_item_pedido','nm_paciente','dt_nascimento','cpf','sexo']
+            with transaction() as c:
+                importador.lock_import(c,origin)
+                if key not in importador.already_present(c,origin,[key]):
+                    importador.insert_salutem(c,origin,key,cols,[key,who,birthday,doc,'F'],read_policy(c,origin),'SISTEMA')
+
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(lambda key:add(141,key),[30001,30002]))
+        with transaction() as c:
+            entries=c.execute("""SELECT pedido,paciente FROM IntegradorPacienteImportacao
+                WHERE origem=141 AND novo=1""").fetchall()
+            self.assertEqual(len(entries),1)
+            key,number=entries[0]
+            self.assertEqual(tuple(c.execute("SELECT Nome_Paciente,CPF,CADASTRADO_POR FROM T_Pacientes WHERE No_Paciente=?",number).fetchone()),
+                             ('Ágata Das Hortênsias',cpf,'SISTEMA'))
+        r=row(141,key)
+        self.assertEqual((r['noPaciente'],r['pacienteNovo'],bool(r['conferido'])),(number,1,False))
+        self.assertIn('CADASTRO AUTOMÁTICO',[ev['operacao'] for ev in main.history('operador',141,key)])
+        add(142,30003)
+        r=row(142,30003)
+        self.assertEqual((r['noPaciente'],r['pacienteNovo'],r['conferido']),(number,0,True))
+        add(142,30004,'Nome Sem Correspondência','')
+        self.assertFalse(row(142,30004)['conferido'])
+        add(141,30005,'Ágata Hortênsias','')
+        self.assertFalse(row(141,30005)['pacienteNovo'])
+        add(142,30006,doc='98712365401')
+        self.assertFalse(row(142,30006)['conferido'])
+        policy(141,True,True)
+        add(141,key)
+        self.assertFalse(row(141,key)['conferido'])
+        with transaction() as c:
+            c.execute("INSERT T_Pacientes(Nome_Paciente,Data_Nascimento) VALUES(?,?)",name,birthday)
+        add(141,30007)
+        self.assertFalse(row(141,30007)['conferido'])
+        policy(143,True,True)
+        payload=dict(paciente='SUELI OUTRA FICTÍCIA',dtNascimento='1974-08-20',sexo='F',atendimento=91,
+                     itens=[dict(codigoPai=30456,codigo=i,descricao='Material') for i in (1,2)])
+        for _ in range(2):
+            with transaction() as c:
+                unimed.persist(c,143,30456,'operador','mysql:ci',datetime(2026,12,4),json.dumps(payload))
+        rows=main.orders('operador',143,'todos','30456',1,None,None,None,'pedido')['items']
+        self.assertEqual(len(rows),2)
+        self.assertTrue(all(r['conferido'] and r['pacienteNovo'] for r in rows))
+        self.assertEqual(len({r['noPaciente'] for r in rows}),1)
+        self.assertIn('CADASTRO AUTOMÁTICO',[e['operacao'] for e in main.history('operador',143,int(rows[0]['item']))])
 
     def test_catalog_with_legacy_names_and_imported_orders(self):
         from integracao.db import origin_ok
@@ -316,7 +407,7 @@ class SQLTests(unittest.TestCase):
                 c.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,dt_nascimento,
                     dt_pedido,observacao_pedido) VALUES(44,?,N'Paciente Unico','20010101','20261205',N'Dados da fila')""",item)
             c.execute("UPDATE t_pedidos_ame2 SET cpf=N'00000000000',celular=N'19000000000',sexo=N'F' WHERE id_origem_int=44 AND id_item_pedido=2042")
-            c.execute("INSERT Web_Salutem_PacienteVinculo VALUES(44,2042,88)")
+            c.execute("INSERT Web_Salutem_PacienteVinculo(IntegracaoId,IdItemPedido,NoPaciente) VALUES(44,2042,88)")
         def page(number=1, item=None):
             return main.orders("operador",44,"abertos","",number,None,None,item)
         first, second = page(), page(2)
@@ -343,7 +434,7 @@ class SQLTests(unittest.TestCase):
                 (3004,N'Livia de Farias','19960726',NULL),
                 (3005,N'Outro Cadastro','19900701','012.345.678-90'),
                 (3006,N'Cadastro Vinculado',NULL,NULL)""")
-            c.execute("INSERT Web_Salutem_PacienteVinculo VALUES(7,5400,3006)")
+            c.execute("INSERT Web_Salutem_PacienteVinculo(IntegracaoId,IdItemPedido,NoPaciente) VALUES(7,5400,3006)")
             c.execute("""WITH numeros AS (SELECT TOP(180) ROW_NUMBER() OVER(ORDER BY object_id) AS n
                 FROM sys.all_objects)
                 INSERT T_Pacientes(No_Paciente,Nome_Paciente,Data_Nascimento)

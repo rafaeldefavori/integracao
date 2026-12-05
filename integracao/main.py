@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import labels, operations, pacientes, laudos, agenda, agenda_importacao, unimed
+from . import labels, operations, pacientes, laudos, agenda, agenda_importacao, unimed, importador
 from .db import ORIGENS, access, conflict, lock_source, origin_ok, queue_table, records, transaction
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -101,6 +101,59 @@ def context(user: User):
             WHERE Prefixo_Codigo='B' AND (No_Tipo_Exame=3 OR Tipo_Geral=(
             SELECT Tipo_Geral FROM dbo.T_Tipos_Exame WHERE No_Tipo_Exame=3)) ORDER BY Nome_Tipo_Exame"""))
     return dict(usuario=user, unidades=units, origens=origins, tipos=types, permissoes=rights)
+
+
+class PatientPolicy(BaseModel,extra="forbid"):
+    conferir: bool
+    cadastrar: bool
+
+
+@app.get("/api/configuracoes")
+def settings(user: User):
+    with transaction() as c:
+        access(c,user,"agendar")
+        origins=records(c.execute("""SELECT o.id,o.nome,ISNULL(p.conferir,0) AS conferir,
+            ISNULL(p.cadastrar,0) AS cadastrar FROM ("""+ORIGENS+""") o
+            LEFT JOIN dbo.IntegradorPacienteConfig p ON p.origem=o.id
+            WHERE o.situacao IN ('salutem','unimed') ORDER BY o.nome,o.id"""))
+        return {"etiqueta":labels.style(c),"origens":origins}
+
+
+@app.post("/api/configuracoes/etiqueta")
+def save_label_style(body: labels.Style,user: User):
+    with transaction() as c:
+        access(c,user,"agendar")
+        c.execute("""UPDATE dbo.IntegradorEtiquetaConfig SET simbolo=?,fonte=?,lado=?,usuario=?,
+                  alterado_utc=SYSUTCDATETIME() WHERE id=1""",body.simbolo,body.fonte,body.lado,user)
+    return body
+
+
+@app.post("/api/configuracoes/pacientes/{origem}")
+def save_patient_policy(origem: Positive,body: PatientPolicy,user: User):
+    with transaction() as c:
+        access(c,user,"agendar")
+        origin_ok(c,origem,unimed=True)
+        if c.execute("SELECT 1 FROM dbo.IntegradorPacienteConfig WITH(UPDLOCK,HOLDLOCK) WHERE origem=?",origem).fetchone():
+            c.execute("""UPDATE dbo.IntegradorPacienteConfig SET conferir=?,cadastrar=?,usuario=?,
+                alterado_utc=SYSUTCDATETIME() WHERE origem=?""",body.conferir,body.cadastrar,user,origem)
+        else:
+            c.execute("""INSERT dbo.IntegradorPacienteConfig(conferir,cadastrar,usuario,alterado_utc,origem)
+                VALUES(?,?,?,SYSUTCDATETIME(),?)""",body.conferir,body.cadastrar,user,origem)
+    return body
+
+
+class ImportSelection(BaseModel,extra="forbid"):
+    itens: list[Item] = Field(min_length=1,max_length=100)
+
+
+@app.post("/api/salutem/{origem}/importar")
+def salutem_import(origem: Positive,body: ImportSelection,user: User):
+    if len(set(body.itens))!=len(body.itens):
+        raise HTTPException(422,"Selecione pedidos distintos.")
+    with transaction() as c:
+        access(c,user,"operar")
+        origin_ok(c,origem)
+        return importador.manual_import(c,origem,body.itens,user)
 
 
 @app.get("/api/pedidos")
@@ -202,6 +255,7 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor):
         CONVERT(nvarchar(max),p.observacao_pedido) AS clinica,NULLIF(LTRIM(RTRIM(p.iap_id_exame)),'') AS exame,
         COALESCE(v.NoPaciente,CASE WHEN ident.total=1 THEN ident.NoPaciente END) AS noPaciente,
         CASE WHEN v.NoPaciente IS NOT NULL THEN 1 ELSE ident.total END AS correspondencias,
+        CASE WHEN auto.novo=1 AND auto.paciente=v.NoPaciente THEN 1 ELSE 0 END AS pacienteNovo,
         CASE WHEN p.iap_entregue=1 OR p.iap_data_entrega IS NOT NULL THEN 1 ELSE 0 END AS enviado,
         ultima.solicitada AS etiquetaSolicitadaEm,ultima.usuario AS etiquetaSolicitadaPor,
         ultima.reimpressao AS etiquetaReimpressao,ultima.motivo_reimpressao AS etiquetaMotivo,
@@ -218,6 +272,8 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor):
           FROM dbo.IntegradorEtiqueta et
           WHERE {label_match} ORDER BY et.solicitada DESC,et.lote DESC) ultima
       {printed_join}
+      LEFT JOIN dbo.IntegradorPacienteImportacao auto ON auto.origem=k.id_origem_int
+          AND auto.pedido={("p.pedido" if mv else "p.id_item_pedido")}
       LEFT JOIN dbo.IntegradorPedidoCancelado cancelado ON cancelado.origem=k.id_origem_int AND cancelado.item=k.id_item_pedido
       OUTER APPLY (SELECT TOP (1) id,estado,simulado FROM dbo.IntegradorEnvioSalutem WHERE origem=p.id_origem_int
         AND item=p.id_item_pedido AND exame=p.iap_id_exame ORDER BY id DESC) l ORDER BY k.linha"""
@@ -345,6 +401,12 @@ def history(user: User, origem: Positive, item: Item):
             FROM dbo.IntegradorPedidoConferencia ev JOIN dbo.IntegradorPedidoItem i ON i.origem=ev.origem AND i.pedido=ev.pedido
             WHERE i.origem=? AND i.item_legado=? AND (ev.item IS NULL OR ev.item=i.item_legado)""" if mv else ""
         extra_args=[origem,item] if mv else []
+        order_key="(SELECT pedido FROM dbo.IntegradorPedidoItem WHERE origem=? AND item_legado=?)" if mv else "?"
+        conference += """ UNION ALL SELECT CASE WHEN a.novo=1 THEN N'CADASTRO AUTOMÁTICO'
+                WHEN a.conferido=1 THEN N'CONFERÊNCIA AUTOMÁTICA' ELSE N'IDENTIFICAÇÃO NA IMPORTAÇÃO' END,
+            NULL,NULL,a.usuario,a.detalhe+CASE WHEN a.novo=1 AND a.conferido=1 THEN N' Conferido automaticamente.'
+            ELSE N'' END,a.em_utc FROM dbo.IntegradorPacienteImportacao a WHERE a.origem=? AND a.pedido="""+order_key
+        extra_args.extend([origem,origem,item] if mv else [origem,item])
         if mv:
             conference += """ UNION ALL SELECT N'IMPORTAÇÃO',NULL,NULL,p.importado_por,NULL,p.importado_utc
                 FROM dbo.IntegradorPedido p JOIN dbo.IntegradorPedidoItem i ON i.origem=p.origem AND i.pedido=p.pedido
@@ -408,10 +470,10 @@ def label_run(body: LabelRun, user: User):
         raise HTTPException(400,"Confira a origem e os pedidos das etiquetas.")
     if body.novasVias is not None and not set(body.novasVias).issubset(expected):
         raise HTTPException(400,"A nova via precisa pertencer à seleção.")
-    contents = labels.pdf(list(expected.values()),body.layout)
     with transaction() as c:
         access(c,user,"operar")
         table=queue_table(origin_ok(c,body.origem,unimed=True))
+        contents=labels.pdf(list(expected.values()),body.layout,estilo=labels.style(c))
         lock_source(c,body.origem)
         slots = ",".join("?" for _ in expected)
         orders = f"""FROM {table} p WITH (UPDLOCK,HOLDLOCK)

@@ -5,6 +5,7 @@ services:
     ports:
       - "127.0.0.1:${INTEGRACAO_PORT:-7140}:8080"
     environment: &ambiente
+      Integracoes__PermitirOperacoesSalutem: ${Integracoes__PermitirOperacoesSalutem:-false}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?origem HTTPS do IAP Web}
       MedicalPdf__BaseUrl: ${MedicalPdf__BaseUrl:-}
       IAP_INTERNAL_URL: ${IAP_INTERNAL_URL:-http://api:8080}
@@ -21,9 +22,7 @@ services:
     build: .
     command: ["python", "-m", "integracao.importador"]
     restart: unless-stopped
-    environment:
-      <<: *ambiente
-      Integracoes__PermitirOperacoesSalutem: ${Integracoes__PermitirOperacoesSalutem:-false}
+    environment: *ambiente
     networks: [iap]
 networks:
   iap:
