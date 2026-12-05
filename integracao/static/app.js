@@ -309,7 +309,7 @@ async function loadUnimed(page,generation) {
   });
   const headers=remote?['Paciente / Pedido','Recebimento','Itens','Situação','Ações']
     :['Paciente / Pedido','Dados clínicos','Itens / Exames','Datas','Conferência','Ações'];
-  out.replaceChildren(rows.length?agendaTable('Pedidos da Unimed','unimed-table',headers,rows)
+  out.replaceChildren(rows.length?agendaTable('Pedidos da Unimed','import-table',headers,rows)
     :dom('p',remote?'Nenhum recebimento encontrado no MySQL.':'Nenhum pedido importado para estes filtros.','empty'));
   out.append(agendaPager('Página '+page,page>1?()=>load(page-1):null,data.proxima?()=>{
     unimedCursors[page]=data.items.at(-1).item; return load(page+1);
