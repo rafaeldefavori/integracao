@@ -124,6 +124,11 @@ function button(label, fn, cls) {
   b.onclick = () => action(fn);
   return b;
 }
+function dialogFooter(...controls) {
+  const footer=dom('div',null,'actions dialog-footer');
+  footer.append(...controls);
+  return footer;
+}
 async function action(fn) {
   if (state.saving) return;
   state.saving = true;
@@ -474,12 +479,13 @@ function orderCancelDialog(rows) {
   if (exams.length) out.append(dom('p','As reservas '+exams.join(', ')+' serão desassociadas. As fichas voltarão ao paciente e ao médico Reservado, com os dados clínicos limpos.'));
   const label=dom('label','Motivo do cancelamento'), reason=dom('textarea');
   reason.rows=3; reason.maxLength=300; reason.required=true; label.append(reason);
-  out.append(label,button('Confirmar cancelamento',async()=>{
+  const confirm=button('Confirmar cancelamento',async()=>{
     if (!reason.value.trim()) throw new Error('Informe o motivo do cancelamento.');
     const result=await api('api/pedidos/cancelar','POST',{origem:source(),
       pedidos:rows.map(r=>({item:r.item,exame:r.exame||null})),motivo:reason.value.trim()});
     await finish(result.cancelados+' pedido(s) cancelado(s).'+(result.jaCancelados?' Já cancelados: '+result.jaCancelados+'.':''));
-  },'danger'));
+  },'danger');
+  out.append(label,dialogFooter(confirm));
   reason.focus();
 }
 function cancelDialog(r) {
@@ -688,7 +694,7 @@ function confirmLabelDialog(r) {
   out.append(dom('p','Confira a etiqueta física do exame '+r.exame+' gerada em '+importTime(r.etiquetaSolicitadaEm)+'.'));
   if (r.etiquetaMotivo) out.append(fields([['Motivo da reimpressão',r.etiquetaMotivo]]));
   const reason=r.etiquetaReimpressao && !r.etiquetaMotivo ? reprintReason(out) : null;
-  out.append(button('Confirmar impressão desta etiqueta',()=>recordPrint(r.etiquetaLotePendente,r.item,readReprintReason(reason)),'primary'));
+  out.append(dialogFooter(button('Confirmar impressão desta etiqueta',()=>recordPrint(r.etiquetaLotePendente,r.item,readReprintReason(reason)),'primary')));
 }
 function labelDialog(rows) {
   const out=show('Imprimir etiquetas',rows.length+' exame(s) · Data Matrix');
@@ -745,12 +751,12 @@ function labelDialog(rows) {
     const id=response.headers.get('X-Lote'), blob=await response.blob(), url=URL.createObjectURL(blob);
     const a=dom('a','Baixar PDF novamente'); a.href=url;a.download='etiquetas.pdf';
     const confirmation=show('Conferir impressão','Etiquetas · '+rows.length+' exame(s)');
-    confirmation.append(dom('p','Após verificar as etiquetas na impressora, confirme o lote.'),a);
+    const confirm=button('Confirmar impressão',()=>recordPrint(id),'primary');
+    confirmation.append(dom('p','Após verificar as etiquetas na impressora, confirme o lote.'),dialogFooter(a,confirm));
     a.click(); $('dialogo').addEventListener('close',()=>URL.revokeObjectURL(url),{once:true});
     localStorage.setItem('iap-modelo-etiqueta',model.value);
     if (model.value === 'zebra') localStorage.setItem('iap-zebra-rotacao',orientation.value);
     localStorage.setItem('iap-etiquetas-'+model.value,JSON.stringify([layout.esquerda,layout.topo,layout.intervalo_x,layout.intervalo_y]));
-    confirmation.append(button('Confirmar impressão',()=>recordPrint(id),'primary'));
     await load(state.page);
   },'primary'));
 }

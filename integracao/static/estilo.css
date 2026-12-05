@@ -132,6 +132,10 @@ dialog { width: min(660px,96vw); max-height: 88vh; padding: 20px; }
 dialog::backdrop { background: #10182880; }
 .dialog-head { justify-content: space-between; border-bottom: 1px solid var(--ui-border); padding-bottom: 14px; margin-bottom: 16px; }
 .actions { flex-wrap: wrap; margin: 12px 0; }
+.dialog-footer { justify-content: flex-end; gap: 16px; margin: 16px 0 0; }
+@media (max-width: 480px) {
+  .dialog-footer { flex-direction: column; align-items: stretch; text-align: center; }
+}
 .facts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; padding: 14px; background: var(--ui-sunken); border-radius: 8px; }
 .facts small { display: block; color: var(--ui-muted); margin-bottom: 3px; }
 .notes { white-space: pre-wrap; overflow-wrap: anywhere; }

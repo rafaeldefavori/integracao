@@ -231,7 +231,17 @@ def run():
   expect(page.get_by_label('Motivo da reimpressão')).to_have_count(0)
   orientation.select_option('270')
   page.get_by_role('button',name='Gerar PDF').click()
-  expect(page.get_by_role('button',name='Confirmar impressão')).to_be_visible()
+  download=page.get_by_role('link',name='Baixar PDF novamente')
+  confirm=page.get_by_role('button',name='Confirmar impressão',exact=True)
+  expect(confirm).to_be_visible()
+  for width in (1360,360):
+   page.set_viewport_size({'width':width,'height':850})
+   link=download.bounding_box(); btn=confirm.bounding_box()
+   if width==360:
+    assert btn['y']-(link['y']+link['height'])>=12
+   else:
+    assert btn['x']-(link['x']+link['width'])>=12
+  page.set_viewport_size({'width':1360,'height':850})
   page.locator('#fechar').click()
   page.reload()
   page.get_by_role('button',name='Controle de etiquetas').click()
@@ -349,6 +359,12 @@ def run():
   page.locator('#fechar').click()
   page.locator('#todos').check()
   page.get_by_role('button',name='Cancelar selecionados').click()
+  for width in (1360,360):
+   page.set_viewport_size({'width':width,'height':850})
+   field=dialog.get_by_label('Motivo do cancelamento').bounding_box()
+   btn=dialog.get_by_role('button',name='Confirmar cancelamento').bounding_box()
+   assert btn['y']-(field['y']+field['height'])>=12
+  page.set_viewport_size({'width':1360,'height':850})
   dialog.get_by_role('button',name='Confirmar cancelamento').click()
   expect(page.locator('#erro-dialogo')).to_contain_text('motivo')
   dialog.get_by_label('Motivo do cancelamento').fill('Material não coletado')
