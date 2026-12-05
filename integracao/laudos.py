@@ -46,6 +46,10 @@ NO_PRIOR_DELIVERY = """NOT EXISTS (SELECT 1 FROM dbo.IntegradorEnvioSalutem log
     AND log.estado IN ('A_CONFIRMAR','ENVIADO'))"""
 
 
+READY_TO_SEND = " AND ".join(("p.iap_status IS NULL", "p.prontuario>0", "ISNULL(p.iap_entregue,0)=0",
+    "p.iap_data_entrega IS NULL", READY, VISIBLE_ON_INTERNET, UNIQUE_EXAM, NO_PRIOR_DELIVERY))
+
+
 def url_checked(value, label):
     url = (value or "").strip()
     try:
@@ -110,8 +114,8 @@ def sending(origem,item):
         yield
 
 
-def eligible(c, body, user):
-    access(c,user,"operar")
+def eligible(c, body, user, permission="operar"):
+    access(c,user,permission)
     origin_ok(c,body.origem)
     row = c.execute("""SELECT p.prontuario,p.iap_entregue,p.iap_data_entrega,p.iap_status,
         CASE WHEN """+READY+""" THEN 1 ELSE 0 END AS pronto,
@@ -136,11 +140,11 @@ def eligible(c, body, user):
     return row.prontuario,row.paciente
 
 
-def simulation_attempt(c,body,user,chart,state,detail,pdf=None):
+def simulation_attempt(c,body,user,chart,state,detail,pdf=None,run=None):
     return c.execute("""INSERT dbo.IntegradorEnvioSalutem
-        (origem,item,exame,usuario,prontuario,destino,simulado,estado,detalhe,pdf)
-        OUTPUT inserted.id VALUES(?,?,?,?,?,N'SIMULAÇÃO LOCAL',1,?,?,?)""",
-        body.origem,body.item,body.exame,user,chart,state,detail,pdf).fetchone()[0]
+        (origem,item,exame,usuario,prontuario,destino,simulado,estado,detalhe,pdf,execucao)
+        OUTPUT inserted.id VALUES(?,?,?,?,?,N'SIMULAÇÃO LOCAL',1,?,?,?,?)""",
+        body.origem,body.item,body.exame,user,chart,state,detail,pdf,run).fetchone()[0]
 
 
 def mark_delivered(c, body, user, payload, simulated):
@@ -176,10 +180,16 @@ def finish(c, body, attempt_id, state, code, message, user, payload, *, simulate
         WHERE id=? AND estado='A_CONFIRMAR'""",state,code,message,attempt_id)
 
 
-def simulate(body,user):
+def complete_scheduled_item(c,run,body,state,message):
+    c.execute("""UPDATE dbo.IntegradorAgendaItem SET estado=?,detalhe=?
+        WHERE execucao=? AND item=? AND exame=? AND estado IS NULL""",state,message,run,body.item,body.exame)
+
+
+def simulate(body,user,*,run=None):
+    permission = "agendar" if run is not None else "operar"
     with sending(body.origem,body.item):
         with transaction() as c:
-            chart,patient = eligible(c,body,user)
+            chart,patient = eligible(c,body,user,permission)
             pw = c.execute("SELECT Senha_Usuario FROM dbo.T_Usuarios WHERE Id_Usuario=? AND ativo=1",user).fetchone()
         try:
             if not pw or not pw[0]:
@@ -187,7 +197,9 @@ def simulate(body,user):
             pdf = generate(user,pw[0],body.exame,chart)
         except HTTPException as error:
             with transaction() as c:
-                simulation_attempt(c,body,user,chart,"FALHA",error.detail)
+                simulation_attempt(c,body,user,chart,"FALHA",error.detail,run=run)
+                if run is not None:
+                    complete_scheduled_item(c,run,body,"FALHA",error.detail)
             raise
 
         payload = envelope(body.item,chart,pdf)
@@ -196,12 +208,14 @@ def simulate(body,user):
         else:
             state,code,message = "FALHA",422,"Recusa simulada (HTTP 422). Pedido disponível para nova tentativa."
         with transaction() as c:
-            if eligible(c,body,user)!=(chart,patient):
+            if eligible(c,body,user,permission)!=(chart,patient):
                 conflict("O paciente ou prontuário mudou durante a geração. Atualize o pedido.")
-            attempt_id = simulation_attempt(c,body,user,chart,"A_CONFIRMAR",message,pdf)
+            attempt_id = simulation_attempt(c,body,user,chart,"A_CONFIRMAR",message,pdf,run)
             c.execute("""UPDATE dbo.t_pedidos_ame2 SET iap_status='ENVIO WEB'
                 WHERE id_origem_int=? AND id_item_pedido=?""",body.origem,body.item)
             finish(c,body,attempt_id,state,code,message,user,payload,simulated=True)
+            if run is not None:
+                complete_scheduled_item(c,run,body,state,message)
         return dict(simulado=True,estado=state,http_status=code,mensagem=message)
 
 

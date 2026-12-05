@@ -12,9 +12,10 @@ class HttpTests(unittest.TestCase):
 
     def test_public_page_and_protected_actions(self):
         self.assertEqual(self.client.get("/").status_code,200)
-        for path in ("contexto","pedidos?origem=1","pacientes?origem=1&item=1&busca=teste"):
+        for path in ("contexto","agenda","agenda/execucoes/1/itens","pedidos?origem=1","pacientes?origem=1&item=1&busca=teste"):
             self.assertEqual(self.client.get("/api/"+path).status_code,401)
         self.assertEqual(self.client.post("/api/desassociar",json={}).status_code,401)
+        self.assertEqual(self.client.post("/api/agenda",json={}).status_code,401)
 
     def test_only_the_simulation_route_is_available(self):
         self.assertEqual(self.client.post("/api/laudos/enviar",json={}).status_code,404)
@@ -40,3 +41,14 @@ class HttpTests(unittest.TestCase):
             main.Reserve(origem=1,itens=[11,11],unidade=2,tipo=3)
         with self.assertRaises(pydantic.ValidationError):
             main.Unlink(origem=1,item=11,exame="B2600011",motivo="  ")
+
+    def test_schedule_accepts_only_local_scenarios_and_valid_times(self):
+        import pydantic
+        from datetime import datetime
+        from integracao import agenda
+        data=dict(horario="23:59",origens=[1,2],ativo=True,cenario="positivo")
+        for change in ({"cenario":"real"},{"destino":"https://ame.invalid"},{"horario":"24:00"},
+                       {"origens":[]},{"origens":[1,1]},{"id":1}):
+            with self.assertRaises(pydantic.ValidationError):
+                agenda.Schedule(**(data|change))
+        self.assertEqual(agenda.next_time(datetime(2026,12,31,23,59),"23:59"),datetime(2027,1,1,23,59))

@@ -4,12 +4,18 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:${INTEGRACAO_PORT:-7140}:8080"
-    environment:
+    environment: &ambiente
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?origem HTTPS do IAP Web}
       MedicalPdf__BaseUrl: ${MedicalPdf__BaseUrl:-}
       IAP_INTERNAL_URL: ${IAP_INTERNAL_URL:-http://api:8080}
       INTEGRACAO_ODBC: ${INTEGRACAO_ODBC:-}
       SQLSERVER_CONNECTION_STRING: ${SQLSERVER_EXAMES2026_CONNECTION_STRING:-${SQLSERVER_CONNECTION_STRING:-}}
+    networks: [iap]
+  agendador:
+    build: .
+    command: ["python", "-m", "integracao.agendador"]
+    restart: unless-stopped
+    environment: *ambiente
     networks: [iap]
 networks:
   iap:

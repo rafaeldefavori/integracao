@@ -21,7 +21,12 @@ def run():
    if path=='/api/auth/me': data=dict(authenticated=session['logged'],name='Operador de teste')
    elif path=='/api/auth/csrf': data={'token':'ficticio'}
    elif path=='/api/auth/login': session['logged']=True;data={'authenticated':True}
-   elif path=='/api/contexto': data={'usuario':'teste','unidades':[{'id':1,'nome':'Unidade A'},{'id':2,'nome':'Unidade B'}],'origens':[{'id':7,'nome':'Clínica Limeira','situacao':'salutem'},{'id':8,'nome':'Unidade histórica','situacao':'inativa'},{'id':9,'nome':'Outro sistema','situacao':'outro'}],'tipos':[{'id':3,'nome':'Anatomopatológico'}],'permissoes':{'operar':True,'cancelar':True,'ler':True}}
+   elif path=='/api/contexto': data={'usuario':'teste','unidades':[{'id':1,'nome':'Unidade A'},{'id':2,'nome':'Unidade B'}],'origens':[{'id':7,'nome':'Clínica Limeira','situacao':'salutem'},{'id':8,'nome':'Unidade histórica','situacao':'inativa'},{'id':9,'nome':'Outro sistema','situacao':'outro'}],'tipos':[{'id':3,'nome':'Anatomopatológico'}],'permissoes':{'operar':True,'cancelar':True,'agendar':True,'ler':True}}
+   elif path=='/api/agenda':
+    if req.method=='POST':
+     assert body['horario']=='17:35' and body['origens']==[7] and body['cenario']=='negativo'
+     session['slot']={**body,'id':1,'versao':1,'responsavel':'teste','proxima':'2026-12-05T17:35:00'};data={'id':1}
+    else: data={'horarios':[session['slot']] if 'slot' in session else [],'execucoes':[]}
    elif path=='/api/integracoes/salutem/pedidos': data={'items':[{'id_item_pedido':'31','nm_paciente':'Paciente Fictício','dt_pedido':'2026-12-05','exame':'Biópsia'}]}
    elif path=='/api/integracoes/salutem/importar': session['issued']=True;data={'importados':1}
    elif path=='/api/pacientes':
@@ -202,6 +207,17 @@ def run():
   expect(row).to_contain_text('Entrega simulada')
   expect(row.get_by_role('link',name='Ver laudo da simulação')).to_have_attribute('href','api/laudos/enviado?origem=7&item=31&exame=B2600031')
   expect(row.get_by_role('button',name='Simular envio')).to_have_count(0)
+  page.get_by_role('button',name='Agendador de laudos').click()
+  page.get_by_role('button',name='Novo horário').click()
+  page.get_by_label('Horário diário').fill('17:35')
+  page.get_by_label('Clínica Limeira').check()
+  page.get_by_label('Retorno simulado do AME').select_option('negativo')
+  page.get_by_role('button',name='Salvar horário').click()
+  expect(page.locator('#conteudo')).to_contain_text('17:35 · Ativo')
+  page.get_by_role('button',name='Editar 17:35').click()
+  page.get_by_label('Horário ativo').uncheck()
+  page.get_by_role('button',name='Salvar horário').click()
+  expect(page.locator('#conteudo')).to_contain_text('17:35 · Pausado')
   assert not errs,errs
   browser.close();http.shutdown();http.server_close()
   print('OK · navegação em Chromium, sessão, importação, conferência, reserva, unidade, configurador de etiquetas e desassociação com motivo.')

@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import labels, operations, pacientes, laudos
+from . import labels, operations, pacientes, laudos, agenda
 from .db import ORIGENS, access, conflict, lock_source, origin_ok, records, transaction
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -119,9 +119,8 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
     filter_joins = ""
     if status == "prontos":
         filter_joins = laudos.EXAM_AND_PATIENT_JOINS
-        where.extend(["p.iap_status IS NULL","p.prontuario>0",laudos.READY,
-                      laudos.VISIBLE_ON_INTERNET,laudos.UNIQUE_EXAM,laudos.NO_PRIOR_DELIVERY])
-    if status in ("abertos","reservados","pendentes","prontos"):
+        where.append(laudos.READY_TO_SEND)
+    if status in ("abertos","reservados","pendentes"):
         where.append("NOT " + sent)
     if status == "falhas":
         where.extend(["NOT "+sent,"""(SELECT TOP (1) l.estado FROM dbo.IntegradorEnvioSalutem l
@@ -258,7 +257,7 @@ def history(user: User, origem: Positive, item: Item):
             FROM dbo.IntegradorEtiqueta WHERE origem=? AND item=?
             UNION ALL SELECT 'ETIQUETA CONFIRMADA',exame,NULL,usuario,NULL,confirmada
             FROM dbo.IntegradorEtiqueta WHERE origem=? AND item=? AND confirmada IS NOT NULL
-            UNION ALL SELECT CASE WHEN simulado=1 THEN N'SIMULAÇÃO DE ENVIO' ELSE N'ENVIO DE LAUDO' END,
+            UNION ALL SELECT CASE WHEN execucao IS NOT NULL THEN N'SIMULAÇÃO AGENDADA' WHEN simulado=1 THEN N'SIMULAÇÃO DE ENVIO' ELSE N'ENVIO DE LAUDO' END,
                 exame,NULL,usuario,detalhe,criado
             FROM dbo.IntegradorEnvioSalutem WHERE origem=? AND item=?
             UNION ALL SELECT 'CONFERÊNCIA DE ENTREGA',exame,NULL,revisado_por,revisao,revisado_em
@@ -353,3 +352,24 @@ def sent_report(user: User, origem: Positive, item: Item, exame: Exam):
         origin_ok(c,origem,consulta=True)
         pdf = laudos.stored_pdf(c,origem,item,exame)
     return Response(pdf,media_type="application/pdf",headers={"Content-Disposition":f'inline; filename="{exame}.pdf"'})
+
+@app.get("/api/agenda")
+def agenda_overview(user: User):
+    with transaction() as c:
+        access(c,user)
+        return agenda.overview(c)
+
+
+@app.post("/api/agenda")
+def save_schedule(body: agenda.Schedule, user: User):
+    with transaction() as c:
+        return agenda.save(c,body,user,agenda.local_now())
+
+
+@app.get("/api/agenda/execucoes/{run}/itens")
+def scheduled_items(run: Item, user: User, depois: int=Query(0,ge=0)):
+    with transaction() as c:
+        access(c,user)
+        rows=records(c.execute("""SELECT TOP(51) CONVERT(varchar(20),item) AS item,exame,estado,detalhe
+            FROM dbo.IntegradorAgendaItem WHERE execucao=? AND item>? ORDER BY IntegradorAgendaItem.item""",run,depois))
+        return {"items":rows[:50],"proxima":len(rows)>50}

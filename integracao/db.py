@@ -87,8 +87,9 @@ def access(c, user, mode="ler"):
     if row:
         reserve, supervise, admin, reports, manager = row
         operate = bool(reserve or supervise or admin)
+        manage = bool(supervise or admin or manager)
         rights = {"ler": bool(operate or reports or manager), "operar": operate,
-                  "cancelar": bool(supervise or admin or manager)}
+                  "cancelar": manage, "agendar": manage}
         if rights[mode]:
             return rights
     raise HTTPException(403, "Usuário sem permissão para esta operação.")

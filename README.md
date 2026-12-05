@@ -64,8 +64,16 @@ Para testar os dois resultados no mesmo pedido, siga esta ordem.
 
 O histórico identifica o operador, a data, o resultado e as simulações. Uma falha de geração no Delphi também fica disponível para nova tentativa. Entregas anteriores continuam consultáveis com **Ver laudo enviado**. A supervisão pode concluir a baixa de uma entrega antiga pendente de confirmação pela opção **Conferir entrega**.
 
+## Agendador de laudos
+
+Em **Agendador de laudos → Novo horário**, informe a hora de São Paulo, marque as integrações Salutem e escolha o retorno simulado. Um horário pode incluir AME Limeira e SBO juntos ou cada origem pode ter vários horários. Para testar no mesmo pedido, configure primeiro uma recusa e depois um aceite. O AME usa um PDF por pedido. Cada tentativa aparece no histórico do pedido e o resumo por origem fica em **Últimas execuções → Ver pedidos**.
+
+O serviço `agendador` inicia com o deploy, roda sem navegador aberto e aguarda o cadastro de horários. A configuração requer supervisão administrativa, administração de usuários ou gerenciamento de integrações. O agendador revalida o usuário que salvou o horário e usa a conta dele no Delphi. Para pausar as próximas execuções, edite o horário e desmarque **Horário ativo**. Alterações valem para as próximas ocorrências. Execuções já enfileiradas mantêm a configuração registrada.
+
+Cada execução seleciona os **Prontos para envio** da origem e verifica novamente o vínculo e a liberação antes da baixa. Uma falha ou recusa fica disponível no próximo horário daquela origem e na fila manual. A baixa e o resultado do item são gravados juntos. Ao reiniciar, o serviço retoma os itens pendentes e recupera a ocorrência vencida mais recente de cada horário ativo. Para acompanhar o processo no servidor, consulte os logs do serviço Compose `agendador` do projeto `iap-integracao-homologacao`.
+
 ## Validação
 
 `python -m unittest discover -s tests -v` verifica as regras de acesso e entradas. Os testes SQL utilizam exclusivamente uma instância descartável local do SQL Server 2022 com compatibilidade 100. O arquivo de CI cria essa instância, usa pacientes sintéticos e um substituto da procedure legada para testar a transação, as unidades, a desassociação, o bloqueio por vínculo compartilhado e a emissão de etiquetas. A validação do fluxo completo com a procedure instalada, PostgreSQL, sessão do IAP Web e impressão física é feita na homologação do laboratório.
 
-Esta entrega usa a importação manual Salutem. Tasy, Unimed, Albert Sabin e os agendamentos são etapas seguintes.
+Esta entrega usa a importação manual Salutem. A agenda de devolução atende às integrações Salutem habilitadas. Os conectores Tasy, Unimed e Albert Sabin e o agendamento de importações seguem como etapas posteriores.

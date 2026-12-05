@@ -213,3 +213,6 @@ dialog.identification[open] {
   table { min-width: 850px; }
   .facts { grid-template-columns: 1fr; }
 }
+
+.schedule-origins { margin: 0; border: 1px solid var(--ui-border); border-radius: 7px; }
+.schedule-origins label, label.schedule-check { display: flex; align-items: center; gap: 8px; padding: 4px; }

@@ -622,3 +622,82 @@ function labelDialog(rows) {
   },'primary'));
 }
 $('etiquetas').onclick=()=>action(()=>labelDialog(state.rows.filter(r=>state.selected.has(r.item))));
+
+const scheduleOrigin = id => state.context.origens.find(o=>o.id===id)?.nome || 'Origem #'+id;
+const plannedTime = value => value ? day(value)+' às '+value.slice(11,16) : '—';
+
+async function showSchedule() {
+  const data=await api('api/agenda');
+  const out=show('Agendador de laudos','Horários diários · São Paulo');
+  const canEdit=state.context.permissoes.agendar;
+  const actions=dom('div',null,'actions');
+  if(canEdit) actions.append(button('Novo horário',()=>editSchedule(),'primary'));
+  actions.append(button('Atualizar',showSchedule));out.append(actions);
+  if(!data.horarios.length) out.append(dom('p','Nenhum horário cadastrado.'));
+  for(const slot of data.horarios) {
+    const row=dom('section',null,'section');
+    row.append(dom('strong',slot.horario+' · '+(slot.ativo?'Ativo':'Pausado')),
+      dom('p',slot.origens.map(scheduleOrigin).join(', ')),
+      dom('p',(slot.cenario==='positivo'?'Aceite simulado':'Recusa simulada')+' · Responsável: '+slot.responsavel,'muted'));
+    if(slot.ativo) row.append(dom('p','Próxima execução: '+plannedTime(slot.proxima)));
+    if(canEdit) row.append(button('Editar '+slot.horario,()=>editSchedule(slot)));
+    out.append(row);
+  }
+  out.append(dom('h3','Últimas execuções'));
+  if(!data.execucoes.length) out.append(dom('p','Nenhuma execução registrada.'));
+  for(const run of data.execucoes) {
+    const row=dom('section',null,'section');
+    const status=run.erro?'Falha':run.encerrada?'Concluída':run.preparada?'Em execução':'Na fila';
+    row.append(dom('strong',plannedTime(run.prevista)+' · '+scheduleOrigin(run.origem)),
+      dom('p',status+' · '+run.total+' pedido(s) · '+run.aceites+' aceite(s) · '+run.falhas+' falha(s) · '+run.ignorados+' ignorado(s)'));
+    if(run.erro) row.append(dom('p',run.erro));
+    if(run.total) row.append(button('Ver pedidos',()=>showRunItems(run)));
+    out.append(row);
+  }
+}
+
+function editSchedule(slot) {
+  const out=show(slot?'Editar horário':'Novo horário','Agendador de laudos · São Paulo');
+  const grid=dom('div',null,'dialog-fields');
+  const clock=field(grid,'Horário diário',slot?.horario,'time');
+  const group=dom('fieldset',null,'schedule-origins');
+  group.append(dom('legend','Integrações deste horário'));
+  const choices=[];
+  const origins=state.context.origens.filter(o=>o.situacao==='salutem' || slot?.origens.includes(o.id));
+  for(const o of origins) {
+    const label=dom('label',o.nome+(o.situacao==='salutem'?'':' (indisponível)'));
+    const check=dom('input');check.type='checkbox';check.value=String(o.id);
+    check.checked=Boolean(slot?.origens.includes(o.id));label.prepend(check);group.append(label);choices.push(check);
+  }
+  if(!origins.length) group.append(dom('p','Nenhuma integração Salutem habilitada.'));
+  grid.append(group);
+  const resultLabel=dom('label','Retorno simulado do AME'),scenario=dom('select');
+  scenario.append(new Option('Aceite (HTTP 200)','positivo'),new Option('Recusa (HTTP 422)','negativo'));
+  scenario.value=slot?.cenario||'positivo';resultLabel.append(scenario);grid.append(resultLabel);
+  const activeLabel=dom('label','Horário ativo','schedule-check'),active=dom('input');active.type='checkbox';
+  active.checked=slot?.ativo??true;activeLabel.prepend(active);grid.append(activeLabel);
+  out.append(grid,dom('p','Cada pedido AME gera um PDF no Delphi e uma resposta local. O aceite dá baixa na homologação. A recusa mantém o laudo na fila.'));
+  const actions=dom('div',null,'actions');
+  actions.append(button('Voltar',showSchedule),button('Salvar horário',async()=>{
+    const selected=choices.filter(c=>c.checked).map(c=>Number(c.value));
+    if(!clock.value || !selected.length) throw new Error('Informe o horário e selecione ao menos uma integração.');
+    const payload={horario:clock.value,origens:selected,ativo:active.checked,cenario:scenario.value};
+    if(slot) Object.assign(payload,{id:slot.id,versao:slot.versao});
+    await api('api/agenda','POST',payload);await showSchedule();
+  },'primary'));out.append(actions);
+}
+
+async function showRunItems(run,after='0') {
+  const page=await api('api/agenda/execucoes/'+run.id+'/itens?depois='+after);
+  const out=show('Pedidos da execução',scheduleOrigin(run.origem)+' · '+plannedTime(run.prevista));
+  out.append(button('Voltar à agenda',showSchedule));
+  for(const row of page.items) {
+    const section=dom('section',null,'section');
+    const status={ENVIADO:'Aceite simulado',FALHA:'Falha',IGNORADO:'Ignorado'}[row.estado]||'Na fila';
+    section.append(dom('strong',row.exame+' · Pedido '+row.item),dom('p',status));
+    if(row.detalhe) section.append(dom('p',row.detalhe,'muted'));out.append(section);
+  }
+  if(after!=='0') out.append(button('Primeiros pedidos',()=>showRunItems(run)));
+  if(page.proxima) out.append(button('Mais pedidos',()=>showRunItems(run,page.items.at(-1).item)));
+}
+$('agenda').onclick=()=>action(showSchedule);

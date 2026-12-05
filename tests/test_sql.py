@@ -225,6 +225,73 @@ class SQLTests(unittest.TestCase):
             c.execute("UPDATE T_Exames SET Laudo_Liberado=1,Data_Saida=GETDATE() WHERE Id_Exame=?",exam)
         return main.SimulateReport(origem=7,item=item,exame=exam,cenario="positivo")
 
+    def test_scheduler_multiple_origins_resume_and_retry_without_transmission(self):
+        from datetime import datetime
+        from integracao import agenda,agendador
+        today=datetime(2026,12,5,8,0)
+        for origin,item in [(61,191),(62,192)]:
+            self.delivery(item)
+            with transaction() as c:
+                c.execute("""INSERT t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo,ENDPOINT_DEVOLUCAO)
+                    VALUES(?,N'AME teste',N'Salutem',1,'https://ame.invalid/receber')""",origin)
+                c.execute("UPDATE t_pedidos_ame2 SET id_origem_int=? WHERE id_origem_int=7 AND id_item_pedido=?",origin,item)
+        decline=agenda.Schedule(horario="08:01",origens=[61,62],ativo=True,cenario="negativo")
+        accept=agenda.Schedule(horario="08:02",origens=[61],ativo=True,cenario="positivo")
+        with transaction() as c:
+            slot=agenda.save(c,decline,"operador",today)["id"]
+            agenda.save(c,accept,"operador",today)
+        with self.assertRaises(HTTPException),transaction() as c:
+            agenda.save(c,decline,"operador",today)
+        with self.assertRaises(HTTPException),transaction() as c:
+            agenda.save(c,decline,"sem_permissao",today)
+        def drain(now):
+            for _ in range(30):
+                if not agendador.tick(now):
+                    return
+            self.fail("A execução não encerrou.")
+        seen=[]
+        def delphi(req):
+            self.assertEqual((req.method,req.url.host,req.url.port),("POST","127.0.0.1",8088))
+            seen.append(req.url.path)
+            if req.url.path=="/api/v1/auth/login":
+                return httpx.Response(200,json={"token":"teste"})
+            self.assertEqual(req.url.path,"/api/v1/laudos/gerar-pdf")
+            return httpx.Response(200,json={"id_exame":json.loads(req.content)["id_exame"],
+                "mime_type":"application/pdf","pdf_base64":"JVBERi0xLjQ="})
+        client=httpx.Client
+        with patch.dict(os.environ,MedicalPdf__BaseUrl="http://127.0.0.1:8088"),patch.object(
+                main.laudos.httpx,"Client",side_effect=lambda **kw:client(transport=httpx.MockTransport(delphi),**kw)):
+            self.assertFalse(agendador.tick(today))
+            now=today.replace(minute=1)
+            self.assertTrue(agendador.tick(now))  # A fila persiste antes do primeiro PDF.
+            drain(now)
+            self.assertEqual(len(seen),4)
+            runs=main.agenda_overview("operador")["execucoes"]
+            self.assertEqual({r["origem"] for r in runs},{61,62})
+            for r in runs:
+                self.assertEqual((r["total"],r["falhas"],r["aceites"]),(1,1,0))
+                self.assertIsNotNone(r["encerrada"])
+                self.assertEqual(main.scheduled_items(r["id"],"operador",0)["items"][0]["estado"],"FALHA")
+            now=today.replace(minute=2)
+            drain(now)
+            self.assertFalse(agendador.tick(now))
+            self.assertEqual(len(seen),6)
+        with transaction() as c:
+            statuses=c.execute("""SELECT origem,estado,http_status,simulado FROM IntegradorEnvioSalutem
+                WHERE execucao IS NOT NULL ORDER BY origem,id""").fetchall()
+            self.assertEqual(list(map(tuple,statuses)),[(61,"FALHA",422,True),(61,"ENVIADO",200,True),(62,"FALHA",422,True)])
+            updated=decline.model_copy(update={"id":slot,"versao":1,"ativo":False,"origens":[62]})
+            agenda.save(c,updated,"operador",now)
+        with self.assertRaises(HTTPException),transaction() as c:
+            agenda.save(c,updated,"operador",now)
+        self.assertIn("SIMULAÇÃO AGENDADA",[r["operacao"] for r in main.history("operador",61,191)])
+        self.assertTrue(main.orders("operador",62,"prontos","",1,None,None,192)["items"])
+        # Uma parada de vários dias recupera só a última ocorrência de cada horário ativo.
+        drain(datetime(2026,12,8,9))
+        runs=main.agenda_overview("operador")["execucoes"]
+        self.assertEqual(len(runs),4)
+        self.assertEqual((runs[0]["origem"],runs[0]["total"],runs[0]["prevista"]),(61,0,datetime(2026,12,8,8,2)))
+
     def test_simulated_refusal_then_acceptance_only_calls_delphi(self):
         body=self.delivery(80)
         allowed=["/api/v1/auth/login","/api/v1/laudos/gerar-pdf"]
