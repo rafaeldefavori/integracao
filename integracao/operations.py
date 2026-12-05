@@ -31,8 +31,16 @@ def reserve(c, origin, items, unit, kind, user):
             conflict("Reserva incompleta. O lote foi revertido.")
         if previous[item]:
             continue
-        c.execute("""UPDATE dbo.T_Exames SET unidade_reserva=?, No_Tipo_Exame=?, Data_Entrada=NULL
-            WHERE Id_Exame=?""", unit, kind, exam)
+        c.execute("""UPDATE e SET unidade_reserva=?, No_Tipo_Exame=?, Data_Entrada=NULL,
+            No_Medico=CASE WHEN m.total=1 THEN m.medico ELSE e.No_Medico END
+            FROM dbo.T_Exames e
+            JOIN dbo.t_pedidos_ame2 p ON p.iap_id_exame=e.Id_Exame
+                AND p.id_origem_int=? AND p.id_item_pedido=?
+            OUTER APPLY (SELECT COUNT_BIG(*) AS total,MAX(No_Medico) AS medico
+                FROM dbo.T_Medicos WHERE No_Medico<>0
+                AND LTRIM(RTRIM(Nome_Medico)) COLLATE Latin1_General_CI_AI
+                    =NULLIF(LTRIM(RTRIM(p.nm_medico)),N'') COLLATE Latin1_General_CI_AI) m
+            WHERE e.Id_Exame=?""", unit, kind, origin, item, exam)
         event(c, origin, item, exam, "RESERVA", unit, user)
     return [{"item": str(item), "exame": current[item]} for item in items]
 
@@ -94,6 +102,10 @@ def guard_clinical(c, exam):
     for table, col, message in blockers:
         if c.execute(f"SELECT TOP (1) 1 FROM {table} WITH (UPDLOCK,HOLDLOCK) WHERE {col}=?", exam).fetchone():
             conflict(message)
+    if c.execute("SELECT OBJECT_ID(N'dbo.T_Fatura_Exames',N'U')").fetchone()[0] is not None:
+        if c.execute("""SELECT TOP (1) 1 FROM dbo.T_Fatura_Exames WITH (UPDLOCK,HOLDLOCK)
+            WHERE id_exame=?""",exam).fetchone():
+            conflict("O exame já consta no faturamento.")
     if c.execute("""SELECT 1 FROM dbo.T_Exames WITH (UPDLOCK,HOLDLOCK) WHERE Id_Exame=? AND (
       Laudo_Pronto=1 OR Laudo_Liberado=1 OR Laudo_Impresso=1 OR Data_Saida IS NOT NULL
       OR Laudo_assinado_1=1 OR Laudo_assinado_2=1 OR Assinatura_elet_1=1 OR Assinatura_elet_2=1

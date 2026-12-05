@@ -139,6 +139,22 @@ class SQLTests(unittest.TestCase):
         with transaction() as c:
             self.assertEqual(c.execute("SELECT No_Paciente FROM T_Exames WHERE Id_Exame=?",exam).fetchone()[0],13)
 
+    def test_cleanup_rolls_back_if_last_audit_write_fails(self):
+        exam=self.prepare(35)
+        with self.assertRaises(RuntimeError),transaction() as c,patch.object(op,"event",side_effect=RuntimeError("falha sintética")):
+            op.unlink(c,7,35,exam,"teste rollback","operador")
+        with transaction() as c:
+            self.assertEqual(tuple(c.execute("SELECT No_Paciente,No_Medico FROM T_Exames WHERE Id_Exame=?",exam).fetchone()),(13,23))
+            self.assertEqual(c.execute("SELECT iap_id_exame FROM t_pedidos_ame2 WHERE id_item_pedido=35").fetchone()[0],exam)
+            self.assertTrue(c.execute("SELECT Dados_Clinicos FROM T_Exames_Anato WHERE Id_Exame=?",exam).fetchone()[0])
+
+    def test_material_blocks_cleanup(self):
+        exam=self.prepare(36)
+        with transaction() as c:
+            c.execute("INSERT T_Blocos VALUES(?)", exam)
+        with self.assertRaises(HTTPException),transaction() as c:
+            op.unlink(c,7,36,exam,"teste material","operador")
+
     def test_printable_datamatrix_lot(self):
         from integracao.labels import Layout
         from uuid import UUID
