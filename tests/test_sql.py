@@ -1,0 +1,152 @@
+"""SQL Server descartável do CI. Nunca aponta para conexões clínicas."""
+import os
+import time
+import unittest
+from unittest.mock import patch
+
+from fastapi import HTTPException
+from integracao import main, operations as op
+from integracao.db import transaction
+
+# Somente nomes e tipos necessários ao contrato exercitado, com registros fictícios.
+SCHEMA = """
+CREATE TABLE T_Usuarios(Id_Usuario nvarchar(20),ativo bit,trocar_senha bit,p_reserva_exame bit,
+ P_supervisao_adm bit,P_Administracao_Usuarios bit,P_Emissao_Laudos bit,p_integracao_gerenciamento bit);
+CREATE TABLE t_config_integracoes(id_origem_int int,NOME_INTEGRACAO nvarchar(100),NOME_SISTEMA nvarchar(100),ativo bit);
+CREATE TABLE t_unidades_iap(no_unidade int PRIMARY KEY,un_nome nvarchar(50));
+CREATE TABLE T_Tipos_Exame(No_Tipo_Exame int,Nome_Tipo_Exame varchar(80),Prefixo_Codigo char(1),Tipo_Geral bit);
+CREATE TABLE T_Pacientes(No_Paciente int PRIMARY KEY, Nome_Paciente nvarchar(80),Data_Nascimento date);
+CREATE TABLE T_Medicos(No_Medico int PRIMARY KEY, Nome_Medico nvarchar(100));
+CREATE TABLE T_Exames(Id_Exame nvarchar(9) PRIMARY KEY, No_Paciente int NOT NULL REFERENCES T_Pacientes,
+ No_Medico int NOT NULL REFERENCES T_Medicos,Tipo_Convenio int NOT NULL,No_Tipo_Exame int,Data_Exame date,Data_Entrada datetime,
+ Laudo_Pronto bit,Laudo_Liberado bit,Laudo_Impresso bit,Data_Saida date,No_Convenio int,Procedencia nvarchar(80),
+ Local_Entrega nvarchar(50),Laudo_assinado_1 bit,Laudo_assinado_2 bit,Assinatura_elet_1 bit,Assinatura_elet_2 bit,
+ publicado bit,publicado_paciente bit,data_entrega date,Imuno_pronto bit,Imuno_liberado bit,Imuno_assinado bit,
+ Imuno_impresso bit,Imuno_assinatura_elet bit,Imuno_conferido bit,data_hora_macro datetime,usuario_macro nvarchar(60),
+ id_scanner nvarchar(100),id_mapa_coleta int,id_baixa int,fatura_iap nvarchar(40),fatura_fonte_pagadora nvarchar(40),
+ Valor money,conf1 bit,conf2 bit,preconf bit,arquivo image,Nome_arquivo nvarchar(80),nome_completo_arquivo nvarchar(100),
+ codigo_convenio nvarchar(20),id_fonte_pagadora int,fonte_pagadora nvarchar(40),senha_temp nvarchar(20),data_exp datetime,
+ obs_internet ntext,obs_fat nvarchar(40),conf1_obs nvarchar(40),conf2_obs nvarchar(40),preconf_obs nvarchar(40),
+ conf1_obs_medico nvarchar(40),conf2_obs_medico nvarchar(40),data_saida_obs nvarchar(40),urgente bit);
+CREATE TABLE T_Arq_Exames(Id_Exame nvarchar(9) PRIMARY KEY);
+CREATE TABLE T_Exames_Anato(Id_Exame nvarchar(9) PRIMARY KEY, Dados_Clinicos ntext,Id_Relatorio int,
+ Exame_Macro ntext,Exame_Macro_RT ntext,Exame_Macro_Mask ntext,Exame_Micro ntext,Exame_Micro_RT ntext,Exame_Micro_Mask ntext,
+ Diagnostico ntext,Diagnostico_RT ntext,Diagnostico_Mask ntext,Diagnostico_imuno ntext,Diagnostico_imuno_RT ntext,
+ Diagnostico_imuno_mask ntext,Conclusao_imuno ntext,Conclusao_imuno_RT ntext,Conclusao_imuno_mask ntext,
+ Qualidade_Material nvarchar(30),No_Patologista int,No_Patologista2 int,imuno_no_patologista int,
+ imuno_no_patologista_conf int,No_Topografia nvarchar(16));
+CREATE TABLE t_pedidos_ame2(id_origem_int int,id_item_pedido bigint,iap_id_exame nvarchar(9),iap_entregue bit,
+ iap_status nvarchar(100),iap_data_entrega datetime,iap_conferido bit,iap_data_conf datetime,iap_resp_conferencia nvarchar(20),
+ nm_paciente nvarchar(80),dt_nascimento date,dt_pedido date,observacao_pedido ntext, nm_medico nvarchar(80),
+ exame nvarchar(80),cpf nvarchar(20),celular nvarchar(30),PRIMARY KEY(id_origem_int,id_item_pedido));
+CREATE TABLE Web_Salutem_PacienteVinculo(IntegracaoId int,IdItemPedido bigint,NoPaciente int);
+CREATE TABLE Web_Integracao_Salutem_Auditoria(IntegracaoId int,IdItemPedido bigint,IdExame nvarchar(9),Operacao nvarchar(32));
+CREATE TABLE Web_Integracao_Etiquetas(Id_Exame nvarchar(9),GerarEtiqueta bit);
+INSERT t_unidades_iap VALUES(1,'Unidade A'),(2,'Unidade B');
+INSERT T_Usuarios VALUES('operador',1,0,1,1,0,0,0);
+INSERT t_config_integracoes VALUES(7,'Origem fictícia','Salutem',1);
+INSERT T_Pacientes VALUES(0,N'Reservado',NULL),(13,N'Paciente Teste','20000101');
+INSERT T_Medicos VALUES(0,N'Reservado'),(23,N'Médico Teste');
+INSERT T_Tipos_Exame VALUES(3,'Anatomopatológico','B',1);
+"""
+# Dobra de teste para a procedure do IAP. A produção usa a procedure já instalada.
+RESERVE_PROC = """
+CREATE PROCEDURE Web_Integracao_ReservarSalutem @IntegracaoId int,@ItensXml xml,@Usuario nvarchar(20) AS
+BEGIN
+ SET NOCOUNT ON;
+ DECLARE @ids TABLE (item bigint);
+ INSERT @ids SELECT x.n.value('(text())[1]','bigint') FROM @ItensXml.nodes('/itens/id') AS x(n);
+ UPDATE p SET iap_id_exame='B26'+RIGHT('00000'+CAST(i.item AS varchar(5)),5)
+ FROM t_pedidos_ame2 p JOIN @ids i ON p.id_item_pedido=i.item WHERE p.id_origem_int=@IntegracaoId AND p.iap_id_exame IS NULL;
+ INSERT T_Exames(Id_Exame,No_Paciente,No_Medico,Tipo_Convenio,No_Tipo_Exame,Data_Exame,Data_Entrada,Local_Entrega)
+ SELECT p.iap_id_exame,13,23,17,3,p.dt_pedido,GETDATE(),N'Internet' FROM t_pedidos_ame2 p JOIN @ids i ON p.id_item_pedido=i.item
+ WHERE p.id_origem_int=@IntegracaoId AND NOT EXISTS (SELECT 1 FROM T_Exames WHERE Id_Exame=p.iap_id_exame);
+ INSERT T_Exames_Anato(Id_Exame,Dados_Clinicos,Id_Relatorio)
+ SELECT p.iap_id_exame,p.observacao_pedido,9 FROM t_pedidos_ame2 p JOIN @ids i ON p.id_item_pedido=i.item
+ WHERE p.id_origem_int=@IntegracaoId AND NOT EXISTS (SELECT 1 FROM T_Exames_Anato WHERE Id_Exame=p.iap_id_exame);
+ SELECT item FROM @ids;
+END
+"""
+
+
+@unittest.skipUnless(os.getenv("SQL_CI_PASSWORD"),"Requer o SQL Server descartável do CI.")
+class SQLTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import pyodbc
+        from integracao import schema
+        base = "Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;UID=sa;TrustServerCertificate=yes;PWD="+os.environ["SQL_CI_PASSWORD"]
+        for _ in range(60):
+            try:
+                con = pyodbc.connect(base+";Database=master",autocommit=True,timeout=2)
+                break
+            except pyodbc.Error:
+                time.sleep(2)
+        else: raise RuntimeError("SQL Server de CI indisponível.")
+        cur=con.cursor()
+        cur.execute("CREATE DATABASE EXAMES2026");cur.execute("ALTER DATABASE EXAMES2026 SET COMPATIBILITY_LEVEL=100")
+        cur.execute("USE EXAMES2026");cur.execute(SCHEMA)
+        for table in ("T_Tasy_Exames_Vinculo","T_Unimed_Exames_Vinculo","T_Blocos","t_documentos","T_Exames_Cito","T_Solicitacoes"):
+            col="IdExame" if table=="T_Unimed_Exames_Vinculo" else "ID_EXAME"
+            cur.execute(f"CREATE TABLE {table}({col} nvarchar(9))")
+        cur.execute("CREATE PROCEDURE Web_Integracao_AlocarFaixa AS SELECT 1")
+        cur.execute(RESERVE_PROC);con.close()
+        cls.env=patch.dict(os.environ,INTEGRACAO_ODBC=base+";Database=EXAMES2026");cls.env.start()
+        schema.main();schema.main()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.env.stop()
+
+    def prepare(self,item):
+        with transaction() as c:
+            c.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,dt_nascimento,
+                dt_pedido,observacao_pedido,iap_conferido) VALUES(7,?,N'Paciente Teste','20000101','20261205',N'Observação fictícia',1)""",item)
+            return op.reserve(c,7,[item],1,3,"operador")[0]["exame"]
+
+    def test_stages_are_independent(self):
+        exam=self.prepare(31)
+        with transaction() as c:
+            op.reserve(c,7,[31],2,3,"operador")
+            row=c.execute("SELECT unidade_reserva,unidade_entrada,unidade_execucao,Data_Entrada FROM T_Exames WHERE Id_Exame=?",exam).fetchone()
+            self.assertEqual(tuple(row),(1,None,None,None))
+            op.register_unit(c,7,31,exam,"entrada",2,None,"operador")
+            op.register_unit(c,7,31,exam,"execucao",1,None,"operador")
+        with self.assertRaises(HTTPException),transaction() as c:
+            op.unlink(c,7,31,exam,"teste","operador")
+        with transaction() as c:
+            self.assertEqual(c.execute("SELECT No_Paciente FROM T_Exames WHERE Id_Exame=?",exam).fetchone()[0],13)
+
+    def test_cancel_preserves_exam_resets_patient_and_doctor_and_reopens_order(self):
+        exam=self.prepare(32)
+        with transaction() as c:
+            op.unlink(c,7,32,exam,"Pedido incorreto","operador")
+            op.unlink(c,7,32,exam,"Repetição","operador")
+            self.assertEqual(tuple(c.execute("""SELECT No_Paciente,No_Medico,unidade_reserva
+                FROM T_Exames WHERE Id_Exame=?""",exam).fetchone()),(0,0,1))
+            self.assertIsNone(c.execute("SELECT Dados_Clinicos FROM T_Exames_Anato WHERE Id_Exame=?",exam).fetchone()[0])
+            self.assertEqual(tuple(c.execute("SELECT iap_id_exame,iap_conferido FROM t_pedidos_ame2 WHERE id_item_pedido=32").fetchone()),(None,False))
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM IntegradorEvento WHERE item=32 AND operacao='DESASSOCIACAO'").fetchone()[0],1)
+        rows=main.orders("operador",7,"desassociados","",1,None,None)["items"]
+        self.assertIn("32",[r["item"] for r in rows])
+
+    def test_rollback_and_shared_exam(self):
+        exam=self.prepare(33)
+        with transaction() as c:
+            c.execute("INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,iap_id_exame) VALUES(8,333,?)",exam)
+        with self.assertRaises(HTTPException),transaction() as c:
+            op.unlink(c,7,33,exam,"teste","operador")
+        with transaction() as c:
+            self.assertEqual(c.execute("SELECT No_Paciente FROM T_Exames WHERE Id_Exame=?",exam).fetchone()[0],13)
+
+    def test_printable_datamatrix_lot(self):
+        from integracao.labels import Layout
+        from uuid import UUID
+        exam=self.prepare(34)
+        body=main.LabelRun(origem=7,pedidos=[main.Binding(origem=7,item=34,exame=exam)],
+              layout=Layout(modelo="0925",esquerda=7,topo=5,intervalo_x=1.5,intervalo_y=1,posicao=225))
+        response=main.label_run(body,"operador")
+        self.assertTrue(response.body.startswith(b"%PDF"))
+        confirmation=main.Confirmation(origem=7,lote=UUID(response.headers["x-lote"]))
+        main.confirm_labels(confirmation,"operador")
+        self.assertIn("ETIQUETA CONFIRMADA",[r["operacao"] for r in main.history("operador",7,34)])

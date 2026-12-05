@@ -1,0 +1,279 @@
+import logging
+import os
+from datetime import date
+from pathlib import Path
+from typing import Annotated, Literal
+
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, field_validator
+
+from . import operations
+from .db import ORIGENS, access, origin_ok, records, transaction
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+assets = Path(__file__).with_name("static")
+app.mount("/assets", StaticFiles(directory=assets), name="assets")
+Positive = Annotated[int, Field(gt=0, le=2147483647)]
+Item = Annotated[int, Field(gt=0, le=999999999999999999)]
+Exam = Annotated[str, Field(pattern=r"^[A-Z][0-9]{7,8}$")]
+
+
+def iap_get(path, cookie):
+    try:
+        url = os.environ["IAP_INTERNAL_URL"].rstrip("/") + path
+        r = httpx.get(url, cookies={"__Host-iap-session": cookie}, timeout=7, follow_redirects=False)
+        if r.status_code in (401, 403):
+            raise HTTPException(r.status_code, "Acesso recusado pelo IAP Web.")
+        r.raise_for_status()
+        return r.json()
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(503, "O IAP Web está indisponível.")
+
+
+def actor(request: Request):
+    cookie = request.cookies.get("__Host-iap-session")
+    if not cookie:
+        raise HTTPException(401, "Entre com sua conta do IAP Web.")
+    if request.method != "GET":
+        if (request.headers.get("origin") != os.environ["PUBLIC_ORIGIN"]
+                or request.headers.get("content-type", "").split(";")[0].strip() != "application/json"):
+            raise HTTPException(403, "Origem da operação inválida.")
+    identity = iap_get("/api/auth/me", cookie)
+    if not identity.get("authenticated") or not identity.get("id"):
+        raise HTTPException(401, "Sessão expirada. Entre pelo IAP Web.")
+    if identity.get("mustChangePassword"):
+        raise HTTPException(403, "Conclua a troca de senha no IAP Web.")
+    return identity["id"]
+
+
+User = Annotated[str, Depends(actor)]
+
+
+@app.middleware("http")
+async def response_headers(request, call_next):
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
+    return response
+
+
+@app.exception_handler(Exception)
+async def database_error(request, exc):
+    # ODBC pode incluir nomes, conteúdo de campos e a instrução SQL nas mensagens.
+    logging.error("Falha na operação %s (%s)", request.url.path, type(exc).__name__)
+    return JSONResponse({"detail": "Operação indisponível. Verifique a conexão e o esquema de homologação."}, 503)
+
+
+@app.get("/")
+def home():
+    return FileResponse(assets / "index.html")
+
+
+@app.get("/api/contexto")
+def context(user: User):
+    with transaction() as c:
+        rights = access(c, user)
+        units = records(c.execute("SELECT no_unidade AS id,un_nome AS nome FROM dbo.t_unidades_iap ORDER BY un_nome"))
+        origins = records(c.execute(ORIGENS + " ORDER BY nome"))
+        types = records(c.execute("""SELECT No_Tipo_Exame AS id,Nome_Tipo_Exame AS nome FROM dbo.T_Tipos_Exame
+            WHERE Prefixo_Codigo='B' AND (No_Tipo_Exame=3 OR Tipo_Geral=(
+            SELECT Tipo_Geral FROM dbo.T_Tipos_Exame WHERE No_Tipo_Exame=3)) ORDER BY Nome_Tipo_Exame"""))
+    return dict(usuario=user, unidades=units, origens=origins, tipos=types, permissoes=rights)
+
+
+@app.get("/api/pedidos")
+def orders(user: User, origem: Positive, status: Literal["abertos","reservados","pendentes","enviados","desassociados","todos"]="abertos",
+           busca: str=Query("", max_length=80), pagina: int=Query(1, ge=1, le=100000),
+           inicio: date | None=None, fim: date | None=None):
+    if inicio and fim and inicio > fim:
+        raise HTTPException(400,"Intervalo de datas inválido.")
+    where = ["p.id_origem_int=?"]
+    params = [origem]
+    sent = "(ISNULL(p.iap_entregue,0)=1 OR p.iap_data_entrega IS NOT NULL)"
+    reserved = "NULLIF(LTRIM(RTRIM(p.iap_id_exame)),'')"
+    if status in ("abertos","reservados","pendentes"):
+        where.append("NOT " + sent)
+    if status == "desassociados":
+        where.extend([reserved+" IS NULL", """EXISTS (SELECT 1 FROM dbo.IntegradorEvento ev
+          WHERE ev.origem=p.id_origem_int AND ev.item=p.id_item_pedido AND ev.operacao='DESASSOCIACAO')"""])
+    if status == "enviados":
+        where.append(sent)
+    if status in ("reservados","pendentes"):
+        where.append(reserved + (" IS NULL" if status == "pendentes" else " IS NOT NULL"))
+    if inicio:
+        where.append("p.dt_pedido>=?")
+        params.append(inicio)
+    if fim:
+        where.append("p.dt_pedido<=?")
+        params.append(fim)
+    if busca.strip():
+        like = busca.strip().replace("[","[[]").replace("%","[%]").replace("_","[_]") + "%"
+        where.append("(p.nm_paciente LIKE ? OR p.iap_id_exame LIKE ? OR CONVERT(varchar(20),p.id_item_pedido)=?)")
+        params.extend([like, like, busca.strip()])
+    sql = """WITH pedidos AS (
+      SELECT p.*,ROW_NUMBER() OVER(ORDER BY p.dt_pedido DESC,p.id_item_pedido DESC) AS linha
+      FROM dbo.t_pedidos_ame2 p WHERE """ + " AND ".join(where) + """), pagina AS (
+      SELECT * FROM pedidos WHERE linha BETWEEN ? AND ?)
+      SELECT CONVERT(varchar(20),p.id_item_pedido) AS item,p.nm_paciente AS paciente,p.dt_nascimento AS nascimento,
+        p.cpf,p.celular,p.nm_medico AS medico,p.exame AS procedimento,p.dt_pedido AS data,p.iap_conferido AS conferido,
+        CONVERT(nvarchar(max),p.observacao_pedido) AS clinica,p.iap_id_exame AS exame,
+        COALESCE(v.NoPaciente,ident.NoPaciente) AS noPaciente,
+        CASE WHEN v.NoPaciente IS NOT NULL THEN 1 ELSE ident.total END AS correspondencias,
+        CASE WHEN p.iap_entregue=1 OR p.iap_data_entrega IS NOT NULL THEN 1 ELSE 0 END AS enviado,
+        p.iap_status AS statusEnvio,
+        COALESCE(e.unidade_reserva,a.unidade_reserva) AS reserva,COALESCE(e.unidade_entrada,a.unidade_entrada) AS entrada,
+        COALESCE(e.unidade_execucao,a.unidade_execucao) AS execucao
+      FROM pagina p LEFT JOIN dbo.Web_Salutem_PacienteVinculo v ON v.IntegracaoId=p.id_origem_int AND v.IdItemPedido=p.id_item_pedido
+      OUTER APPLY (SELECT COUNT_BIG(*) AS total,MAX(No_Paciente) AS NoPaciente FROM dbo.T_Pacientes
+        WHERE Nome_Paciente COLLATE Latin1_General_CI_AI=p.nm_paciente COLLATE Latin1_General_CI_AI
+        AND Data_Nascimento>=p.dt_nascimento AND Data_Nascimento<DATEADD(day,1,p.dt_nascimento)
+        AND No_Paciente<>0) ident
+      LEFT JOIN dbo.T_Exames e ON e.Id_Exame=p.iap_id_exame
+      LEFT JOIN dbo.T_Arq_Exames a ON a.Id_Exame=p.iap_id_exame ORDER BY p.linha"""
+    start = (pagina-1)*40+1
+    with transaction() as c:
+        access(c, user)
+        origin_ok(c, origem)
+        rows = records(c.execute(sql, *params, start, start+40))
+    return {"items": rows[:40], "proxima": len(rows)>40}
+
+
+class Reserve(BaseModel):
+    origem: Positive
+    itens: list[Item] = Field(min_length=1,max_length=500)
+    unidade: int
+    tipo: Positive
+
+    @field_validator("itens")
+    @classmethod
+    def unique(cls, value):
+        if len(set(value)) != len(value):
+            raise ValueError("Há itens repetidos.")
+        return value
+
+
+class Binding(BaseModel):
+    origem: Positive
+    item: Item
+    exame: Exam
+
+
+class UnitChange(Binding):
+    etapa: Literal["entrada","execucao"]
+    unidade: int
+    anterior: int | None
+
+
+class Unlink(Binding):
+    motivo: str = Field(min_length=1,max_length=300)
+
+    @field_validator("motivo")
+    @classmethod
+    def nonempty(cls, value):
+        if not value.strip():
+            raise ValueError("Informe o motivo.")
+        return value.strip()
+
+
+@app.post("/api/reservas")
+def reserve(body: Reserve, request: Request, user: User):
+    ready = iap_get("/api/integracoes/salutem/operacao", request.cookies["__Host-iap-session"])
+    if not ready.get("reservaPronta"):
+        raise HTTPException(409, "A reserva Salutem está desabilitada ou incompleta no IAP Web.")
+    with transaction() as c:
+        access(c,user,"operar")
+        origin_ok(c,body.origem)
+        return operations.reserve(c,body.origem,body.itens,body.unidade,body.tipo,user)
+
+
+@app.post("/api/unidade")
+def change(body: UnitChange, user: User):
+    with transaction() as c:
+        access(c,user,"operar")
+        origin_ok(c,body.origem)
+        operations.register_unit(c,body.origem,body.item,body.exame,body.etapa,body.unidade,body.anterior,user)
+    return {"gravado":True}
+
+
+@app.post("/api/desassociar")
+def unlink(body: Unlink, user: User):
+    with transaction() as c:
+        access(c,user,"cancelar")
+        origin_ok(c,body.origem)
+        operations.unlink(c,body.origem,body.item,body.exame,body.motivo,user)
+    return {"gravado":True}
+
+
+@app.get("/api/historico")
+def history(user: User, origem: Positive, item: Item):
+    with transaction() as c:
+        access(c,user)
+        origin_ok(c,origem)
+        return records(c.execute("""SELECT operacao,exame,unidade,usuario,motivo,em_utc AS data
+            FROM dbo.IntegradorEvento WHERE origem=? AND item=?
+            UNION ALL SELECT 'ETIQUETA SOLICITADA',exame,NULL,usuario,NULL,solicitada
+            FROM dbo.IntegradorEtiqueta WHERE origem=? AND item=?
+            UNION ALL SELECT 'ETIQUETA CONFIRMADA',exame,NULL,usuario,NULL,confirmada
+            FROM dbo.IntegradorEtiqueta WHERE origem=? AND item=? AND confirmada IS NOT NULL
+            ORDER BY data DESC""",origem,item,origem,item,origem,item))
+
+from uuid import UUID, uuid4
+from fastapi.responses import Response
+from . import labels
+from .db import conflict, lock_source
+
+
+class LabelRun(BaseModel):
+    origem: Positive
+    pedidos: list[Binding] = Field(min_length=1,max_length=500)
+    layout: labels.Layout
+
+
+class Confirmation(BaseModel):
+    lote: UUID
+    origem: Positive
+
+
+@app.post("/api/etiquetas")
+def label_run(body: LabelRun, user: User):
+    run_id = str(uuid4())
+    expected = {p.item:p.exame for p in body.pedidos}
+    if len(expected)!=len(body.pedidos) or any(p.origem!=body.origem for p in body.pedidos):
+        raise HTTPException(400,"Confira a origem e os pedidos das etiquetas.")
+    contents = labels.pdf(list(expected.values()),body.layout)
+    with transaction() as c:
+        access(c,user,"operar")
+        origin_ok(c,body.origem)
+        lock_source(c,body.origem)
+        for item,exam in expected.items():
+            row=c.execute("""SELECT iap_id_exame FROM dbo.t_pedidos_ame2 WITH (UPDLOCK,HOLDLOCK)
+                WHERE id_origem_int=? AND id_item_pedido=?""",body.origem,item).fetchone()
+            if not row or (row[0] or "").strip()!=exam:
+                conflict("O vínculo para impressão mudou. Atualize a lista.")
+            c.execute("""INSERT dbo.IntegradorEtiqueta(lote,origem,item,exame,usuario)
+                VALUES(?,?,?,?,?)""",run_id,body.origem,item,exam,user)
+    return Response(contents,media_type="application/pdf",
+                    headers={"X-Lote":run_id,"Content-Disposition":"attachment; filename=etiquetas.pdf"})
+
+
+@app.post("/api/etiquetas/confirmar")
+def confirm_labels(body: Confirmation, user: User):
+    with transaction() as c:
+        access(c,user,"operar")
+        origin_ok(c,body.origem)
+        lock_source(c,body.origem)
+        rows=c.execute("""SELECT l.cancelada,l.exame,p.iap_id_exame
+            FROM dbo.IntegradorEtiqueta l WITH (UPDLOCK,HOLDLOCK)
+            LEFT JOIN dbo.t_pedidos_ame2 p WITH (UPDLOCK,HOLDLOCK)
+              ON p.id_origem_int=l.origem AND p.id_item_pedido=l.item
+            WHERE l.lote=? AND l.origem=? AND l.usuario=?""",str(body.lote),body.origem,user).fetchall()
+        if not rows or any(row[0] or row[1]!=(row[2] or "").strip() for row in rows):
+            conflict("Lote de impressão inválido ou exame desassociado.")
+        c.execute("""UPDATE dbo.IntegradorEtiqueta SET confirmada=SYSUTCDATETIME()
+            WHERE lote=? AND origem=? AND usuario=? AND confirmada IS NULL""",str(body.lote),body.origem,user)
+    return {"confirmado":True}

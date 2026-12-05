@@ -1,0 +1,7 @@
+fastapi==0.115.12
+uvicorn==0.34.3
+httpx==0.28.1
+pyodbc==5.2.0
+pydantic>=2.9,<3
+reportlab>=4.3,<5
+pylibdmtx==0.1.10

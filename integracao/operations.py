@@ -1,0 +1,180 @@
+from xml.etree.ElementTree import Element, SubElement, tostring
+
+from .db import conflict, event, lock_source, one, unit_ok
+
+
+def reserve(c, origin, items, unit, kind, user):
+    unit_ok(c, unit)
+    lock_source(c, origin)
+    one(c.execute("""SELECT No_Tipo_Exame FROM dbo.T_Tipos_Exame WITH (HOLDLOCK)
+        WHERE No_Tipo_Exame=? AND Prefixo_Codigo='B' AND
+        (No_Tipo_Exame=3 OR Tipo_Geral=(SELECT Tipo_Geral FROM dbo.T_Tipos_Exame WHERE No_Tipo_Exame=3))""", kind),
+        "Selecione um tipo anatomopatológico com o prefixo B da reserva Salutem.")
+    placeholders = ",".join("?" for _ in items)
+    query = f"""SELECT id_item_pedido,NULLIF(LTRIM(RTRIM(iap_id_exame)),'')
+        FROM dbo.t_pedidos_ame2 WITH (UPDLOCK,HOLDLOCK)
+        WHERE id_origem_int=? AND id_item_pedido IN ({placeholders})"""
+    previous = dict(c.execute(query, origin, *items).fetchall())
+    if len(previous) != len(items):
+        conflict("Um pedido não pertence mais à origem selecionada.")
+    root = Element("itens")
+    for item in items:
+        SubElement(root, "id").text = str(item)
+    c.execute("""EXEC dbo.Web_Integracao_ReservarSalutem @IntegracaoId=?, @ItensXml=?, @Usuario=?""",
+              origin, tostring(root, encoding="unicode"), user)
+    while c.nextset():
+        pass
+    current = dict(c.execute(query, origin, *items).fetchall())
+    for item in items:
+        exam = current.get(item)
+        if not exam:
+            conflict("Reserva incompleta. O lote foi revertido.")
+        if previous[item]:
+            continue
+        c.execute("""UPDATE dbo.T_Exames SET unidade_reserva=?, No_Tipo_Exame=?, Data_Entrada=NULL
+            WHERE Id_Exame=?""", unit, kind, exam)
+        event(c, origin, item, exam, "RESERVA", unit, user)
+    return [{"item": str(item), "exame": current[item]} for item in items]
+
+
+def order_for_update(c, origin, item):
+    lock_source(c, origin)
+    return one(c.execute("""SELECT NULLIF(LTRIM(RTRIM(iap_id_exame)),''),
+        ISNULL(iap_entregue,0),iap_status,iap_data_entrega
+        FROM dbo.t_pedidos_ame2 WITH (UPDLOCK,HOLDLOCK)
+        WHERE id_origem_int=? AND id_item_pedido=?""", origin, item), "Pedido não localizado.")
+
+
+def active_exam(c, exam):
+    if c.execute("SELECT 1 FROM dbo.T_Arq_Exames WITH (UPDLOCK,HOLDLOCK) WHERE Id_Exame=?", exam).fetchone():
+        conflict("O exame está arquivado.")
+    return one(c.execute("""SELECT unidade_reserva, unidade_entrada, unidade_execucao,
+        Laudo_Pronto, Laudo_Liberado, Data_Saida FROM dbo.T_Exames WITH (UPDLOCK,HOLDLOCK)
+        WHERE Id_Exame=?""", exam), "Exame ativo não localizado.")
+
+
+def check_order(row, exam):
+    if row[0] != exam:
+        conflict("O vínculo mudou. Atualize a lista.")
+    if row[1] or row[2] is not None or row[3] is not None:
+        conflict("O pedido já está em envio ou foi entregue.")
+
+
+def register_unit(c, origin, item, exam, stage, unit, previous, user):
+    check_order(order_for_update(c, origin, item), exam)
+    r = active_exam(c, exam)
+    unit_ok(c, unit)
+    if r[3] or r[4] or r[5]:
+        conflict("O exame já possui laudo pronto, liberado ou saída registrada.")
+    pos = 1 if stage == "entrada" else 2
+    if r[pos] == unit:
+        return
+    if r[pos] != previous:
+        conflict("A unidade foi alterada por outro operador. Atualize a lista.")
+    if stage == "execucao" and r[1] is None:
+        conflict("Registre a entrada do material antes da execução.")
+    if stage == "entrada":
+        c.execute("""UPDATE dbo.T_Exames SET unidade_entrada=?,Data_Entrada=COALESCE(Data_Entrada,GETDATE())
+                     WHERE Id_Exame=?""", unit, exam)
+    else:
+        c.execute("UPDATE dbo.T_Exames SET unidade_execucao=? WHERE Id_Exame=?", unit, exam)
+    event(c, origin, item, exam, stage.upper(), unit, user)
+
+
+def guard_clinical(c, exam):
+    # Bloqueia outras associações e material/laudos já em andamento; não remove trabalho clínico.
+    blockers = [
+        ("dbo.T_Tasy_Exames_Vinculo", "ID_EXAME", "Há um vínculo Tasy."),
+        ("dbo.T_Unimed_Exames_Vinculo", "IdExame", "Há um vínculo Unimed."),
+        ("dbo.T_Blocos", "ID_EXAME", "Há blocos cadastrados."),
+        ("dbo.t_documentos", "id_exame", "Há documentos anexados."),
+        ("dbo.T_Exames_Cito", "Id_Exame", "Há registro técnico de citologia."),
+        ("dbo.T_Solicitacoes", "id_exame", "Há procedimentos solicitados."),
+    ]
+    for table, col, message in blockers:
+        if c.execute(f"SELECT TOP (1) 1 FROM {table} WITH (UPDLOCK,HOLDLOCK) WHERE {col}=?", exam).fetchone():
+            conflict(message)
+    if c.execute("""SELECT 1 FROM dbo.T_Exames WITH (UPDLOCK,HOLDLOCK) WHERE Id_Exame=? AND (
+      Laudo_Pronto=1 OR Laudo_Liberado=1 OR Laudo_Impresso=1 OR Data_Saida IS NOT NULL
+      OR Laudo_assinado_1=1 OR Laudo_assinado_2=1 OR Assinatura_elet_1=1 OR Assinatura_elet_2=1
+      OR laudo_assinado_citotecnico_1=1 OR laudo_assinado_citotecnico_2=1 OR publicado=1
+      OR publicado_paciente=1 OR unidade_execucao IS NOT NULL OR data_entrega IS NOT NULL
+      OR Imuno_pronto=1 OR Imuno_liberado=1 OR Imuno_assinado=1 OR Imuno_impresso=1
+      OR Imuno_assinatura_elet=1 OR Imuno_conferido=1 OR data_hora_macro IS NOT NULL
+      OR usuario_macro IS NOT NULL OR NULLIF(id_scanner,'') IS NOT NULL OR ISNULL(id_mapa_coleta,0)<>0
+      OR ISNULL(id_baixa,0)<>0 OR NULLIF(fatura_iap,'') IS NOT NULL
+      OR NULLIF(fatura_fonte_pagadora,'') IS NOT NULL OR ISNULL(Valor,0)<>0
+      OR conf1=1 OR conf2=1 OR preconf=1 OR arquivo IS NOT NULL
+      OR NULLIF(Nome_arquivo,'') IS NOT NULL OR NULLIF(nome_completo_arquivo,'') IS NOT NULL)""", exam).fetchone():
+        conflict("Exame com execução, documento, faturamento ou laudo iniciado.")
+    clinical = ("Exame_Macro","Exame_Macro_RT","Exame_Macro_Mask","Exame_Micro","Exame_Micro_RT",
+                "Exame_Micro_Mask","Diagnostico","Diagnostico_RT","Diagnostico_Mask",
+                "Diagnostico_imuno","Diagnostico_imuno_RT","Diagnostico_imuno_mask",
+                "Conclusao_imuno","Conclusao_imuno_RT","Conclusao_imuno_mask","Qualidade_Material")
+    protected = " OR ".join(f"DATALENGTH({col})>0" for col in clinical)
+    if c.execute(f"""SELECT 1 FROM dbo.T_Exames_Anato WITH (UPDLOCK,HOLDLOCK) WHERE Id_Exame=?
+        AND ({protected} OR ISNULL(No_Patologista,0)<>0 OR ISNULL(No_Patologista2,0)<>0
+        OR ISNULL(imuno_no_patologista,0)<>0 OR ISNULL(imuno_no_patologista_conf,0)<>0
+        OR NULLIF(No_Topografia,'') IS NOT NULL)""", exam).fetchone():
+        conflict("Há conteúdo técnico ou patologista atribuído ao exame.")
+
+
+def validate_reserved(c):
+    for table, key, name, label in [
+        ("T_Pacientes", "No_Paciente", "Nome_Paciente", "paciente"),
+        ("T_Medicos", "No_Medico", "Nome_Medico", "médico"),
+    ]:
+        row = c.execute(f"SELECT {name} FROM dbo.{table} WITH (HOLDLOCK) WHERE {key}=0").fetchone()
+        if not row or (row[0] or "").strip().casefold() != "reservado":
+            conflict(f"Confira o cadastro de {label} 0 (Reservado) na homologação.")
+
+
+def unlink(c, origin, item, exam, reason, user):
+    order = order_for_update(c, origin, item)
+    if order[0] is None and c.execute("""SELECT 1 FROM dbo.IntegradorEvento WHERE origem=? AND item=?
+        AND exame=? AND operacao='DESASSOCIACAO'""", origin, item, exam).fetchone():
+        return
+    check_order(order, exam)
+    active_exam(c, exam)
+    if c.execute("""SELECT COUNT_BIG(*) FROM dbo.t_pedidos_ame2 WITH (UPDLOCK,HOLDLOCK)
+        WHERE LTRIM(RTRIM(iap_id_exame))=?""", exam).fetchone()[0] != 1:
+        conflict("Este exame está associado a mais de um pedido. A limpeza afetaria o outro vínculo.")
+    # O Delphi antigo não gerava a auditoria web. Para identificar a sua
+    # reserva, confira a ficha com o pedido e o cadastro IAP no próprio banco.
+    proof = c.execute("""SELECT 1 FROM dbo.t_pedidos_ame2 p WITH (HOLDLOCK)
+        JOIN dbo.T_Exames e WITH (UPDLOCK,HOLDLOCK) ON e.Id_Exame=p.iap_id_exame
+        JOIN dbo.T_Pacientes pac WITH (HOLDLOCK) ON pac.No_Paciente=e.No_Paciente
+        JOIN dbo.T_Exames_Anato a WITH (UPDLOCK,HOLDLOCK) ON a.Id_Exame=e.Id_Exame
+        LEFT JOIN dbo.Web_Salutem_PacienteVinculo v WITH (HOLDLOCK)
+          ON v.IntegracaoId=p.id_origem_int AND v.IdItemPedido=p.id_item_pedido
+        WHERE p.id_origem_int=? AND p.id_item_pedido=? AND e.Id_Exame=?
+          AND (v.NoPaciente=e.No_Paciente OR (v.NoPaciente IS NULL AND
+            LTRIM(RTRIM(pac.Nome_Paciente)) COLLATE Latin1_General_CI_AI =
+              LTRIM(RTRIM(p.nm_paciente)) COLLATE Latin1_General_CI_AI
+            AND CONVERT(date,pac.Data_Nascimento)=CONVERT(date,p.dt_nascimento)))
+          AND (EXISTS (SELECT 1 FROM dbo.Web_Integracao_Salutem_Auditoria
+              WHERE IntegracaoId=p.id_origem_int AND IdItemPedido=p.id_item_pedido
+                AND IdExame=e.Id_Exame AND Operacao='RESERVA')
+            OR (e.No_Tipo_Exame=3 AND e.Local_Entrega=N'Internet' AND a.Id_Relatorio=9
+              AND CONVERT(date,e.Data_Exame)=p.dt_pedido AND e.Id_Exame LIKE 'B%'
+              AND ISNULL(CONVERT(nvarchar(max),a.Dados_Clinicos),N'') COLLATE Latin1_General_CI_AI
+                = ISNULL(CONVERT(nvarchar(max),p.observacao_pedido),N'') COLLATE Latin1_General_CI_AI))""",
+        origin, item, exam).fetchone()
+    if not proof:
+        conflict("Paciente ou dados da reserva não correspondem ao pedido. Confira o vínculo antes de limpar.")
+    guard_clinical(c, exam)
+    validate_reserved(c)
+    c.execute("""UPDATE dbo.T_Exames SET No_Paciente=0,No_Medico=0,No_Convenio=NULL,
+        Procedencia=NULL,Local_Entrega=NULL,Data_Entrada=NULL,unidade_entrada=NULL,unidade_execucao=NULL,
+        codigo_convenio=NULL,id_fonte_pagadora=NULL,fonte_pagadora=NULL,
+        senha_temp=NULL,data_exp=NULL,obs_internet=NULL,obs_fat=NULL,
+        conf1_obs=NULL,conf2_obs=NULL,preconf_obs=NULL,conf1_obs_medico=NULL,conf2_obs_medico=NULL,
+        data_saida_obs=NULL,urgente=0 WHERE Id_Exame=?""", exam)
+    c.execute("UPDATE dbo.T_Exames_Anato SET Dados_Clinicos=NULL WHERE Id_Exame=?", exam)
+    c.execute("""UPDATE dbo.t_pedidos_ame2 SET iap_id_exame=NULL,iap_conferido=0,
+        iap_data_conf=NULL,iap_resp_conferencia=NULL WHERE id_origem_int=? AND id_item_pedido=? AND iap_id_exame=?""",
+        origin, item, exam)
+    c.execute("UPDATE dbo.Web_Integracao_Etiquetas SET GerarEtiqueta=0 WHERE Id_Exame=?", exam)
+    c.execute("""UPDATE dbo.IntegradorEtiqueta SET cancelada=SYSUTCDATETIME() WHERE origem=? AND item=?
+        AND exame=? AND confirmada IS NULL AND cancelada IS NULL""", origin,item,exam)
+    event(c, origin, item, exam, "DESASSOCIACAO", None, user, reason)

@@ -1,0 +1,23 @@
+name: Verificar homologacao
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  integracao:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validar arquivos
+        run: |
+          node --check integracao/static/app.js
+          bash -n deploy/homologar.sh
+          python -m compileall -q integracao tests
+      - name: Banco descartável e testes de integração
+        run: |
+          set -euo pipefail
+          pass="Tmp-Aa1-$(openssl rand -hex 20)"
+          echo "::add-mask::$pass"
+          docker run -d --name sql-ci -e ACCEPT_EULA=Y -e "MSSQL_SA_PASSWORD=$pass" -p 127.0.0.1:1433:1433 mcr.microsoft.com/mssql/server:2022-latest
+          docker build -t integrador-ci .
+          docker run --rm --network host -e "SQL_CI_PASSWORD=$pass" -v "$PWD/tests:/app/tests:ro" integrador-ci python -m unittest discover -s tests -v

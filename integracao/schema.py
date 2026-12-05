@@ -1,0 +1,25 @@
+"""Instala as migrações no catálogo de homologação e verifica os pré-requisitos."""
+from pathlib import Path
+import pyodbc
+
+from .db import connection_string
+
+
+def main():
+    with pyodbc.connect(connection_string(), autocommit=True, timeout=8) as cn:
+        cur = cn.cursor()
+        if cur.execute("SELECT DB_NAME()").fetchone()[0].upper() != "EXAMES2026":
+            raise SystemExit("Selecione o banco EXAMES2026 de homologação.")
+        for name in ("Web_Integracao_AlocarFaixa","Web_Integracao_ReservarSalutem",
+                     "Web_Salutem_PacienteVinculo","Web_Integracao_Salutem_Auditoria","Web_Integracao_Etiquetas"):
+            if cur.execute("SELECT OBJECT_ID(?)","dbo."+name).fetchone()[0] is None:
+                raise SystemExit("Dependência Salutem ausente ou sem visibilidade: dbo."+name)
+        for p in sorted((Path(__file__).resolve().parents[1]/"sql").glob("*.sql")):
+            cur.execute(p.read_text(encoding="utf-8-sig"))
+            while cur.nextset():
+                pass
+        print("Estrutura de homologação instalada.")
+
+
+if __name__ == "__main__":
+    main()

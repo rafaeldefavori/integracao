@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="pt-BR">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light"><title>Entrada de material · IAP</title><link rel="stylesheet" href="assets/estilo.css"><script type="module" src="assets/app.js"></script></head>
+<body>
+<header><div class="frame brand"><div class="sign" aria-hidden="true">iap</div><span>Integrações</span><small>Homologação</small><div class="account"><span id="usuario"></span><button hidden id="sair" class="link">Sair</button></div></div></header>
+<main class="frame">
+<form id="login" class="panel login" hidden><h1>Entrar no IAP Web</h1><label>Usuário<input id="login-id" autocomplete="username" maxlength="20" required></label><label>Senha<input id="senha" type="password" autocomplete="current-password" required></label><button class="primary">Entrar</button><a href="/" id="troca" hidden>Trocar senha no IAP Web</a></form>
+<div id="app" hidden>
+<div class="heading"><div><p class="eyebrow">Salutem / AME</p><h1>Entrada de material</h1></div><label class="workunit">Unidade de trabalho<select id="unidade"></select></label></div>
+<div class="panel workspace"><div class="toolbar"><label>Origem<select id="origem"></select></label><label class="grow">Pesquisar<input id="busca" type="search" placeholder="Paciente, pedido ou nº do exame"></label><button id="buscar">Pesquisar</button></div>
+<nav aria-label="Listagem"><button id="local" aria-pressed="true">Pedidos importados</button><button id="externo" aria-pressed="false">Buscar no Salutem</button></nav>
+<div class="filters" id="filtros"><label>Situação<select id="status"><option value="abertos">Em aberto</option><option value="pendentes">Não reservados</option><option value="reservados">Reservados</option><option value="enviados">Enviados</option><option value="desassociados">Desassociados</option><option value="todos">Todos</option></select></label><label>De<input type="date" id="inicio"></label><label>Até<input type="date" id="fim"></label></div>
+<div class="batch"><span id="selecao">Nenhum pedido selecionado</span><button id="etiquetas" disabled>Etiquetas</button><label id="tipo-label">Tipo de exame<select id="tipo"></select></label><button id="lote" disabled class="primary">Reservar selecionados</button></div>
+<div class="tablewrap"><table><thead><tr><th><input id="todos" type="checkbox" aria-label="Selecionar pedidos disponíveis"></th><th>Paciente / Pedido</th><th>Procedimento</th><th>Conferência</th><th>Exame IAP</th><th><span class="sr">Detalhes</span></th></tr></thead><tbody id="linhas"></tbody></table></div><div id="vazio" class="empty">Selecione sua unidade e a origem dos pedidos.</div>
+<div class="pager"><span id="pagina"></span><button id="anterior" disabled>Anterior</button><button id="proxima" disabled>Próxima</button></div></div>
+</div><div id="mensagem" role="status" aria-live="polite"></div>
+</main>
+<dialog id="dialogo"><div class="dialog-head"><div><p class="eyebrow" id="dialog-sub"></p><h2 id="dialog-titulo"></h2></div><button id="fechar" aria-label="Fechar">Fechar</button></div><div id="conteudo"></div><p id="erro-dialogo" role="alert"></p></dialog>
+</body></html>
