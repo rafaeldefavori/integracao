@@ -7,3 +7,4 @@ reportlab>=4.3,<5
 pylibdmtx==0.1.10
 # pylibdmtx 0.1.10 ainda importa distutils.version em Python 3.12.
 setuptools==80.9.0
+psycopg[binary]>=3.2,<4

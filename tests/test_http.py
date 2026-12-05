@@ -12,10 +12,11 @@ class HttpTests(unittest.TestCase):
 
     def test_public_page_and_protected_actions(self):
         self.assertEqual(self.client.get("/").status_code,200)
-        for path in ("contexto","agenda","agenda/execucoes/1/itens","pedidos?origem=1","pacientes?origem=1&item=1&busca=teste"):
+        for path in ("contexto","agenda","agenda/execucoes/1/itens","importacoes/agenda","importacoes/execucoes/1/itens","pedidos?origem=1","pacientes?origem=1&item=1&busca=teste"):
             self.assertEqual(self.client.get("/api/"+path).status_code,401)
         self.assertEqual(self.client.post("/api/desassociar",json={}).status_code,401)
         self.assertEqual(self.client.post("/api/agenda",json={}).status_code,401)
+        self.assertEqual(self.client.post("/api/importacoes/7/executar",json={}).status_code,401)
 
     def test_only_the_simulation_route_is_available(self):
         self.assertEqual(self.client.post("/api/laudos/enviar",json={}).status_code,404)

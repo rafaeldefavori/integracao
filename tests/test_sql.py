@@ -53,7 +53,8 @@ INSERT T_Medicos VALUES(0,N'Reservado'),(23,N'Médico Teste');
 INSERT T_Tipos_Exame VALUES(3,'Anatomopatológico','B',1);
 ALTER TABLE T_Usuarios ADD Senha_Usuario nvarchar(40);
 ALTER TABLE t_config_integracoes ADD ENDPOINT_DEVOLUCAO nvarchar(1000),ENDPOINT_LOGIN nvarchar(50),ENDPOINT_SENHA nvarchar(200);
-ALTER TABLE t_pedidos_ame2 ADD prontuario bigint,iap_resp_entrega nvarchar(100),iap_obs_entrega ntext;
+ALTER TABLE t_config_integracoes ADD BANCO_IP varchar(100),BANCO_database nvarchar(100),BANCO_user nvarchar(100),BANCO_senha nvarchar(128);
+ALTER TABLE t_pedidos_ame2 ADD iap_data_sincronismo datetime2,prontuario bigint,iap_resp_entrega nvarchar(100),iap_obs_entrega ntext;
 ALTER TABLE T_Exames ADD oculta_paciente bit,auditoria bit,auditoria_baixa bit,entregue_em nvarchar(50),ultima_alteracao_caderno nvarchar(250);
 ALTER TABLE T_Arq_Exames ADD No_Paciente int,Laudo_Liberado bit,Data_Saida datetime,oculta_paciente bit,
  auditoria bit,auditoria_baixa bit,entregue_em nvarchar(50),ultima_alteracao_caderno nvarchar(250),data_entrega datetime;
@@ -116,6 +117,91 @@ class SQLTests(unittest.TestCase):
             c.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,dt_nascimento,
                 dt_pedido,observacao_pedido,iap_conferido) VALUES(7,?,N'Paciente Teste','20000101','20261205',N'Observação fictícia',1)""",item)
             return op.reserve(c,7,[item],1,3,"operador")[0]["exame"]
+
+    @unittest.skipUnless(os.getenv("PG_CI_PASSWORD"),"Requer também o PostgreSQL descartável.")
+    def test_import_scheduler_real_databases_and_overlapping_triggers(self):
+        from datetime import datetime, timedelta
+        import psycopg
+        from integracao import agenda_importacao as imp,importador
+        start=datetime(2027,1,2,7,55)
+        password=os.environ["PG_CI_PASSWORD"]
+        with psycopg.connect(host="127.0.0.1",dbname="postgres",user="postgres",password=password) as pg:
+            pg.execute("""CREATE TABLE fila_ci(id_item_pedido bigint,status text,nm_paciente text,
+                dt_pedido date,dt_nascimento date,cpf text,prontuario text)""")
+            pg.execute("CREATE VIEW vw_patologia AS SELECT * FROM fila_ci")
+            pg.execute("""INSERT INTO fila_ci SELECT n,'ABERTO','Teste',DATE '2026-12-01',DATE '2000-01-01',
+                '00000000001','123' FROM generate_series(1,263) n""")
+            pg.execute("UPDATE fila_ci SET status='CANCELADO' WHERE id_item_pedido=260")
+            pg.execute("UPDATE fila_ci SET status='LAUDADO' WHERE id_item_pedido=261")
+            pg.execute("UPDATE fila_ci SET status='EXCLUIDO' WHERE id_item_pedido=262")
+            pg.execute("UPDATE fila_ci SET prontuario='invalido' WHERE id_item_pedido=257")
+            pg.execute("INSERT INTO fila_ci SELECT * FROM fila_ci WHERE id_item_pedido=258")
+        with transaction() as c:
+            for origin,name in [(71,'AME Limeira'),(72,"AME Santa Bárbara d'Oeste"),(73,"Outro AME")]:
+                c.execute("""INSERT t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo,
+                    BANCO_IP,BANCO_PORTA,BANCO_database,BANCO_user,BANCO_senha)
+                    VALUES(?,?,'Salutem',1,'127.0.0.1',5432,'postgres','postgres',?)""",origin,name,password)
+            imp.initial_schedules(c,start)
+            self.assertEqual([tuple(r) for r in c.execute("""SELECT origem,intervalo,proximo_ciclo FROM IntegradorImportacaoAgenda
+                    WHERE origem IN (71,72,73) ORDER BY origem""")],[(71,5,start+timedelta(minutes=5)),(72,5,start+timedelta(minutes=5))])
+            combined=imp.Settings(origem=71,versao=1,ativo=True,intervalo=5,horarios=["08:00","15:00"])
+            fixed=imp.Settings(origem=72,versao=1,ativo=True,intervalo=None,horarios=["08:03"])
+            with patch("integracao.agenda.local_now",return_value=start):
+                imp.save(c,combined,"operador")
+                imp.save(c,fixed,"operador")
+            imp.initial_schedules(c,start)
+            # Isola as origens sintéticas deste teste das criadas pelos testes de catálogo.
+            c.execute("UPDATE IntegradorImportacaoAgenda SET ativo=0 WHERE origem NOT IN (71,72)")
+            c.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,iap_conferido)
+                VALUES(71,1,N'Já conferido',1)""")
+        now=start+timedelta(minutes=5)
+        with transaction() as c:
+            imp.dispatch(c,now)
+            first=imp.run_now(c,71,"operador")
+            self.assertFalse(first["nova"])
+            self.assertEqual(c.execute("SELECT motivo FROM IntegradorImportacaoExecucao WHERE id=?",first["id"]).fetchone()[0],"FIXO+CICLO")
+        with patch.dict(os.environ,Integracoes__PermitirOperacoesSalutem="true"):
+            self.assertTrue(importador.tick(now))
+            self.assertFalse(importador.tick(now))
+            with transaction() as c:
+                row=c.execute("""SELECT novos,existentes,rejeitados,erro FROM IntegradorImportacaoExecucao WHERE id=?""",first["id"]).fetchone()
+                self.assertEqual(tuple(row),(257,1,2,None))
+                self.assertEqual(tuple(c.execute("""SELECT nm_paciente,iap_conferido FROM t_pedidos_ame2
+                    WHERE id_origem_int=71 AND id_item_pedido=1""").fetchone()),("Já conferido",True))
+                self.assertEqual(tuple(c.execute("""SELECT cpf,prontuario,iap_id_exame,iap_conferido FROM t_pedidos_ame2
+                    WHERE id_origem_int=71 AND id_item_pedido=259""").fetchone()),("00000000001",123,None,None))
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM IntegradorImportacaoItem WHERE execucao=? AND erro IS NOT NULL",first["id"]).fetchone()[0],2)
+                second=imp.run_now(c,71,"operador")
+                self.assertTrue(second["nova"])
+                self.assertFalse(imp.run_now(c,71,"operador")["nova"])
+            # O operador importa o mesmo item depois da leitura inicial e antes da gravação do worker.
+            from concurrent.futures import ThreadPoolExecutor
+            from threading import Event
+            with psycopg.connect(host="127.0.0.1",dbname="postgres",user="postgres",password=password) as pg:
+                pg.execute("INSERT INTO fila_ci SELECT 264,status,nm_paciente,dt_pedido,dt_nascimento,cpf,prontuario FROM fila_ci WHERE id_item_pedido=1")
+            ready=Event()
+            locked=Event()
+            write=importador.record_batch
+            def while_manual_writes(run,ids,cols,source,*args):
+                if 264 in source:
+                    ready.set()
+                    self.assertTrue(locked.wait(10))
+                return write(run,ids,cols,source,*args)
+            with patch.object(importador,"record_batch",side_effect=while_manual_writes),ThreadPoolExecutor(1) as pool:
+                worker=pool.submit(importador.tick,now)
+                self.assertTrue(ready.wait(15))
+                with transaction() as c:
+                    c.execute("""DECLARE @n int; EXEC @n=sys.sp_getapplock @Resource='SALUTEM_IMPORT_71',
+                        @LockMode='Exclusive',@LockOwner='Transaction'; SELECT @n""").fetchone()
+                    locked.set()
+                    c.execute("INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,iap_conferido) VALUES(71,264,1)")
+                self.assertTrue(worker.result(15))
+            with transaction() as c:
+                self.assertEqual(tuple(c.execute("""SELECT novos,existentes,rejeitados FROM IntegradorImportacaoExecucao WHERE id=?""",second["id"]).fetchone()),(0,259,2))
+            self.assertTrue(importador.tick(start+timedelta(minutes=8)))
+            with transaction() as c:
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM t_pedidos_ame2 WHERE id_origem_int=72").fetchone()[0],259)
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM t_pedidos_ame2 WHERE id_origem_int=73").fetchone()[0],0)
 
     def test_catalog_with_legacy_names_and_imported_orders(self):
         from integracao.db import origin_ok

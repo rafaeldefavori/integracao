@@ -17,6 +17,14 @@ services:
     restart: unless-stopped
     environment: *ambiente
     networks: [iap]
+  importador:
+    build: .
+    command: ["python", "-m", "integracao.importador"]
+    restart: unless-stopped
+    environment:
+      <<: *ambiente
+      Integracoes__PermitirOperacoesSalutem: ${Integracoes__PermitirOperacoesSalutem:-false}
+    networks: [iap]
 networks:
   iap:
     external: true

@@ -22,6 +22,14 @@ def run():
    elif path=='/api/auth/csrf': data={'token':'ficticio'}
    elif path=='/api/auth/login': session['logged']=True;data={'authenticated':True}
    elif path=='/api/contexto': data={'usuario':'teste','unidades':[{'id':1,'nome':'Unidade A'},{'id':2,'nome':'Unidade B'}],'origens':[{'id':7,'nome':'Clínica Limeira','situacao':'salutem'},{'id':8,'nome':'Unidade histórica','situacao':'inativa'},{'id':9,'nome':'Outro sistema','situacao':'outro'}],'tipos':[{'id':3,'nome':'Anatomopatológico'}],'permissoes':{'operar':True,'cancelar':True,'agendar':True,'ler':True}}
+   elif path=='/api/importacoes/agenda':
+    if req.method=='POST':
+     assert body=={'origem':7,'versao':0,'ativo':True,'intervalo':5,'horarios':['08:00','15:00']}
+     session['import_plan']={**body,'versao':1,'horarios':'08:00,15:00'};data={'gravado':True}
+    else:
+     data={'origens':[session['import_plan']] if 'import_plan' in session else [],'execucoes':[]}
+   elif path=='/api/importacoes/7/executar':
+    assert req.method=='POST';data={'id':1,'nova':True}
    elif path=='/api/agenda':
     if req.method=='POST':
      assert body['horario']=='17:35' and body['origens']==[7] and body['cenario']=='negativo'
@@ -268,6 +276,15 @@ def run():
   assert viewport.evaluate('(e)=>e.scrollWidth<=e.clientWidth+1')
   dialog.get_by_role('button',name='Editar 10:00').click()
   expect(page.locator('dialog.agenda-list')).to_have_count(0)
+  page.locator('#fechar').click()
+  page.get_by_role('button',name='Agendador de importação',exact=True).click()
+  dialog.get_by_role('button',name='Configurar').click()
+  dialog.get_by_label('Horários fixos diários (opcional)').fill('08:00, 15:00')
+  dialog.get_by_role('button',name='Salvar programação').click()
+  expect(dialog.get_by_role('table')).to_contain_text('5 min')
+  expect(dialog.get_by_role('table')).to_contain_text('08:00, 15:00')
+  dialog.get_by_role('button',name='Executar agora').click()
+  expect(dialog).to_contain_text('Busca solicitada para Clínica Limeira')
   assert not errs,errs
   browser.close();http.shutdown();http.server_close()
   print('OK · navegação em Chromium, sessão, importação, conferência, reserva, unidade, configurador de etiquetas e desassociação com motivo.')

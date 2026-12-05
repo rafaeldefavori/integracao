@@ -2,7 +2,8 @@
 from pathlib import Path
 import pyodbc
 
-from .db import ORIGENS, connection_string
+from .db import ORIGENS, connection_string, transaction
+from . import agenda, agenda_importacao
 
 
 def main():
@@ -24,6 +25,9 @@ def main():
         print(f"Origens em EXAMES2026: {counts.get('salutem', 0)} Salutem habilitada(s), "
               f"{counts.get('inativa', 0)} inativa(s), {counts.get('historica', 0)} só no histórico, "
               f"{counts.get('indefinida', 0)} com sistema a identificar, {counts.get('outro', 0)} de outros sistemas.")
+
+    with transaction() as c:
+        agenda_importacao.initial_schedules(c,agenda.local_now())
 
 
 if __name__ == "__main__":

@@ -64,6 +64,16 @@ Para testar os dois resultados no mesmo pedido, siga esta ordem.
 
 O histórico identifica o operador, a data, o resultado e as simulações. Uma falha de geração no Delphi também fica disponível para nova tentativa. Entregas anteriores continuam consultáveis com **Ver laudo enviado**. A supervisão pode concluir a baixa de uma entrega antiga pendente de confirmação pela opção **Conferir entrega**.
 
+## Agendador de importação do Salutem
+
+O deploy inicia o serviço Compose `importador`. Na instalação, o integrador identifica pelo nome as origens Salutem habilitadas de AME Limeira e SBO (incluindo AME Santa Bárbara d’Oeste) e inicia a primeira busca após cinco minutos. A configuração fica vinculada ao ID da integração. Reinstalar preserva intervalos, horários e pausas. Se o cadastro usa outro nome, selecione a origem em **Agendador de importação → Configurar**.
+
+Por origem, informe o **intervalo em minutos**, os **horários fixos diários** de São Paulo, ou ambos. Quando os dois vencem juntos, o serviço faz uma busca. **Executar agora** também funciona com a programação pausada. Se a origem já tem uma busca pendente ou em andamento, o botão indica a execução existente. A aba **Últimas execuções** registra o acionamento, o usuário ou sistema, os novos, os já existentes e os erros. **Ver itens** lista os pedidos novos e os rejeitados.
+
+O worker usa a configuração PostgreSQL de `t_config_integracoes`, consulta `public.vw_patologia` em transação de leitura e grava em `EXAMES2026.dbo.t_pedidos_ame2`. Cada consulta percorre os itens pendentes, inclusive os antigos, e ignora os status LAUDADO, CANCELADO e EXCLUIDO. Cada lote usa a mesma trava `SALUTEM_IMPORT_<origem>` do IAP Web e revalida a chave antes de inserir. Os novos pedidos ficam em **Pedidos importados → Não reservados** para identificação e conferência. A falha de uma origem fica no histórico. Uma reinicialização retoma a execução a partir do último lote confirmado.
+
+A opção de operações do IAP Web (`Integracoes__PermitirOperacoesSalutem=true` no ambiente de homologação) também governa o worker. A gestão da agenda usa a permissão de gerenciamento e a execução avulsa também está disponível para operadores. Use **Atualizar** para acompanhar a busca após fechar e reabrir a tela.
+
 ## Agendador de laudos
 
 Em **Agendador de laudos → Novo horário**, informe a hora de São Paulo, marque as integrações Salutem e escolha o retorno simulado. Um horário pode incluir AME Limeira e SBO juntos ou cada origem pode ter vários horários. Para testar no mesmo pedido, configure primeiro uma recusa e depois um aceite. O AME usa um PDF por pedido. Cada tentativa aparece no histórico do pedido e o resumo por origem fica em **Últimas execuções → Ver pedidos**.
@@ -76,4 +86,4 @@ Cada execução seleciona os **Prontos para envio** da origem e verifica novamen
 
 `python -m unittest discover -s tests -v` verifica as regras de acesso e entradas. Os testes SQL utilizam exclusivamente uma instância descartável local do SQL Server 2022 com compatibilidade 100. O arquivo de CI cria essa instância, usa pacientes sintéticos e um substituto da procedure legada para testar a transação, as unidades, a desassociação, o bloqueio por vínculo compartilhado e a emissão de etiquetas. A validação do fluxo completo com a procedure instalada, PostgreSQL, sessão do IAP Web e impressão física é feita na homologação do laboratório.
 
-Esta entrega usa a importação manual Salutem. A agenda de devolução atende às integrações Salutem habilitadas. Os conectores Tasy, Unimed e Albert Sabin e o agendamento de importações seguem como etapas posteriores.
+Esta entrega inclui importações manuais e agendadas e a devolução simulada para origens Salutem. Tasy, Unimed e Albert Sabin seguem como etapas posteriores.

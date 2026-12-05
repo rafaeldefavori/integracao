@@ -1,0 +1,202 @@
+"""Leitura do Salutem e importação para EXAMES2026 na homologação."""
+import logging
+import os
+import signal
+from datetime import date, datetime
+from threading import Event
+
+from fastapi import HTTPException
+
+from . import agenda, agenda_importacao
+from .db import origin_ok, transaction
+
+# Mesmas colunas do SalutemWorkflowRepository.ImportAsync do IAP Web.
+FIELDS=("dt_pedido","nm_paciente","cpf","sexo","dt_nascimento","procedencia","nm_medico","crm_medico",
+        "id_exame","exame","prontuario","id_item_pedido","observacao_pedido","material_biologico",
+        "importado","celular","nm_social","id_iap","especialidade")
+REQUIRED={"id_item_pedido","nm_paciente","dt_pedido"}
+PENDING="status NOT IN ('LAUDADO','CANCELADO','EXCLUIDO')"
+BATCH=250
+
+
+class ImportProblem(Exception):
+    """Mensagem operacional, sem valores clínicos ou segredos."""
+
+
+def sql_fields(c):
+    names={r[0].lower() for r in c.execute("SELECT name FROM sys.columns WHERE object_id=OBJECT_ID('dbo.t_pedidos_ame2')")}
+    if not REQUIRED.union({"id_origem_int","iap_data_sincronismo"}).issubset(names):
+        raise ImportProblem("Confira os campos obrigatórios de t_pedidos_ame2.")
+    indexes={}
+    for idx,col,predicate in c.execute("""SELECT i.index_id,COL_NAME(k.object_id,k.column_id),i.filter_definition
+        FROM sys.indexes i JOIN sys.index_columns k ON i.object_id=k.object_id AND i.index_id=k.index_id
+        WHERE i.object_id=OBJECT_ID('dbo.t_pedidos_ame2') AND i.is_unique=1 AND i.is_disabled=0
+        AND i.is_hypothetical=0 AND k.key_ordinal>0"""):
+        columns,condition=indexes.setdefault(idx,(set(),predicate))
+        columns.add(col.lower())
+    for columns,condition in indexes.values():
+        filt=(condition or "").lower().translate(str.maketrans("",""," []()\r\n\t"))
+        if columns in ({"id_item_pedido"},{"id_item_pedido","id_origem_int"}) and filt in (
+                "", "id_item_pedidoisnotnull","id_origem_intisnotnullandid_item_pedidoisnotnull",
+                "id_item_pedidoisnotnullandid_origem_intisnotnull"):
+            return names
+    raise ImportProblem("Confira o índice UNIQUE de origem e item usado na importação manual do IAP Web.")
+
+
+def convert(key,value):
+    if value is None:
+        return None
+    if isinstance(value,str) and len(value)>8000:
+        raise ValueError()
+    if key in {"dt_pedido","dt_nascimento"}:
+        if isinstance(value,datetime):
+            return value.date()
+        return value if isinstance(value,date) else datetime.fromisoformat(str(value)).date()
+    if key in {"id_exame","prontuario","id_item_pedido","material_biologico","id_iap"}:
+        n=int(str(value).strip())
+        if not -(2**63)<=n<2**63:
+            raise ValueError()
+        return n
+    if key=="importado":
+        return str(value).lower() in ("1","true")
+    return str(value)
+
+
+def already_present(c,origin,ids):
+    params=",".join("?" for _ in ids)
+    rows=c.execute("SELECT id_item_pedido FROM dbo.t_pedidos_ame2 WITH (HOLDLOCK) WHERE id_origem_int=? "
+                   +"AND id_item_pedido IN ("+params+")",origin,*ids)
+    return {r[0] for r in rows}
+
+
+def record_batch(run,ids,cols,source,forced_error=None):
+    import pyodbc
+    try:
+        with transaction() as c:
+            origin_ok(c,run.origem)
+            # Mesmo nome de applock e mesmo escopo de transação que a importação manual do IAP Web.
+            lock=c.execute("""DECLARE @n int; EXEC @n=sys.sp_getapplock @Resource=?,@LockMode='Exclusive',
+                @LockOwner='Transaction',@LockTimeout=15000; SELECT @n""","SALUTEM_IMPORT_"+str(run.origem)).fetchone()[0]
+            if lock<0:
+                raise ImportProblem("Origem ocupada por outra importação. Tente novamente.")
+            existing=already_present(c,run.origem,ids)
+            columns=",".join("["+col+"]" for col in cols)
+            markers=",".join("?" for _ in cols)
+            insert=f"INSERT dbo.t_pedidos_ame2 ({columns},id_origem_int,iap_data_sincronismo) VALUES ({markers},?,SYSUTCDATETIME())"
+            added=failed=0
+            for key in ids:
+                if key in existing:
+                    continue
+                rows=source.get(key,[])
+                problem=forced_error
+                if not problem and len(rows)!=1:
+                    problem="Item ausente ou duplicado na view do Salutem."
+                if not problem:
+                    try:
+                        values=[convert(col,val) for col,val in zip(cols,rows[0])]
+                    except (ValueError,OverflowError,TypeError):
+                        problem="Campo com formato ou tamanho incompatível."
+                if problem:
+                    failed+=1
+                else:
+                    c.execute(insert,*values,run.origem)
+                    added+=1
+                c.execute("INSERT dbo.IntegradorImportacaoItem(execucao,item,erro) VALUES(?,?,?)",run.id,key,problem)
+            c.execute("""UPDATE dbo.IntegradorImportacaoExecucao SET ultimo_item=?,novos=novos+?,
+                existentes=existentes+?,rejeitados=rejeitados+? WHERE id=?""",ids[-1],added,len(existing),failed,run.id)
+    except (pyodbc.DataError,pyodbc.IntegrityError):
+        # Um dado inválido não impede os demais. O rollback também reverte o cursor e os contadores.
+        if forced_error:
+            raise
+        if len(ids)==1:
+            record_batch(run,ids,cols,source,"Registro recusado pelas regras de t_pedidos_ame2.")
+        else:
+            mid=len(ids)//2
+            record_batch(run,ids[:mid],cols,source)
+            record_batch(run,ids[mid:],cols,source)
+
+
+def import_orders(run):
+    import psycopg
+    if os.getenv("Integracoes__PermitirOperacoesSalutem","false").lower() not in ("true","1"):
+        raise ImportProblem("Importação desabilitada na configuração de homologação do IAP Web.")
+    with transaction() as c:
+        origin_ok(c,run.origem)
+        dest=sql_fields(c)
+        config=c.execute("""SELECT BANCO_IP,BANCO_porta,BANCO_database,BANCO_user,BANCO_senha
+            FROM dbo.t_config_integracoes WHERE id_origem_int=?""",run.origem).fetchone()
+    if not config or not all(config[i] for i in (0,2,3,4)):
+        raise ImportProblem("Configuração PostgreSQL incompleta em t_config_integracoes.")
+    with psycopg.connect(host=str(config[0]).strip(),port=config[1] or 5432,dbname=str(config[2]).strip(),
+                         user=str(config[3]).strip(),password=config[4],connect_timeout=8,sslmode="prefer",
+                         options="-c default_transaction_read_only=on -c statement_timeout=45000") as pg:
+        pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        meta=pg.execute("SELECT * FROM public.vw_patologia LIMIT 0").description
+        available={field.name for field in meta}
+        cols=[col for col in FIELDS if col in available and col in dest]
+        if not REQUIRED.issubset(cols) or "status" not in available:
+            raise ImportProblem("Confira os campos obrigatórios em public.vw_patologia.")
+        # Cada consulta percorre os itens pendentes independentemente da data do pedido.
+        with pg.cursor(name="itens_pendentes") as cursor:
+            cursor.execute("SELECT DISTINCT id_item_pedido FROM public.vw_patologia WHERE "+PENDING+
+                           " AND id_item_pedido>%s ORDER BY id_item_pedido",(run.ultimo_item,))
+            while batch:=cursor.fetchmany(BATCH):
+                ids=[r[0] for r in batch]
+                with transaction() as c:
+                    existing=already_present(c,run.origem,ids)
+                missing=[key for key in ids if key not in existing]
+                source={}
+                if missing:
+                    # Somente as colunas conhecidas do contrato e apenas os dados dos pedidos novos.
+                    result=pg.execute("SELECT "+",".join(cols)+" FROM public.vw_patologia WHERE "+PENDING+
+                                      " AND id_item_pedido=ANY(%s)",(missing,))
+                    id_column=cols.index("id_item_pedido")
+                    for row in result:
+                        source.setdefault(row[id_column],[]).append(row)
+                record_batch(run,ids,cols,source)
+
+
+def tick(now=None):
+    with transaction() as guard:
+        lock=guard.execute("""DECLARE @n int; EXEC @n=sys.sp_getapplock @Resource='INTEGRADOR_IMPORTACAO_WORKER',
+            @LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=0; SELECT @n""").fetchone()[0]
+        if lock<0:
+            return False
+        with transaction() as c:
+            agenda_importacao.dispatch(c,now or agenda.local_now())
+            run=c.execute("""SELECT TOP(1) id,origem,ultimo_item FROM dbo.IntegradorImportacaoExecucao
+                WHERE fim IS NULL ORDER BY id""").fetchone()
+            if not run:
+                return False
+            c.execute("UPDATE dbo.IntegradorImportacaoExecucao SET inicio=ISNULL(inicio,SYSUTCDATETIME()) WHERE id=?",run.id)
+        error=None
+        try:
+            import_orders(run)
+        except ImportProblem as exc:
+            error=str(exc)
+        except HTTPException as exc:
+            error=exc.detail
+        except Exception as exc:
+            logging.error("Falha na importação %s, origem %s (%s)",run.id,run.origem,type(exc).__name__)
+            error="Falha ao consultar o Salutem ou gravar na homologação. Confira a conexão e o esquema da origem."
+        with transaction() as c:
+            c.execute("UPDATE dbo.IntegradorImportacaoExecucao SET fim=SYSUTCDATETIME(),erro=? WHERE id=?",error,run.id)
+        return True
+
+
+def main():
+    stop=Event()
+    for sig in (signal.SIGINT,signal.SIGTERM):
+        signal.signal(sig,lambda *_:stop.set())
+    while not stop.is_set():
+        try:
+            busy=tick()
+        except Exception as error:
+            logging.error("Agendador de importação indisponível (%s)",type(error).__name__)
+            busy=False
+        if not busy:
+            stop.wait(10)
+
+
+if __name__=="__main__":
+    main()

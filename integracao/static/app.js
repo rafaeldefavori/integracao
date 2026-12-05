@@ -782,3 +782,94 @@ async function showRunItems(run,view,cursors=['0']) {
     page.proxima && page.items.length?()=>showRunItems(run,view,[...cursors,page.items.at(-1).item]):null));
 }
 $('agenda').onclick=()=>action(showSchedule);
+
+const importTime = utc => utc ? new Date(utc+'Z').toLocaleString('pt-BR',{
+  timeZone:'America/Sao_Paulo',dateStyle:'short',timeStyle:'short'}) : '—';
+
+async function showImports(tab='programacao',page=0,notice='') {
+  const data=await api('api/importacoes/agenda');
+  const plans=new Map(data.origens.map(plan=>[plan.origem,plan]));
+  const origins=state.context.origens.filter(o=>o.situacao==='salutem' || plans.has(o.id));
+  const permissions=state.context.permissoes;
+  function render(active,index,message='') {
+    const config=active==='programacao';
+    const list=config?origins:data.execucoes;
+    const start=index*20,visible=list.slice(start,start+20);
+    const out=agendaList('Agendador de importação','Salutem · São Paulo');
+    const tools=dom('div',null,'agenda-toolbar'),tabs=dom('div',null,'agenda-sections');
+    for(const [key,title] of [['programacao','Programação'],['execucoes','Últimas execuções']]) {
+      const choice=button(title,()=>render(key,0));
+      choice.setAttribute('aria-pressed',String(active===key));tabs.append(choice);
+    }
+    const refresh=()=>showImports(active,index);
+    tools.append(tabs,button('Atualizar',refresh));out.append(tools);
+    if(message) { const feedback=dom('p',message);feedback.setAttribute('role','status');out.append(feedback); }
+    if(!list.length) {
+      out.append(dom('p',config?'Nenhuma origem Salutem disponível.':'Nenhuma importação registrada.','empty'));return;
+    }
+    let headers,rows;
+    if(config) {
+      headers=['Origem','Situação','Intervalo','Horários fixos','Última busca','Próxima busca','Ações'];
+      rows=visible.map(o=>{
+        const plan=plans.get(o.id),actions=dom('div',null,'row-actions');
+        if(permissions.agendar) actions.append(button('Configurar',()=>editImport(o,plan,refresh)));
+        if(o.situacao==='salutem' && (permissions.operar||permissions.agendar)) {
+          actions.append(button('Executar agora',async()=>{
+            const result=await api('api/importacoes/'+o.id+'/executar','POST',{});
+            await showImports('execucoes',0,(result.nova?'Busca solicitada para ':'Busca já na fila ou em execução para ')+o.nome+'.');
+          }));
+        }
+        const next=[plan?.proximo_ciclo,plan?.proximo_fixo].filter(Boolean).sort()[0];
+        return [dom('strong',o.nome),scheduleBadge(plan?.ativo?'Ativo':plan?'Pausado':'Sem agenda',plan?.ativo?'ok':''),
+          plan?.intervalo?plan.intervalo+' min':'—',plan?.horarios?.split(',').join(', ')||'—',
+          importTime(plan?.ultima),plannedTime(next),actions];
+      });
+    } else {
+      headers=['Origem','Situação','Acionamento','Solicitado por','Prevista','Novos','Já existentes','Erros','Ações'];
+      rows=visible.map(run=>{
+        const status=run.erro?'Falha':run.fim?(run.rejeitados?'Concluída com erros':'Concluída'):run.inicio?'Em execução':'Na fila';
+        const situation=dom('div');situation.append(scheduleBadge(status,(run.erro||run.rejeitados)?'fail':run.fim?'ok':'warn'));
+        if(run.erro) situation.append(dom('small',run.erro));
+        const reason={AGORA:'Executar agora',CICLO:'Intervalo',FIXO:'Horário fixo','FIXO+CICLO':'Fixo e intervalo'}[run.motivo];
+        return [scheduleOrigin(run.origem),situation,reason,run.solicitante||'Sistema',plannedTime(run.prevista),run.novos,
+          run.existentes,run.rejeitados,(run.novos+run.rejeitados)>0?button('Ver itens',()=>showImportItems(run,refresh)):'—'];
+      });
+    }
+    out.append(agendaTable(config?'Programação por origem':'Execuções de importação','import-table',headers,rows),
+      agendaPager((start+1)+'–'+(start+visible.length)+' de '+list.length,index?()=>render(active,index-1):null,
+        start+20<list.length?()=>render(active,index+1):null));
+  }
+  render(tab,page,notice);
+}
+
+function editImport(origin,plan,back) {
+  const out=show('Programar importação',origin.nome+' · São Paulo'),grid=dom('div',null,'dialog-fields');
+  const cycle=field(grid,'Intervalo em minutos (opcional)',plan?plan.intervalo:5,'number');
+  cycle.min='1';cycle.max='1440';cycle.step='1';
+  const fixed=field(grid,'Horários fixos diários (opcional)',(plan?.horarios||'').split(',').join(', '));
+  fixed.placeholder='08:00, 14:30, 18:00';
+  const line=dom('label','Programação ativa','schedule-check'),active=dom('input');
+  active.type='checkbox';active.checked=plan?.ativo??true;line.prepend(active);grid.append(line);
+  out.append(grid,dom('p','Use o intervalo, os horários fixos ou ambos. Horários seguem o fuso de São Paulo.'));
+  const actions=dom('div',null,'actions');
+  actions.append(button('Voltar',back),button('Salvar programação',async()=>{
+    const times=fixed.value.trim().split(/[\s,;]+/).filter(Boolean);
+    if(!cycle.checkValidity() || times.some(t=>!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(t)) || new Set(times).size!==times.length)
+      throw new Error('Confira o intervalo e os horários no formato HH:MM, sem repetições.');
+    if(active.checked && !cycle.value && !times.length) throw new Error('Informe um intervalo ou horário fixo.');
+    await api('api/importacoes/agenda','POST',{origem:origin.id,versao:plan?.versao||0,ativo:active.checked,
+      intervalo:cycle.value?Number(cycle.value):null,horarios:times});
+    await back();
+  },'primary'));out.append(actions);
+}
+
+async function showImportItems(run,back,cursors=['0']) {
+  const page=await api('api/importacoes/execucoes/'+run.id+'/itens?depois='+cursors.at(-1));
+  const out=agendaList('Itens da importação',scheduleOrigin(run.origem)+' · '+plannedTime(run.prevista));
+  const bar=dom('div',null,'agenda-toolbar');bar.append(button('Voltar à agenda',back));out.append(bar);
+  out.append(agendaTable('Itens da importação','import-table',['Pedido','Resultado','Detalhe'],
+    page.items.map(r=>[r.item,r.erro?'Erro':'Importado',r.erro||'—'])),
+    agendaPager('Página '+cursors.length,cursors.length>1?()=>showImportItems(run,back,cursors.slice(0,-1)):null,
+      page.proxima?()=>showImportItems(run,back,[...cursors,page.items.at(-1).item]):null));
+}
+$('agenda-importacao').onclick=()=>action(()=>showImports());

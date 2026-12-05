@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import labels, operations, pacientes, laudos, agenda
+from . import labels, operations, pacientes, laudos, agenda, agenda_importacao
 from .db import ORIGENS, access, conflict, lock_source, origin_ok, records, transaction
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -372,4 +372,32 @@ def scheduled_items(run: Item, user: User, depois: int=Query(0,ge=0)):
         access(c,user)
         rows=records(c.execute("""SELECT TOP(51) CONVERT(varchar(20),item) AS item,exame,estado,detalhe
             FROM dbo.IntegradorAgendaItem WHERE execucao=? AND item>? ORDER BY IntegradorAgendaItem.item""",run,depois))
+        return {"items":rows[:50],"proxima":len(rows)>50}
+
+@app.get("/api/importacoes/agenda")
+def import_overview(user: User):
+    with transaction() as c:
+        access(c,user)
+        return agenda_importacao.overview(c)
+
+
+@app.post("/api/importacoes/agenda")
+def import_schedule(body: agenda_importacao.Settings,user: User):
+    with transaction() as c:
+        agenda_importacao.save(c,body,user)
+    return {"gravado":True}
+
+
+@app.post("/api/importacoes/{origem}/executar")
+def import_now(origem: Positive,user: User):
+    with transaction() as c:
+        return agenda_importacao.run_now(c,origem,user)
+
+@app.get("/api/importacoes/execucoes/{run}/itens")
+def import_items(run: Item,user: User,depois: int=Query(0,ge=0)):
+    with transaction() as c:
+        access(c,user)
+        rows=records(c.execute("""SELECT TOP(51) CONVERT(varchar(20),item) AS item,erro
+            FROM dbo.IntegradorImportacaoItem WHERE execucao=? AND item>?
+            ORDER BY IntegradorImportacaoItem.item""",run,depois))
         return {"items":rows[:50],"proxima":len(rows)>50}
