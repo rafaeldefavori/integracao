@@ -1271,7 +1271,7 @@ class SQLTests(unittest.TestCase):
         with transaction() as c:
             self.assertEqual(c.execute('SELECT XML_REGISTRO FROM T_Tasy_Prescricoes WHERE ID=?',old).fetchval(),'<EXAME/>')
             c.execute('UPDATE t_config_integracoes SET ativo=0 WHERE id_origem_int=96')
-        self.assertEqual(len(listing()),1)
+        self.assertEqual(len(listing('5500')),1)
         with self.assertRaises(HTTPException): main.import_now(96,'operador')
         with self.assertRaises(HTTPException): main.tasy_orders(7,'operador',None,'','todos')
 
@@ -1349,3 +1349,34 @@ class SQLTests(unittest.TestCase):
         self.assertEqual(len(queue('enviados')),1)
         self.assertTrue(any(row['operacao']=='DESASSOCIACAO' for row in main.history(user,96,int(b['item']))))
         self.assertEqual(len(main.tasy_detail(96,5501,user)[0]['exames']),2)
+
+        # Pedido novo com duas sequências: uma identificação, uma reserva de cada e cancelamento auditado em lote.
+        from integracao import tasy_operacao
+        with transaction() as c:
+            keys=[]
+            for seq in (1,2):
+                keys.append(c.execute("""INSERT T_Tasy_Prescricoes(NR_PRESCRICAO,NR_SEQUENCIA,NM_PACIENTE,DT_NASCIMENTO,
+                    IE_SEXO,DS_DADO_CLINICO,XML_REGISTRO) OUTPUT inserted.ID VALUES(5502,?,N'NOVA PESSOA SEPACO',
+                    '19990214','F',N'Novo material','<EXAME/>')""",seq).fetchval())
+            tasy_operacao.auto_patient(c,96,5502,user,(True,True))
+            tasy_operacao.auto_patient(c,96,5502,user,(True,True))
+        added=main.orders(user,96,'pendentes','5502',1,None,None,None,'importacao',True)['items']
+        self.assertEqual(len(added),2)
+        self.assertTrue(all(row['pacienteNovo'] and row['conferido'] for row in added))
+        number=added[0]['noPaciente']
+        with transaction() as c:
+            self.assertEqual(c.execute('SELECT Nome_Paciente FROM T_Pacientes WHERE No_Paciente=?',number).fetchval(),'Nova Pessoa Sepaco')
+            c.execute("""INSERT T_Exames(Id_Exame,No_Paciente,No_Medico,Tipo_Convenio,Data_Saida)
+                VALUES('B2699904',?,0,0,GETDATE())""",number)
+        other=main.ExistingExam(origem=96,item=keys[0],exame='B2699904',paciente=number,unidade=1,reservado=False)
+        self.assertEqual(main.existing_exams(96,keys[0],number,user,'B2699904',None)['items'][0]['exame'],other.exame)
+        main.associate_exam(other,user)
+        main.tasy_reserve(96,main.TasyBatch(itens=[dict(sequencia=keys[1],paciente=number,quantidade=2)],unidade=1,tipo=3),user)
+        selection=main.tasy_cancel_items(96,main.TasySelection(sequencias=keys),user)
+        request=main.Cancelamento(origem=96,pedidos=[dict(item=x['item'],exame=x['exame']) for x in selection],motivo='Lote de teste')
+        self.assertEqual(main.cancel_orders(request,user)['cancelados'],3)
+        self.assertEqual(main.cancel_orders(request,user)['jaCancelados'],3)
+        self.assertEqual(len(main.orders(user,96,'cancelados','5502',1,None,None,None,'pedido',True)['items']),2)
+        with transaction() as c:
+            self.assertEqual(c.execute('SELECT No_Paciente FROM T_Exames WHERE Id_Exame=?',other.exame).fetchval(),number)
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM T_Tasy_Prescricoes WHERE NR_PRESCRICAO=5502 AND MOTIVO_CANCELAMENTO=?',request.motivo).fetchval(),2)

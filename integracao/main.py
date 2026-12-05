@@ -231,6 +231,10 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor,ag
     if status == "desassociados":
         where.extend([reserved+" IS NULL", """EXISTS (SELECT 1 FROM dbo.IntegradorEvento ev
           WHERE ev.origem=p.id_origem_int AND ev.item=p.id_item_pedido AND ev.operacao='DESASSOCIACAO')"""])
+    if sepaco and status=="desassociados":
+        where[-1]="""EXISTS(SELECT 1 FROM dbo.IntegradorTasyItemHistorico h JOIN dbo.IntegradorEvento ev
+            ON ev.origem=h.origem AND ev.item=h.item AND ev.operacao='DESASSOCIACAO'
+            WHERE h.origem=p.id_origem_int AND h.sequencia_id=p.sequencia_id)"""
     if status == "enviados":
         where.append(sent)
     if status in ("reservados","pendentes"):
@@ -956,6 +960,30 @@ class TasyBatch(BaseModel,extra='forbid'):
     itens: list[TasyReservation]=Field(min_length=1,max_length=100)
     tipo: Positive
     unidade: int
+
+
+class TasySelection(BaseModel,extra='forbid'):
+    sequencias: list[Item]=Field(min_length=1,max_length=500)
+
+
+@app.post('/api/tasy/{origem}/cancelamento/itens')
+def tasy_cancel_items(origem: Positive,body: TasySelection,user: User):
+    with transaction() as c:
+        access(c,user,'cancelar')
+        tasy.check_origin(c,origem,write=True)
+        keys=sorted(set(body.sequencias))
+        params=','.join('?' for _ in keys)
+        rows=records(c.execute(f"""SELECT CONVERT(varchar(20),p.id_item_pedido) AS item,CONVERT(varchar(20),p.pedido) AS pedido,
+            CONVERT(varchar(20),p.sequencia_id) AS sequenciaId,p.codigo,p.iap_id_exame AS exame,p.iap_status AS statusEnvio,
+            CASE a.reservado WHEN 1 THEN 'reservado' WHEN 0 THEN 'paciente' ELSE CASE WHEN EXISTS(
+                SELECT 1 FROM dbo.IntegradorEvento ev WHERE ev.origem=p.id_origem_int AND ev.item=p.id_item_pedido
+                AND ev.exame=p.iap_id_exame AND ev.operacao='RESERVA') THEN 'reserva_web' END END AS origemVinculo
+            FROM dbo.IntegradorFilaTasy p LEFT JOIN dbo.IntegradorExameAssociado a ON a.origem=p.id_origem_int
+                AND a.item=p.id_item_pedido AND a.exame=p.iap_id_exame
+            WHERE p.id_origem_int=? AND p.sequencia_id IN ({params}) ORDER BY p.pedido,p.codigo,p.iap_id_exame""",origem,*keys))
+        if {int(r['sequenciaId']) for r in rows}!=set(keys) or any(r['statusEnvio'] for r in rows):
+            conflict('Confira a seleção. Há uma sequência indisponível ou com laudo em envio.')
+        return rows
 
 
 @app.post('/api/tasy/{origem}/reservas')

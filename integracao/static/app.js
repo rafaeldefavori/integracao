@@ -783,7 +783,8 @@ async function deliveryDialog(r) {
       } catch (error) {
         await refreshItem(r,error.message); say(error.message,true); return;
       }
-      await refreshItem(r,result.mensagem);
+      if (format?.value==='concatenado') await finish(result.mensagem);
+      else await refreshItem(r,result.mensagem);
       if (result.estado==='FALHA') say(result.mensagem,true);
     },cenario==='positivo'?'primary':''));
   }
@@ -805,18 +806,22 @@ function deliveryReview(r) {
   }
   out.append(actions);
 }
-function orderCancelDialog(rows,whole=false) {
+async function orderCancelDialog(rows,whole=false) {
   if (!rows.length || (!whole && !rows.every(canCancel))) return;
-  const out=show(isUnimed()?'Cancelar '+rows.length+' item(ns) da Unimed':rows.length===1?'Cancelar pedido '+rows[0].item:'Cancelar '+rows.length+' pedidos',$('origem').selectedOptions[0].text);
+  if(isTasy() && !whole) {
+    const items=await api('api/tasy/'+source()+'/cancelamento/itens','POST',{sequencias:[...new Set(rows.map(r=>r.sequenciaId))]});
+    return orderCancelDialog(items,true);
+  }
+  const out=show(isTasy()?'Cancelar '+new Set(rows.map(r=>r.sequenciaId)).size+' sequência(s) do Sepaco':isUnimed()?'Cancelar '+rows.length+' item(ns) da Unimed':rows.length===1?'Cancelar pedido '+rows[0].item:'Cancelar '+rows.length+' pedidos',$('origem').selectedOptions[0].text);
   out.append(dom('p',isUnimed()?'Os itens selecionados sairão da fila. O motivo ficará no histórico de cada item.':'Os pedidos sairão da fila do IAP. O motivo ficará no histórico de cada pedido.'),
-    dom('p','Pedidos: '+rows.map(orderName).join(', ')));
+    dom('p','Pedidos: '+[...new Set(rows.map(orderName))].join(', ')));
   if(isUnimed() && !whole) out.append(button('Incluir todos os itens desses pedidos',async()=>{
     const all=await api('api/unimed/'+source()+'/cancelamento/itens','POST',{pedidos:[...new Set(rows.map(r=>r.pedido))]});
     orderCancelDialog(all,true);
   }));
-  const existing=rows.filter(r=>r.exame && r.origemVinculo==='paciente').map(r=>r.exame);
+  const existing=rows.filter(r=>r.exame && (r.origemVinculo==='paciente' || (isTasy() && !r.origemVinculo))).map(r=>r.exame);
   if(existing.length) out.append(dom('p','O vínculo com o pedido será retirado dos exames '+existing.join(', ')+'. As fichas desses pacientes serão preservadas.'));
-  if (isTasy()) out.append(dom('p','O cancelamento vale para toda a sequência. Se houver vários exames, confirme a seleção de todos eles.'));
+  if (isTasy()) out.append(dom('p','O cancelamento abrange as sequências selecionadas e todos os exames listados.'));
   const exams=rows.filter(r=>r.exame && r.origemVinculo!=='paciente' && (!isTasy() || r.origemVinculo)).map(r=>r.exame);
   if (exams.length) out.append(dom('p','As reservas '+exams.join(', ')+' serão desassociadas. As fichas voltarão ao paciente 0 (Reservado) e os dados clínicos copiados do pedido serão retirados.'));
   const label=dom('label','Motivo do cancelamento'), reason=dom('textarea');
