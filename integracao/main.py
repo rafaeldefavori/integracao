@@ -96,7 +96,7 @@ def context(user: User):
     with transaction() as c:
         rights = access(c, user)
         units = records(c.execute("SELECT no_unidade AS id,un_nome AS nome FROM dbo.t_unidades_iap ORDER BY un_nome"))
-        origins = records(c.execute(ORIGENS + " ORDER BY nome"))
+        origins = records(c.execute(ORIGENS + " ORDER BY nome, id"))
         types = records(c.execute("""SELECT No_Tipo_Exame AS id,Nome_Tipo_Exame AS nome FROM dbo.T_Tipos_Exame
             WHERE Prefixo_Codigo='B' AND (No_Tipo_Exame=3 OR Tipo_Geral=(
             SELECT Tipo_Geral FROM dbo.T_Tipos_Exame WHERE No_Tipo_Exame=3)) ORDER BY Nome_Tipo_Exame"""))
@@ -155,7 +155,7 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
     start = (pagina-1)*40+1
     with transaction() as c:
         access(c, user)
-        origin_ok(c, origem)
+        origin_ok(c, origem, consulta=True)
         rows = records(c.execute(sql, *params, start, start+40))
     return {"items": rows[:40], "proxima": len(rows)>40}
 
@@ -230,7 +230,7 @@ def unlink(body: Unlink, user: User):
 def history(user: User, origem: Positive, item: Item):
     with transaction() as c:
         access(c,user)
-        origin_ok(c,origem)
+        origin_ok(c,origem,consulta=True)
         return records(c.execute("""SELECT operacao,exame,unidade,usuario,motivo,em_utc AS data
             FROM dbo.IntegradorEvento WHERE origem=? AND item=?
             UNION ALL SELECT 'ETIQUETA SOLICITADA',exame,NULL,usuario,NULL,solicitada

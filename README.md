@@ -14,7 +14,7 @@ cd integracao
 sudo bash deploy/homologar.sh https://SEU-HOST:PORTA
 ```
 
-Em uma instalação existente, use `git pull --ff-only` e execute novamente o script. O instalador localiza a rede da API, usa a conexão SQL do ambiente, aplica as migrações e publica a rota. Ao concluir, abra `/integracao/` no mesmo endereço. O deploy exige acesso local a Docker Compose, Nginx e ao banco de homologação. A imagem inclui o ODBC Driver 18 e o gerador de Data Matrix.
+Em uma instalação existente, use `git pull --ff-only` e execute novamente o script. O instalador imprime as quantidades de origens que encontrou em `EXAMES2026`. O instalador localiza a rede da API, usa a conexão SQL do ambiente, aplica as migrações e publica a rota. Ao concluir, abra `/integracao/` no mesmo endereço. O deploy exige acesso local a Docker Compose, Nginx e ao banco de homologação. A imagem inclui o ODBC Driver 18 e o gerador de Data Matrix.
 
 | Configuração | Uso |
 |---|---|
@@ -39,7 +39,7 @@ O instalador exige a estrutura Salutem já usada no IAP Web (alocador, reserva, 
 
 ## Fluxo Salutem
 
-1. Selecione a unidade que está trabalhando e a origem. O cadastro de origem usa `t_config_integracoes`. Cadastre o sistema como `Salutem` e habilite a origem. A unidade IAP em sessão independe da origem.
+1. Selecione a unidade que está trabalhando e a origem. A lista lê `t_config_integracoes` e inclui as origens identificadas nos pedidos AME de `t_pedidos_ame2`. Cadastros antigos podem usar somente o nome da clínica. Origens sem cadastro de conexão, inativas ou com sistema a identificar permitem consultar o histórico. O seletor sinaliza os outros sistemas. A unidade de trabalho independe da origem.
 2. Em **Buscar no Salutem**, marque os pedidos novos e importe. O IAP Web já lê a view do PostgreSQL e deduplica o recebimento em `t_pedidos_ame2`. A lista local lê a mesma tabela do Delphi. Use o filtro por situação, período, nome, item ou número de exame.
 3. Abra o pedido. Confira o nome e o nascimento, selecione um paciente existente ou cadastre um novo. A tela destaca os pacientes com correspondência única. Confirme a conferência. O cadastro de um novo paciente é explícito.
 4. Selecione pedidos conferidos, o tipo anatomopatológico e **Reservar selecionados**. A procedure Salutem atual aloca o prefixo B. O integrador mostra apenas tipos dessa família. A aplicação grava a unidade de reserva e o tipo para cada novo número dentro da transação da reserva. Repetir um lote preserva as unidades já registradas.

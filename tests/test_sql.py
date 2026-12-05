@@ -12,7 +12,7 @@ from integracao.db import transaction
 SCHEMA = """
 CREATE TABLE T_Usuarios(Id_Usuario nvarchar(20),ativo bit,trocar_senha bit,p_reserva_exame bit,
  P_supervisao_adm bit,P_Administracao_Usuarios bit,P_Emissao_Laudos bit,p_integracao_gerenciamento bit);
-CREATE TABLE t_config_integracoes(id_origem_int int,NOME_INTEGRACAO nvarchar(100),NOME_SISTEMA nvarchar(100),ativo bit);
+CREATE TABLE t_config_integracoes(id_origem_int int,NOME_INTEGRACAO nvarchar(100),NOME_SISTEMA nvarchar(100),ativo bit,BANCO_PORTA int);
 CREATE TABLE t_unidades_iap(no_unidade int PRIMARY KEY,un_nome nvarchar(50));
 CREATE TABLE T_Tipos_Exame(No_Tipo_Exame int,Nome_Tipo_Exame varchar(80),Prefixo_Codigo char(1),Tipo_Geral bit);
 CREATE TABLE T_Pacientes(No_Paciente int PRIMARY KEY, Nome_Paciente nvarchar(80),Data_Nascimento date);
@@ -44,7 +44,7 @@ CREATE TABLE Web_Integracao_Salutem_Auditoria(IntegracaoId int,IdItemPedido bigi
 CREATE TABLE Web_Integracao_Etiquetas(Id_Exame nvarchar(9),GerarEtiqueta bit);
 INSERT t_unidades_iap VALUES(1,'Unidade A'),(2,'Unidade B');
 INSERT T_Usuarios VALUES('operador',1,0,1,1,0,0,0);
-INSERT t_config_integracoes VALUES(7,'Origem fictícia','Salutem',1);
+INSERT t_config_integracoes VALUES(7,'Origem fictícia','Salutem',1,5432);
 INSERT T_Pacientes VALUES(0,N'Reservado',NULL),(13,N'Paciente Teste','20000101');
 INSERT T_Medicos VALUES(0,N'Reservado'),(23,N'Médico Teste');
 INSERT T_Tipos_Exame VALUES(3,'Anatomopatológico','B',1);
@@ -103,6 +103,32 @@ class SQLTests(unittest.TestCase):
             c.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,dt_nascimento,
                 dt_pedido,observacao_pedido,iap_conferido) VALUES(7,?,N'Paciente Teste','20000101','20261205',N'Observação fictícia',1)""",item)
             return op.reserve(c,7,[item],1,3,"operador")[0]["exame"]
+
+    def test_catalog_with_legacy_names_and_imported_orders(self):
+        from integracao.db import origin_ok
+        with transaction() as c:
+            c.execute("""INSERT t_config_integracoes VALUES
+                (21,N'Clínica Limeira',NULL,NULL,NULL),
+                (22,N'SBO',N'Antigo',1,5432),
+                (23,N'Unidade Oeste',N'Legado hospitalar',1,5544),
+                (24,N'AME desativado',N'Salutem',0,5432),
+                (25,N'Serviço MV',N'MV',1,3306),
+                (26,N'Unidade hospitalar',N'Sistema distinto',1,NULL),
+                (27,N'Clínica AME - Leste',N'Legado',1,NULL)""")
+            c.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente) VALUES
+                (23,1302,N'Paciente Teste'),(28,1303,N'Paciente Teste')""")
+        catalog = {o["id"]:o for o in main.context("operador")["origens"]}
+        self.assertEqual([catalog[i]["situacao"] for i in range(21,29)],
+                         ["salutem","salutem","salutem","inativa","outro","indefinida","salutem","historica"])
+        self.assertEqual(main.orders("operador",23,"todos","",1,None,None)["items"][0]["item"],"1302")
+        self.assertEqual(main.orders("operador",28,"todos","",1,None,None)["items"][0]["item"],"1303")
+        with transaction() as c:
+            for i in (24,26,28):
+                origin_ok(c,i,consulta=True)
+                with self.assertRaises(HTTPException):
+                    origin_ok(c,i)
+            with self.assertRaises(HTTPException):
+                origin_ok(c,25,consulta=True)
 
     def test_stages_are_independent(self):
         exam=self.prepare(31)

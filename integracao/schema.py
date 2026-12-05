@@ -2,7 +2,7 @@
 from pathlib import Path
 import pyodbc
 
-from .db import connection_string
+from .db import ORIGENS, connection_string
 
 
 def main():
@@ -19,6 +19,11 @@ def main():
             while cur.nextset():
                 pass
         print("Estrutura de homologação instalada.")
+        counts = dict(cur.execute("SELECT situacao,COUNT(*) FROM (" + ORIGENS +
+                                  ") o GROUP BY situacao").fetchall())
+        print(f"Origens em EXAMES2026: {counts.get('salutem', 0)} Salutem habilitada(s), "
+              f"{counts.get('inativa', 0)} inativa(s), {counts.get('historica', 0)} só no histórico, "
+              f"{counts.get('indefinida', 0)} com sistema a identificar, {counts.get('outro', 0)} de outros sistemas.")
 
 
 if __name__ == "__main__":

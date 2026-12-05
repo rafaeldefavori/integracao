@@ -15,7 +15,29 @@ function say(message = '', error = false) {
 const day = value => value ? String(value).slice(0, 10).split('-').reverse().join('/') : '—';
 const source = () => Number($('origem').value);
 const unit = () => Number($('unidade').value);
-const permission = name => Boolean(state.context?.permissoes[name]);
+const originState = () => state.context?.origens.find(o => o.id === source())?.situacao;
+const permission = name => Boolean(state.context?.permissoes[name]) && originState() === 'salutem';
+const statusNames = {inativa:'inativa', outro:'outro sistema', historica:'histórico', indefinida:'sistema a identificar'};
+const readOnlyNotes = {
+  inativa: 'Origem inativa. Os pedidos já importados estão disponíveis para consulta.',
+  historica: 'Esta origem tem pedidos importados, mas não tem cadastro de conexão no EXAMES2026.',
+  indefinida: 'Confira o sistema desta origem em t_config_integracoes para habilitar a importação do Salutem.'
+};
+const preferenceMedia = window.matchMedia('(prefers-color-scheme: dark)');
+function applyAppearance() {
+  const stored = localStorage.getItem('iap-theme');
+  const theme = ['light','dark','system'].includes(stored) ? stored : 'system';
+  const density = localStorage.getItem('iap-density') === 'compact' ? 'compact' : 'comfortable';
+  document.documentElement.dataset.tema = theme === 'system' ? (preferenceMedia.matches ? 'dark' : 'light') : theme;
+  document.documentElement.dataset.densidade = density;
+  $('tema').value = theme; $('densidade').value = density;
+}
+for (const [id, key] of [['tema','iap-theme'],['densidade','iap-density']]) {
+  $(id).onchange = () => { localStorage.setItem(key, $(id).value); applyAppearance(); };
+}
+preferenceMedia.addEventListener('change',applyAppearance);
+window.addEventListener('storage',applyAppearance);
+applyAppearance();
 
 function loginScreen() {
   if ($('dialogo').open) $('dialogo').close();
@@ -26,6 +48,7 @@ function loginScreen() {
   $('linhas').replaceChildren();
   $('conteudo').replaceChildren();
   $('usuario').textContent = '';
+  document.body.classList.remove('signed-in');
   $('app').hidden = true;
   $('sair').hidden = true;
   $('login').hidden = false;
@@ -60,11 +83,20 @@ async function start() {
   }
   state.context = await api('api/contexto');
   $('login').hidden = true;
+  document.body.classList.add('signed-in');
   $('app').hidden = false;
   $('sair').hidden = false;
   $('usuario').textContent = me.name || state.context.usuario;
   options($('unidade'), state.context.unidades, 'Selecione a unidade', sessionStorage.getItem('integracao-unidade'));
-  options($('origem'), state.context.origens, 'Selecione a origem', sessionStorage.getItem('integracao-origem'));
+  const catalog = state.context.origens;
+  const origins = catalog.map(o => ({...o, nome: statusNames[o.situacao] ? o.nome+' ('+statusNames[o.situacao]+')' : o.nome}));
+  options($('origem'), origins, catalog.length ? 'Selecione a origem' : 'Nenhuma origem encontrada', sessionStorage.getItem('integracao-origem'));
+  for (const opt of $('origem').options) {
+    opt.disabled = catalog.some(o => o.id === Number(opt.value) && o.situacao === 'outro');
+  }
+  if ($('origem').selectedOptions[0]?.disabled) $('origem').value = '';
+  const available = catalog.filter(o => o.situacao !== 'outro');
+  if (!$('origem').value && available.length === 1) $('origem').value = String(available[0].id);
   options($('tipo'), state.context.tipos, 'Selecione o tipo', 3);
   $('origem').disabled = $('unidade').value === '';
   await load();
@@ -91,6 +123,8 @@ async function action(fn) {
   }
 }
 function controls() {
+  $('origem').disabled = !$('unidade').value || !state.context?.origens.length;
+  $('externo').disabled = !source() || !$('unidade').value || originState() !== 'salutem';
   const count = state.selected.size;
   $('selecao').textContent = count ? count + (count === 1 ? ' pedido selecionado' : ' pedidos selecionados') : 'Nenhum pedido selecionado';
   const chosen=state.rows.filter(r=>state.selected.has(r.item));
@@ -105,6 +139,13 @@ function controls() {
   $('todos').indeterminate = count > 0 && !$('todos').checked;
 }
 async function load(page = 1) {
+  if (originState() !== 'salutem') state.remote = false;
+  const catalog = state.context?.origens || [];
+  const note = !catalog.length ? 'EXAMES2026 não retornou cadastros em t_config_integracoes nem origens com pedidos AME importados.'
+    : catalog.every(o => o.situacao === 'outro') ? 'As origens cadastradas pertencem a outros sistemas. Confira o cadastro do Salutem em EXAMES2026.'
+    : readOnlyNotes[originState()] || '';
+  $('aviso-origem').textContent = note;
+  $('aviso-origem').hidden = !note;
   const generation = ++state.generation;
   state.page = page; state.rows = []; state.next = false; state.selected.clear();
   $('linhas').replaceChildren(); $('pagina').textContent = '';

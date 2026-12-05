@@ -94,15 +94,44 @@ def access(c, user, mode="ler"):
     raise HTTPException(403, "Usuário sem permissão para esta operação.")
 
 
-ORIGENS = """SELECT id_origem_int AS id, NOME_INTEGRACAO AS nome FROM dbo.t_config_integracoes
-    WHERE ISNULL(ativo,1)=1 AND (UPPER(LTRIM(RTRIM(NOME_SISTEMA))) LIKE N'%SALUTEM%'
-    OR UPPER(NOME_INTEGRACAO) LIKE N'%SALUTEM%'
-    OR (NULLIF(LTRIM(RTRIM(NOME_SISTEMA)),N'') IS NULL AND (UPPER(LTRIM(NOME_INTEGRACAO)) LIKE N'AME[^A-Z]%' OR UPPER(LTRIM(RTRIM(NOME_INTEGRACAO)))=N'AME')))"""
+# O Delphi identificava a origem pela chave. Cadastros antigos podem ter apenas
+# o nome da clínica. Os pedidos importados também identificam sua origem AME.
+ORIGENS = """
+    SELECT c.id_origem_int AS id,
+        COALESCE(NULLIF(LTRIM(RTRIM(c.NOME_INTEGRACAO)),N''),N'Origem #'+CONVERT(nvarchar(12),c.id_origem_int)) AS nome,
+        CASE
+          WHEN s.sistema LIKE N'%TASY%' OR s.sistema LIKE N'MV%' OR s.sistema LIKE N'%MYSQL%'
+            OR s.sistema LIKE N'%MANUAL%' OR s.nome LIKE N'%UNIMED PIRACICABA%'
+            OR s.nome LIKE N'%ALBERT SABIN%' OR s.nome LIKE N'%SEPACO%' OR s.nome LIKE N'%TASY%'
+            OR c.BANCO_PORTA=3306 THEN 'outro'
+          WHEN c.ativo=0 THEN 'inativa'
+          WHEN s.sistema=N'' OR (N' '+s.sistema+N' ') LIKE N'%[^A-Z0-9]AME[^A-Z0-9]%'
+            OR s.sistema LIKE N'%SALUTEM%' OR s.sistema LIKE N'%POSTGRE%'
+            OR s.nome LIKE N'%SALUTEM%' OR (N' '+s.nome+N' ') LIKE N'%[^A-Z0-9]AME[^A-Z0-9]%'
+            OR c.BANCO_PORTA=5432 OR EXISTS (SELECT 1 FROM dbo.t_pedidos_ame2 p WHERE p.id_origem_int=c.id_origem_int)
+            THEN 'salutem'
+          ELSE 'indefinida'
+        END AS situacao
+    FROM dbo.t_config_integracoes c
+    CROSS APPLY (SELECT ISNULL(LTRIM(RTRIM(c.NOME_SISTEMA)),N'') COLLATE Latin1_General_CI_AI AS sistema,
+        ISNULL(LTRIM(RTRIM(c.NOME_INTEGRACAO)),N'') COLLATE Latin1_General_CI_AI AS nome) s
+    WHERE c.id_origem_int>0
+    UNION ALL
+    SELECT DISTINCT p.id_origem_int, N'Origem #'+CONVERT(nvarchar(12),p.id_origem_int), 'historica'
+    FROM dbo.t_pedidos_ame2 p
+    WHERE p.id_origem_int>0 AND NOT EXISTS (
+        SELECT 1 FROM dbo.t_config_integracoes c WHERE c.id_origem_int=p.id_origem_int)
+"""
 
 
-def origin_ok(c, origin):
-    if not c.execute("SELECT 1 FROM (" + ORIGENS + ") o WHERE id=?", origin).fetchone():
-        raise HTTPException(404, "Origem Salutem indisponível.")
+def origin_ok(c, origin, *, consulta=False):
+    row = c.execute("SELECT situacao FROM (" + ORIGENS + ") o WHERE id=?", origin).fetchone()
+    if not row:
+        raise HTTPException(404, "Origem não localizada no cadastro ou nos pedidos AME.")
+    if row[0] == "outro":
+        raise HTTPException(409, "Esta origem utiliza outra integração.")
+    if not consulta and row[0] != "salutem":
+        raise HTTPException(409, "A origem está disponível apenas para consultar os pedidos já importados.")
 
 
 def unit_ok(c, unit):

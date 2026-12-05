@@ -19,7 +19,7 @@ def run():
    if path=='/api/auth/me': data=dict(authenticated=session['logged'],name='Operador de teste')
    elif path=='/api/auth/csrf': data={'token':'ficticio'}
    elif path=='/api/auth/login': session['logged']=True;data={'authenticated':True}
-   elif path=='/api/contexto': data={'usuario':'teste','unidades':[{'id':1,'nome':'Unidade A'},{'id':2,'nome':'Unidade B'}],'origens':[{'id':7,'nome':'AME de teste'}],'tipos':[{'id':3,'nome':'Anatomopatológico'}],'permissoes':{'operar':True,'cancelar':True,'ler':True}}
+   elif path=='/api/contexto': data={'usuario':'teste','unidades':[{'id':1,'nome':'Unidade A'},{'id':2,'nome':'Unidade B'}],'origens':[{'id':7,'nome':'Clínica Limeira','situacao':'salutem'},{'id':8,'nome':'Unidade histórica','situacao':'inativa'},{'id':9,'nome':'Outro sistema','situacao':'outro'}],'tipos':[{'id':3,'nome':'Anatomopatológico'}],'permissoes':{'operar':True,'cancelar':True,'ler':True}}
    elif path=='/api/integracoes/salutem/pedidos': data={'items':[{'id_item_pedido':'31','nm_paciente':'Paciente Fictício','dt_pedido':'2026-12-05','exame':'Biópsia'}]}
    elif path=='/api/integracoes/salutem/importar': session['issued']=True;data={'importados':1}
    elif path=='/api/pedidos':
@@ -44,7 +44,23 @@ def run():
   threading.Thread(target=http.serve_forever,daemon=True).start()
   page.goto('http://127.0.0.1:'+str(http.server_port)+'/')
   page.locator('#login-id').fill('teste');page.locator('#senha').fill('ficticia');page.get_by_role('button',name='Entrar',exact=True).click()
-  page.select_option('#unidade','1');page.select_option('#origem','7')
+  page.select_option('#unidade','1')
+  expect(page.locator('#origem option[value="9"]')).to_be_disabled()
+  page.select_option('#origem','8')
+  expect(page.locator('#aviso-origem')).to_contain_text('Origem inativa')
+  expect(page.locator('#externo')).to_be_disabled()
+  page.select_option('#origem','7')
+  expect(page.locator('#aviso-origem')).to_be_hidden()
+  page.locator('#aparencia summary').click();page.select_option('#tema','dark')
+  expect(page.locator('html')).to_have_attribute('data-tema','dark')
+  assert page.evaluate("localStorage.getItem('iap-theme')")=='dark'
+  page.select_option('#densidade','compact')
+  expect(page.locator('html')).to_have_attribute('data-densidade','compact')
+  page.select_option('#tema','light');page.locator('#aparencia summary').click()
+  page.set_viewport_size({'width':390,'height':840})
+  expect(page.locator('#externo')).to_be_visible()
+  assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+  page.set_viewport_size({'width':1360,'height':850})
   page.get_by_role('button',name='Buscar no Salutem').click()
   page.get_by_role('checkbox',name='Selecionar pedido 31').check()
   page.locator('#lote').click();page.get_by_role('button',name='Confirmar importação').click()
