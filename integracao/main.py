@@ -150,7 +150,7 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
         COALESCE(v.NoPaciente,CASE WHEN ident.total=1 THEN ident.NoPaciente END) AS noPaciente,
         CASE WHEN v.NoPaciente IS NOT NULL THEN 1 ELSE ident.total END AS correspondencias,
         CASE WHEN p.iap_entregue=1 OR p.iap_data_entrega IS NOT NULL THEN 1 ELSE 0 END AS enviado,
-        p.iap_status AS statusEnvio, l.estado AS envioEstado,l.id AS tentativaEnvio,
+        p.iap_status AS statusEnvio, l.estado AS envioEstado,l.simulado AS envioSimulado,l.id AS tentativaEnvio,
         CASE WHEN p.prontuario>0 AND """+laudos.READY+""" THEN 1 ELSE 0 END AS laudoDisponivel,
         COALESCE(e.unidade_reserva,a.unidade_reserva) AS reserva,COALESCE(e.unidade_entrada,a.unidade_entrada) AS entrada,
         COALESCE(e.unidade_execucao,a.unidade_execucao) AS execucao
@@ -162,7 +162,7 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
         AND No_Paciente<>0) ident
       LEFT JOIN dbo.T_Exames e ON e.Id_Exame=p.iap_id_exame
       LEFT JOIN dbo.T_Arq_Exames a ON a.Id_Exame=p.iap_id_exame
-      OUTER APPLY (SELECT TOP (1) id,estado FROM dbo.IntegradorEnvioSalutem WHERE origem=p.id_origem_int
+      OUTER APPLY (SELECT TOP (1) id,estado,simulado FROM dbo.IntegradorEnvioSalutem WHERE origem=p.id_origem_int
         AND item=p.id_item_pedido AND exame=p.iap_id_exame ORDER BY id DESC) l ORDER BY k.linha"""
     start = (pagina-1)*40+1
     with transaction() as c:
@@ -257,7 +257,8 @@ def history(user: User, origem: Positive, item: Item):
             FROM dbo.IntegradorEtiqueta WHERE origem=? AND item=?
             UNION ALL SELECT 'ETIQUETA CONFIRMADA',exame,NULL,usuario,NULL,confirmada
             FROM dbo.IntegradorEtiqueta WHERE origem=? AND item=? AND confirmada IS NOT NULL
-            UNION ALL SELECT 'ENVIO DE LAUDO',exame,NULL,usuario,detalhe,criado
+            UNION ALL SELECT CASE WHEN simulado=1 THEN N'SIMULAÇÃO DE ENVIO' ELSE N'ENVIO DE LAUDO' END,
+                exame,NULL,usuario,detalhe,criado
             FROM dbo.IntegradorEnvioSalutem WHERE origem=? AND item=?
             UNION ALL SELECT 'CONFERÊNCIA DE ENTREGA',exame,NULL,revisado_por,revisao,revisado_em
             FROM dbo.IntegradorEnvioSalutem WHERE origem=? AND item=? AND revisado_em IS NOT NULL
@@ -317,8 +318,8 @@ def confirm_labels(body: Confirmation, user: User):
             WHERE lote=? AND origem=? AND usuario=? AND confirmada IS NULL""",str(body.lote),body.origem,user)
     return {"confirmado":True}
 
-class SendReport(Binding):
-    destino: str = Field(min_length=1,max_length=255)
+class SimulateReport(Binding, extra="forbid"):
+    cenario: Literal["positivo","negativo"]
 
 
 class ReviewDelivery(Unlink):
@@ -326,17 +327,17 @@ class ReviewDelivery(Unlink):
     recebido: bool
 
 
-@app.get("/api/laudos/destino")
-def report_destination(user: User, origem: Positive, item: Item, exame: Exam):
+@app.get("/api/laudos/preparar-simulacao")
+def prepare_simulation(user: User, origem: Positive, item: Item, exame: Exam):
     body = Binding(origem=origem,item=item,exame=exame)
     with transaction() as c:
-        chart,url,*_ = laudos.eligible(c,body,user)
-    return {"destino":laudos.urlsplit(url).netloc,"prontuario":str(chart)}
+        chart,_ = laudos.eligible(c,body,user)
+    return {"simulado":True,"prontuario":str(chart)}
 
 
-@app.post("/api/laudos/enviar")
-def send_report(body: SendReport,user: User):
-    return laudos.send(body,user)
+@app.post("/api/laudos/simular")
+def simulate_report(body: SimulateReport,user: User):
+    return laudos.simulate(body,user)
 
 
 @app.post("/api/laudos/conferir-entrega")

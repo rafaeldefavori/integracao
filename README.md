@@ -49,13 +49,18 @@ O instalador exige a estrutura Salutem já usada no IAP Web (alocador, reserva, 
 
 A desassociação exige supervisão administrativa, administração de usuários ou gerenciamento de integrações. Bloqueios incluem exame compartilhado, arquivado, com envio, execução, assinatura, conteúdo de laudo, bloco, procedimento ou documento. Para uma reserva antiga do Delphi sem evento de reserva web, a aplicação compara paciente, data, tipo, ficha de anatomia e observação do pedido com o padrão legado. Falha em qualquer verificação reverte toda a operação. Nenhum cancelamento externo é transmitido ao Salutem.
 
-## Devolução manual de laudos ao Salutem
+## Simulação de entrega de laudos ao AME
 
 O integrador usa o **IAPBackend Delphi** configurado em `MedicalPdf__BaseUrl` no `.env` do IAP Web de homologação. Ele autentica o operador em `/api/v1/auth/login` e chama `/api/v1/laudos/gerar-pdf` com o token temporário desse usuário, o número do exame e o timbrado. A aplicação valida o número do exame retornado, o tipo do arquivo e os bytes do PDF.
 
-No pedido reservado, **Enviar laudo** mostra o exame, o prontuário e o servidor da origem para confirmação. Confira se `ENDPOINT_DEVOLUCAO`, `ENDPOINT_LOGIN` e `ENDPOINT_SENHA` em `t_config_integracoes` apontam para o ambiente pretendido. A liberação depende da saída do exame, visibilidade, auditoria e vínculo do paciente. Na entrega ao Salutem são enviados `itemPedidoExameId`, `pacienteId` (prontuário), `crm` vazio e `arquivo` em Base64 com autenticação Basic. O aceite HTTP 200 permite registrar a entrega no pedido, no caderno e no histórico.
+Em um exame reservado e liberado, **Simular envio** mostra o pedido, o paciente, o exame e o prontuário. A aplicação verifica saída, visibilidade, auditoria e vínculo do paciente. Ela prepara o JSON do Salutem com `itemPedidoExameId`, `pacienteId` (prontuário), `crm` vazio e `arquivo` em Base64. O retorno é produzido pelo próprio integrador. O endereço e as credenciais de devolução do AME não são consultados.
 
-**Ver laudo enviado** abre o PDF preservado no envio. Para entregas antigas, o integrador também lê o JSON salvo pelo Delphi em `iap_obs_entrega` quando o item e o prontuário coincidem. O filtro **Falhas de envio / a confirmar** reúne as novas tentativas com pendência. Falhas de geração ou recusas explícitas permitem nova tentativa manual. Em caso de resposta inconclusiva, a supervisão usa **Conferir entrega** depois de verificar o prontuário na origem. A revisão grava o operador e o motivo. Um aceite HTTP 200 já registrado só admite concluir a baixa local.
+Para testar os dois resultados no mesmo pedido, siga esta ordem.
+
+1. **Simular recusa (HTTP 422)** registra a tentativa no histórico e mantém o pedido na fila **Falhas de envio / a confirmar**, disponível para **Repetir simulação**.
+2. **Simular aceite (HTTP 200)** grava a entrega no pedido, atualiza o caderno do exame e retira o item da fila de pendências. Em **Enviados**, o pedido aparece como **Entrega simulada**. **Ver laudo da simulação** abre o PDF usado nessa tentativa.
+
+O histórico identifica o operador, a data, o resultado e as simulações. Uma falha de geração no Delphi também fica disponível para nova tentativa. Entregas anteriores continuam consultáveis com **Ver laudo enviado**. A supervisão pode concluir a baixa de uma entrega antiga pendente de confirmação pela opção **Conferir entrega**.
 
 ## Validação
 

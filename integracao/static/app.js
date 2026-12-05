@@ -222,8 +222,9 @@ function orderRow(r) {
   const procedure = dom('td',r.procedimento || '—');
   if (r.medico) procedure.append(dom('small',r.medico));
   const status = dom('td');
-  const delivery = {FALHA:'Falha no envio',A_CONFIRMAR:'Entrega a confirmar'}[r.envioEstado];
-  const badge = state.remote ? 'Na origem' : r.enviado ? 'Enviado' : delivery || r.statusEnvio || (r.laudoDisponivel ? 'Laudo liberado · aguardando envio' : '') || (r.exame ? 'Reservado' : r.conferido ? 'Conferido' : 'A conferir');
+  const simulatedDelivery = r.envioSimulado && r.envioEstado==='ENVIADO';
+  const delivery = {FALHA:r.envioSimulado?'Falha na simulação':'Falha no envio',A_CONFIRMAR:'Entrega a confirmar'}[r.envioEstado];
+  const badge = state.remote ? 'Na origem' : r.enviado ? (simulatedDelivery ? 'Entrega simulada' : 'Enviado') : delivery || r.statusEnvio || (r.laudoDisponivel ? 'Laudo liberado' : '') || (r.exame ? 'Reservado' : r.conferido ? 'Conferido' : 'A conferir');
   status.append(dom('span',badge,'tag '+(r.conferido || r.exame ? 'ok' : 'warn')));
   if (!state.remote) status.append(dom('small',identified(r) ? 'Paciente IAP #'+r.noPaciente : Number(r.correspondencias)>1 ? 'Possíveis cadastros' : 'Paciente a identificar'));
   if (r.exame) status.append(dom('strong',r.exame));
@@ -236,13 +237,13 @@ function orderRow(r) {
   }
   if (!state.remote && r.exame) {
     if (r.enviado) {
-      const pdf = dom('a','Ver laudo enviado');
+      const pdf = dom('a',simulatedDelivery?'Ver laudo da simulação':'Ver laudo enviado');
       pdf.href = 'api/laudos/enviado?'+new URLSearchParams(binding(r));
       pdf.target = '_blank'; pdf.rel = 'noopener'; actions.append(pdf);
     } else if (r.envioEstado==='A_CONFIRMAR' && permission('cancelar')) {
       actions.append(button('Conferir entrega',()=>deliveryReview(r)));
     } else if (r.laudoDisponivel && r.statusEnvio==null && permission('operar')) {
-      actions.append(button(r.envioEstado==='FALHA'?'Tentar envio novamente':'Enviar laudo',()=>deliveryDialog(r),'primary'));
+      actions.append(button(r.envioEstado==='FALHA'?'Repetir simulação':'Simular envio',()=>deliveryDialog(r),'primary'));
     }
   }
   actions.append(button('Abrir',()=>details(r))); last.append(actions);
@@ -358,20 +359,25 @@ async function details(r) {
   }));
 }
 async function deliveryDialog(r) {
-  const target = await api('api/laudos/destino?'+new URLSearchParams(binding(r)));
-  const out = show('Enviar laudo ao Salutem','Pedido '+r.item);
+  const target = await api('api/laudos/preparar-simulacao?'+new URLSearchParams(binding(r)));
+  const out = show('Simular envio ao AME','Pedido '+r.item);
   out.append(fields([['Exame',r.exame],['Paciente',r.paciente],['Origem',$('origem').selectedOptions[0].text],
-    ['Prontuário na origem',target.prontuario],['Servidor de destino',target.destino]]));
-  out.append(button('Confirmar envio do laudo',async()=>{
-    let result;
-    try {
-      result = await api('api/laudos/enviar','POST',{...binding(r),destino:target.destino});
-    } catch (error) {
-      await refreshItem(r,error.message); say(error.message,true); return;
-    }
-    await refreshItem(r,result.mensagem);
-    if (result.estado!=='ENVIADO') say(result.mensagem,true);
-  },'primary'));
+    ['Prontuário na origem',target.prontuario]]));
+  out.append(dom('p','O Delphi gera o PDF. O aceite dá baixa no caderno da homologação. A recusa mantém o pedido disponível para nova tentativa. O AME não recebe o laudo.'));
+  const actions = dom('div',null,'actions');
+  for (const [cenario,label] of [['negativo','Simular recusa (HTTP 422)'],['positivo','Simular aceite (HTTP 200)']]) {
+    actions.append(button(label,async()=>{
+      let result;
+      try {
+        result = await api('api/laudos/simular','POST',{...binding(r),cenario});
+      } catch (error) {
+        await refreshItem(r,error.message); say(error.message,true); return;
+      }
+      await refreshItem(r,result.mensagem);
+      if (result.estado==='FALHA') say(result.mensagem,true);
+    },cenario==='positivo'?'primary':''));
+  }
+  out.append(actions);
 }
 function deliveryReview(r) {
   const out = show('Conferir entrega no Salutem','Pedido '+r.item+' · '+r.exame);

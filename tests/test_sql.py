@@ -1,9 +1,11 @@
 """SQL Server descartável do CI. Nunca aponta para conexões clínicas."""
+import json
 import os
 import time
 import unittest
 from unittest.mock import patch
 
+import httpx
 from fastapi import HTTPException
 from integracao import main, operations as op
 from integracao.db import transaction
@@ -219,39 +221,74 @@ class SQLTests(unittest.TestCase):
         exam=self.prepare(item)
         with transaction() as c:
             c.execute("UPDATE T_Usuarios SET Senha_Usuario='teste' WHERE Id_Usuario='operador'")
-            c.execute("""UPDATE t_config_integracoes SET ENDPOINT_DEVOLUCAO='https://ame.test/receber',
-                ENDPOINT_LOGIN='teste',ENDPOINT_SENHA='teste' WHERE id_origem_int=7""")
             c.execute("UPDATE t_pedidos_ame2 SET prontuario=123 WHERE id_item_pedido=?",item)
             c.execute("UPDATE T_Exames SET Laudo_Liberado=1,Data_Saida=GETDATE() WHERE Id_Exame=?",exam)
-        return main.SendReport(origem=7,item=item,exame=exam,destino="ame.test")
+        return main.SimulateReport(origem=7,item=item,exame=exam,cenario="positivo")
 
-    def test_send_and_open_the_exact_delivered_pdf(self):
+    def test_simulated_refusal_then_acceptance_only_calls_delphi(self):
         body=self.delivery(80)
-        pdf=b"%PDF-1.4 teste"
-        with patch.object(main.laudos,"generate",return_value=pdf) as gen, patch.object(
-                main.laudos,"deliver",return_value=("ENVIADO",200,"Recebido.")) as post:
-            self.assertEqual(main.report_destination("operador",7,80,body.exame)["prontuario"],"123")
-            self.assertEqual(main.send_report(body,"operador")["estado"],"ENVIADO")
-            with self.assertRaises(HTTPException):
-                main.send_report(body,"operador")
-            gen.assert_called_once_with("operador","teste",body.exame,123)
-            self.assertEqual(post.call_args.args[-1],main.laudos.envelope(80,123,pdf))
-            self.assertEqual(main.sent_report("operador",7,80,body.exame).body,pdf)
-            gen.assert_called_once()
-        with transaction() as c:
-            self.assertEqual(tuple(c.execute("SELECT iap_status,iap_entregue,iap_resp_entrega FROM t_pedidos_ame2 WHERE id_item_pedido=80").fetchone()),("OK",True,"operador"))
-            self.assertEqual(c.execute("SELECT COUNT(*) FROM T_log_caderno WHERE id_exame=?",body.exame).fetchone()[0],1)
+        allowed=["/api/v1/auth/login","/api/v1/laudos/gerar-pdf"]
+        seen=[]
+        pdf=b"%PDF-1.4"
+        client=httpx.Client
+        def backend(request):
+            self.assertEqual((request.url.host,request.url.port),("127.0.0.1",8088))
+            seen.append(request.url.path)
+            self.assertIn(request.url.path,allowed)
+            if request.url.path==allowed[0]:
+                return httpx.Response(200,json={"token":"teste"})
+            return httpx.Response(200,json={"id_exame":body.exame,"mime_type":"application/pdf","pdf_base64":"JVBERi0xLjQ="})
 
-    def test_review_uncertain_delivery_and_retry_a_rejection(self):
-        body=self.delivery(81)
-        with patch.object(main.laudos,"generate",return_value=b"%PDF-test"),patch.object(main.laudos,"deliver",
-            side_effect=[("FALHA",422,"Recusado."),("A_CONFIRMAR",None,"Resposta desconhecida.")]) as post:
-            self.assertEqual(main.send_report(body,"operador")["estado"],"FALHA")
-            self.assertEqual(main.send_report(body,"operador")["estado"],"A_CONFIRMAR")
+        def rows(status):
+            return main.orders("operador",7,status,"",1,None,None,80)["items"]
+
+        with transaction() as c:
+            c.execute("""UPDATE t_config_integracoes SET ENDPOINT_DEVOLUCAO='https://ame.invalid/receber',
+                ENDPOINT_LOGIN=NULL,ENDPOINT_SENHA=NULL WHERE id_origem_int=7""")
+        with patch.dict(os.environ,MedicalPdf__BaseUrl="http://127.0.0.1:8088"),patch.object(
+                main.laudos.httpx,"Client",side_effect=lambda **kw:client(transport=httpx.MockTransport(backend),**kw)):
+            self.assertEqual(main.prepare_simulation("operador",7,80,body.exame),{"simulado":True,"prontuario":"123"})
+            result=main.simulate_report(body.model_copy(update={"cenario":"negativo"}),"operador")
+            self.assertEqual((result["simulado"],result["estado"],result["http_status"]),(True,"FALHA",422))
+            self.assertTrue(rows("falhas")[0]["envioSimulado"])
+            self.assertFalse(rows("falhas")[0]["enviado"])
+            with transaction() as c:
+                self.assertEqual(tuple(c.execute("""SELECT iap_status,ISNULL(iap_entregue,0),iap_data_entrega
+                    FROM t_pedidos_ame2 WHERE id_item_pedido=80""").fetchone()),(None,False,None))
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM T_log_caderno WHERE id_exame=?",body.exame).fetchone()[0],0)
+            self.assertEqual(seen,allowed)
+            result=main.simulate_report(body,"operador")
+            self.assertEqual((result["simulado"],result["estado"],result["http_status"]),(True,"ENVIADO",200))
             with self.assertRaises(HTTPException):
-                main.send_report(body,"operador")
-            self.assertEqual(post.call_count,2)
+                main.simulate_report(body,"operador")
+            self.assertEqual(main.sent_report("operador",7,80,body.exame).body,pdf)
+        self.assertEqual(seen,allowed*2)
+        self.assertFalse(rows("falhas"))
+        self.assertTrue(rows("enviados")[0]["envioSimulado"])
+        with transaction() as c:
+            row=c.execute("""SELECT iap_status,iap_entregue,iap_resp_entrega,CONVERT(nvarchar(max),iap_obs_entrega),iap_data_entrega
+                FROM t_pedidos_ame2 WHERE id_item_pedido=80""").fetchone()
+            self.assertEqual(tuple(row)[:3],("OK",True,"operador"))
+            self.assertEqual(json.loads(row[3]),main.laudos.envelope(80,123,pdf))
+            self.assertIsNotNone(row[4])
+            logs=c.execute("SELECT usuario,alteracao FROM T_log_caderno WHERE id_exame=?",body.exame).fetchall()
+            self.assertEqual(list(map(tuple,logs)),[("operador","Entrega simulada via Salutem")])
+            self.assertEqual(c.execute("SELECT entregue_em FROM T_Exames WHERE id_exame=?",body.exame).fetchone()[0],"INTEGRACAO")
+            attempts=c.execute("SELECT simulado,estado,http_status,usuario,pdf FROM IntegradorEnvioSalutem WHERE item=80 ORDER BY id")
+            self.assertEqual(list(map(tuple,attempts)),[(True,"FALHA",422,"operador",pdf),(True,"ENVIADO",200,"operador",pdf)])
+        history=main.history("operador",7,80)
+        self.assertEqual(sum(r["operacao"]=="SIMULAÇÃO DE ENVIO" for r in history),2)
+
+    def test_review_legacy_uncertain_delivery(self):
+        body=self.delivery(81)
+        with transaction() as c:
+            c.execute("""INSERT dbo.IntegradorEnvioSalutem(origem,item,exame,usuario,prontuario,destino,estado,detalhe,pdf)
+                VALUES(7,81,?,'operador',123,'ame.invalid','A_CONFIRMAR','Resposta desconhecida.',?)""",body.exame,b"%PDF-test")
+            c.execute("UPDATE dbo.t_pedidos_ame2 SET iap_status='ENVIO WEB' WHERE id_origem_int=7 AND id_item_pedido=81")
         row=main.orders("operador",7,"falhas","",1,None,None,81)["items"][0]
+        self.assertFalse(row["envioSimulado"])
+        with self.assertRaises(HTTPException):
+            main.simulate_report(body,"operador")
         review=main.ReviewDelivery(**body.model_dump(),tentativa=row["tentativaEnvio"],recebido=True,motivo="Recebimento confirmado no teste")
         self.assertEqual(main.review_delivery(review,"operador")["estado"],"ENVIADO")
         self.assertEqual(main.sent_report("operador",7,81,body.exame).body,b"%PDF-test")
@@ -259,20 +296,21 @@ class SQLTests(unittest.TestCase):
             main.review_delivery(review,"operador")
         self.assertIn("CONFERÊNCIA DE ENTREGA",[r["operacao"] for r in main.history("operador",7,81)])
 
-    def test_audit_and_delphi_failure_prevent_transmission(self):
+    def test_audit_and_delphi_failure_prevent_delivery(self):
         body=self.delivery(82)
         with transaction() as c:
             c.execute("UPDATE T_Exames SET auditoria=1 WHERE Id_Exame=?",body.exame)
-        with patch.object(main.laudos,"deliver") as post,patch.object(main.laudos,"generate",side_effect=HTTPException(502,"Gerador indisponível.")) as gen:
+        with patch.object(main.laudos,"generate",side_effect=HTTPException(502,"Gerador indisponível.")) as gen:
             with self.assertRaises(HTTPException):
-                main.send_report(body,"operador")
+                main.simulate_report(body,"operador")
             gen.assert_not_called()
             with transaction() as c:
                 c.execute("UPDATE T_Exames SET auditoria_baixa=1 WHERE Id_Exame=?",body.exame)
             with self.assertRaises(HTTPException):
-                main.send_report(body,"operador")
-            post.assert_not_called()
-        self.assertEqual(main.orders("operador",7,"falhas","",1,None,None,82)["items"][0]["envioEstado"],"FALHA")
+                main.simulate_report(body,"operador")
+            gen.assert_called_once()
+        row=main.orders("operador",7,"falhas","",1,None,None,82)["items"][0]
+        self.assertEqual((row["envioEstado"],row["envioSimulado"],row["enviado"]),("FALHA",True,0))
 
     def test_stages_are_independent(self):
         exam=self.prepare(31)

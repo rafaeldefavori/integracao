@@ -35,7 +35,7 @@ def run():
    elif path=='/api/integracoes/salutem/pacientes/associar': session['identified']=True;data={'noPaciente':1}
    elif path=='/api/pedidos':
     list_reads.append(q.get('item'))
-    rows=[{'item':'31','paciente':'Paciente Fictício','nascimento':'2000-02-01','cpf':'00000000009','celular':'19000000002','sexo':'M','data':'2026-12-05','procedimento':'Biópsia','conferido':session['confirmed'],'exame':session['exam'],'enviado':session.get('sent',False),'laudoDisponivel':session.get('released',False),'statusEnvio':None,'noPaciente':1 if session.get('identified') else None,'correspondencias':1 if session.get('identified') else 0,'entrada':session['entrada'],'execucao':session['execucao'],'reserva':1 if session['exam'] else None,'clinica':'Material de teste'}] if session['issued'] else []
+    rows=[{'item':'31','paciente':'Paciente Fictício','nascimento':'2000-02-01','cpf':'00000000009','celular':'19000000002','sexo':'M','data':'2026-12-05','procedimento':'Biópsia','conferido':session['confirmed'],'exame':session['exam'],'enviado':session.get('sent',False),'laudoDisponivel':session.get('released',False),'statusEnvio':None,'envioEstado':session.get('result'),'envioSimulado':bool(session.get('result')),'noPaciente':1 if session.get('identified') else None,'correspondencias':1 if session.get('identified') else 0,'entrada':session['entrada'],'execucao':session['execucao'],'reserva':1 if session['exam'] else None,'clinica':'Material de teste'}] if session['issued'] else []
     data={'items':rows,'proxima':False}
    elif path=='/api/integracoes/salutem/conferir': session['confirmed']=body['conferido'];data={}
    elif path=='/api/reservas': assert body['unidade']==1;session['exam']='B2600031';data=[{'exame':'B2600031','item':'31'}]
@@ -45,10 +45,12 @@ def run():
     assert body['layout']['rotacao_zebra']==270
     return r.fulfill(body=b'%PDF-mock',headers={'X-Lote':'synthetic','Content-Type':'application/pdf'})
    elif path=='/api/etiquetas/confirmar': data={'confirmado':True}
-   elif path=='/api/laudos/destino': data={'destino':'ame.test','prontuario':'123'}
-   elif path=='/api/laudos/enviar':
-    assert body['destino']=='ame.test' and body['exame']=='B2600031'
-    session['sent']=True;data={'estado':'ENVIADO','mensagem':'Recebido pelo Salutem.'}
+   elif path=='/api/laudos/preparar-simulacao': data={'simulado':True,'prontuario':'123'}
+   elif path=='/api/laudos/simular':
+    assert body['exame']=='B2600031' and body['cenario'] in ('positivo','negativo') and 'destino' not in body
+    session['sent']=body['cenario']=='positivo'
+    session['result']='ENVIADO' if session['sent'] else 'FALHA'
+    data={'simulado':True,'estado':session['result'],'mensagem':'Aceite simulado.' if session['sent'] else 'Recusa simulada.'}
    elif path=='/api/desassociar':
     assert body['exame']=='B2600031' and body['motivo']=='Erro de vínculo';session['exam']=None;session['confirmed']=False;data={}
    else: return r.continue_()
@@ -186,11 +188,17 @@ def run():
   assert session['exam'] is None and session['confirmed'] is False and not errs,errs
   session.update(exam='B2600031', released=True, confirmed=True)
   page.locator('#buscar').click()
-  row.get_by_role('button',name='Enviar laudo').click()
-  expect(page.locator('#conteudo')).to_contain_text('ame.test')
-  page.get_by_role('button',name='Confirmar envio do laudo').click()
-  expect(row.get_by_role('link',name='Ver laudo enviado')).to_have_attribute('href','api/laudos/enviado?origem=7&item=31&exame=B2600031')
-  expect(row.get_by_role('button',name='Enviar laudo')).to_have_count(0)
+  row.get_by_role('button',name='Simular envio').click()
+  expect(page.locator('#conteudo')).to_contain_text('Prontuário na origem')
+  page.get_by_role('button',name='Simular recusa (HTTP 422)').click()
+  expect(page.locator('#mensagem')).to_contain_text('Recusa simulada')
+  expect(row).to_contain_text('Falha na simulação')
+  row.get_by_role('button',name='Repetir simulação').click()
+  page.get_by_role('button',name='Simular aceite (HTTP 200)').click()
+  expect(row).to_contain_text('Entrega simulada')
+  expect(row.get_by_role('link',name='Ver laudo da simulação')).to_have_attribute('href','api/laudos/enviado?origem=7&item=31&exame=B2600031')
+  expect(row.get_by_role('button',name='Simular envio')).to_have_count(0)
+  assert not errs,errs
   browser.close();http.shutdown();http.server_close()
   print('OK · navegação em Chromium, sessão, importação, conferência, reserva, unidade, configurador de etiquetas e desassociação com motivo.')
 run()

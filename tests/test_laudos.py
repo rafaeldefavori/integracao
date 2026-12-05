@@ -30,14 +30,6 @@ class ReportBackendTests(unittest.TestCase):
                 laudos.generate("operador","teste","B2600001",321)
         self.assertEqual(seen[:2],["/api/v1/auth/login","/api/v1/laudos/gerar-pdf"])
 
-    def test_salutem_acceptance_is_exactly_http_200(self):
-        import json
-        payload=laudos.envelope(10,20,b"%PDF-1.4")
-        client=httpx.Client
-        for code,expected in [(200,"ENVIADO"),(202,"A_CONFIRMAR"),(422,"FALHA"),(503,"A_CONFIRMAR")]:
-            def handler(request):
-                self.assertTrue(request.headers["Authorization"].startswith("Basic "))
-                self.assertEqual(json.loads(request.content),{"itemPedidoExameId":"10","pacienteId":"20","crm":"","arquivo":"JVBERi0xLjQ="})
-                return httpx.Response(code)
-            with patch.object(laudos.httpx,"Client",side_effect=lambda **kw:client(transport=httpx.MockTransport(handler),**kw)):
-                self.assertEqual(laudos.deliver("https://ame.test/receber","teste","teste",payload)[:2],(expected,code))
+    def test_salutem_payload_prepared_for_simulation(self):
+        self.assertEqual(laudos.envelope(10,20,b"%PDF-1.4"),
+            {"itemPedidoExameId":"10","pacienteId":"20","crm":"","arquivo":"JVBERi0xLjQ="})

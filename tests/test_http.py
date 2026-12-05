@@ -16,6 +16,15 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(self.client.get("/api/"+path).status_code,401)
         self.assertEqual(self.client.post("/api/desassociar",json={}).status_code,401)
 
+    def test_only_the_simulation_route_is_available(self):
+        self.assertEqual(self.client.post("/api/laudos/enviar",json={}).status_code,404)
+        self.assertEqual(self.client.post("/api/laudos/simular",json={}).status_code,401)
+        import pydantic
+        binding=dict(origem=7,item=31,exame="B2600031")
+        for options in [{},{"cenario":"real"},{"cenario":"positivo","destino":"https://ame.invalid"}]:
+            with self.assertRaises(pydantic.ValidationError):
+                main.SimulateReport(**binding,**options)
+
     @patch.dict(os.environ, PUBLIC_ORIGIN="https://homolog.test")
     @patch.object(main,"iap_get")
     def test_foreign_origin_and_expired_password(self, identity):
