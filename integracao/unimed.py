@@ -1,11 +1,11 @@
 """Recepção MV Piracicaba. O MySQL da FastAPI é somente uma fonte de leitura."""
 import json
-from contextlib import contextmanager
 from datetime import date
 
 from fastapi import HTTPException
 
 from . import pacientes
+from .mysql_unimed import mysql_reader
 from .db import ORIGENS_CADASTRADAS, conflict, event, one, records, unit_ok
 
 PAGE = 25
@@ -33,22 +33,6 @@ def legacy_source(cfg, origin):
     if base.lower().endswith(suffix):
         base = base[:-len(suffix)]
     return base or f'mysql:unimed-piracicaba:{origin}/{cfg.BANCO_DATABASE.strip()}'
-
-
-@contextmanager
-def mysql_reader(cfg):
-    import pymysql
-    if not all((cfg.BANCO_IP, cfg.BANCO_DATABASE, cfg.BANCO_USER, cfg.BANCO_SENHA)):
-        conflict('Preencha os dados MySQL da Unimed em t_config_integracoes.')
-    try:
-        with pymysql.connect(host=cfg.BANCO_IP.strip(), port=cfg.BANCO_PORTA or 3306,
-                             database=cfg.BANCO_DATABASE.strip(), user=cfg.BANCO_USER.strip(),
-                             password=cfg.BANCO_SENHA, charset='utf8mb4', connect_timeout=6,
-                             read_timeout=15, write_timeout=6) as cn, cn.cursor() as cur:
-            cur.execute('START TRANSACTION READ ONLY')
-            yield cur
-    except pymysql.MySQLError:
-        raise HTTPException(503, 'Falha na leitura do MySQL da Unimed. Confira a conexão e a permissão de leitura de receipts.') from None
 
 
 def browse(c, origin, before, search):

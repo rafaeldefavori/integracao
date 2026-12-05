@@ -45,6 +45,10 @@ Em **Pedidos importados**, confira os materiais e dados clínicos. Clique em **C
 
 A configuração usa a linha ativa de `t_config_integracoes` com nome **Unimed Piracicaba** e sistema **MV**. O usuário MySQL precisa de leitura de `receipts` a partir do contêiner web. A reserva usa `ORIGEM` (código de pagamento), `PROCEDENCIA` e `NO_MEDICO_PADRAO` (0 quando vazio). As migrações criam o índice local de pedidos e itens e, quando ausentes, os objetos de compatibilidade do Delphi. Os agendadores Salutem continuam específicos do AME.
 
+### Diagnóstico da consulta MySQL
+
+Na pasta do repositório no host de homologação, execute `git pull --ff-only` e `sudo bash deploy/testar-mysql-unimed.sh`. O teste usa a rede e as credenciais da aplicação web em execução, inclusive na versão inicial da recepção Unimed. Ele valida o login e a consulta às colunas de `receipts` com `LIMIT 0`. A saída informa a etapa e o código do MySQL. Quando o servidor informa um IP de cliente numa recusa de login ou de host, o diagnóstico também mostra esse IP para conferir a conta autorizada.
+
 ## Fluxo Salutem
 
 1. Selecione a unidade que está trabalhando e a origem. A lista lê `t_config_integracoes` e inclui as origens identificadas nos pedidos AME de `t_pedidos_ame2`. Cadastros antigos podem usar somente o nome da clínica. Origens sem cadastro de conexão, inativas ou com sistema a identificar permitem consultar o histórico. O seletor sinaliza os outros sistemas. A unidade de trabalho independe da origem.

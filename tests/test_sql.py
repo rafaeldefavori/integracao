@@ -787,6 +787,24 @@ class SQLTests(unittest.TestCase):
             c.execute("""INSERT t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo,BANCO_IP,BANCO_PORTA,
                 BANCO_DATABASE,BANCO_USER,BANCO_SENHA,ORIGEM,PROCEDENCIA) VALUES
                 (85,'Unimed Piracicaba','MV',1,'127.0.0.1',3306,'unimed_iap','origem_ci',?,'17','Unimed')""",password)
+        import subprocess
+        import sys
+        from pathlib import Path
+        from integracao import mysql_unimed
+        # Mesmo modo de execução por stdin usado pelo script no contêiner já instalado.
+        script=Path(mysql_unimed.__file__).read_text()
+        probe=subprocess.run([sys.executable,'-'],input=script,capture_output=True,text=True,timeout=20)
+        self.assertEqual(probe.returncode,0,probe.stdout)
+        self.assertIn('SELECT em receipts OK',probe.stdout)
+        with transaction() as c:
+            c.execute("UPDATE t_config_integracoes SET BANCO_SENHA='credencial_ficticia_invalida' WHERE id_origem_int=85")
+        with self.assertRaises(HTTPException) as failure:
+            main.unimed_receipts(85,'operador',None,'')
+        self.assertEqual(failure.exception.status_code,503)
+        self.assertIn('conexão, MySQL 1045',failure.exception.detail)
+        self.assertNotIn('credencial_ficticia',failure.exception.detail)
+        with transaction() as c:
+            c.execute('UPDATE t_config_integracoes SET BANCO_SENHA=? WHERE id_origem_int=85',password)
         self.assertEqual(main.unimed_receipts(85,'operador',None,'141')['items'][0]['item'],'543')
         with self.assertRaises(HTTPException):
             main.unimed_import(7,541,'operador')
