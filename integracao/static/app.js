@@ -302,6 +302,7 @@ function confirmSelected() {
   },'primary'));
 }
 function show(title, subtitle, identification=false) {
+  $('dialogo').classList.remove('agenda-list');
   $('dialogo').classList.toggle('identification',identification);
   $('dialog-titulo').textContent=title; $('dialog-sub').textContent=subtitle;
   $('erro-dialogo').textContent=''; $('conteudo').replaceChildren();
@@ -626,37 +627,110 @@ $('etiquetas').onclick=()=>action(()=>labelDialog(state.rows.filter(r=>state.sel
 const scheduleOrigin = id => state.context.origens.find(o=>o.id===id)?.nome || 'Origem #'+id;
 const plannedTime = value => value ? day(value)+' às '+value.slice(11,16) : '—';
 
-async function showSchedule() {
-  const data=await api('api/agenda');
-  const out=show('Agendador de laudos','Horários diários · São Paulo');
-  const canEdit=state.context.permissoes.agendar;
-  const actions=dom('div',null,'actions');
-  if(canEdit) actions.append(button('Novo horário',()=>editSchedule(),'primary'));
-  actions.append(button('Atualizar',showSchedule));out.append(actions);
-  if(!data.horarios.length) out.append(dom('p','Nenhum horário cadastrado.'));
-  for(const slot of data.horarios) {
-    const row=dom('section',null,'section');
-    row.append(dom('strong',slot.horario+' · '+(slot.ativo?'Ativo':'Pausado')),
-      dom('p',slot.origens.map(scheduleOrigin).join(', ')),
-      dom('p',(slot.cenario==='positivo'?'Aceite simulado':'Recusa simulada')+' · Responsável: '+slot.responsavel,'muted'));
-    if(slot.ativo) row.append(dom('p','Próxima execução: '+plannedTime(slot.proxima)));
-    if(canEdit) row.append(button('Editar '+slot.horario,()=>editSchedule(slot)));
-    out.append(row);
-  }
-  out.append(dom('h3','Últimas execuções'));
-  if(!data.execucoes.length) out.append(dom('p','Nenhuma execução registrada.'));
-  for(const run of data.execucoes) {
-    const row=dom('section',null,'section');
-    const status=run.erro?'Falha':run.encerrada?'Concluída':run.preparada?'Em execução':'Na fila';
-    row.append(dom('strong',plannedTime(run.prevista)+' · '+scheduleOrigin(run.origem)),
-      dom('p',status+' · '+run.total+' pedido(s) · '+run.aceites+' aceite(s) · '+run.falhas+' falha(s) · '+run.ignorados+' ignorado(s)'));
-    if(run.erro) row.append(dom('p',run.erro));
-    if(run.total) row.append(button('Ver pedidos',()=>showRunItems(run)));
-    out.append(row);
-  }
+function agendaList(title, subtitle) {
+  const out=show(title,subtitle);
+  $('dialogo').classList.add('agenda-list');
+  return out;
 }
 
-function editSchedule(slot) {
+function agendaTable(name, layout, headers, rows) {
+  const viewport=dom('div',null,'agenda-scroll');
+  viewport.tabIndex=0; viewport.setAttribute('role','region'); viewport.setAttribute('aria-label',name);
+  const table=dom('table',null,'agenda-table '+layout);
+  table.setAttribute('aria-label',name);
+  const head=table.createTHead().insertRow();
+  for(const header of headers) {
+    const th=dom('th',header); th.scope='col'; head.append(th);
+  }
+  const body=table.createTBody();
+  for(const cells of rows) {
+    const row=body.insertRow();
+    cells.forEach((content,index)=>{
+      const cell=row.insertCell();
+      cell.dataset.label=headers[index];
+      cell.append(content??'—');
+    });
+  }
+  viewport.append(table);
+  return viewport;
+}
+
+function agendaPager(label, previous, next) {
+  const bar=dom('div',null,'agenda-pager');
+  const range=dom('span',label);
+  range.setAttribute('aria-live','polite');
+  bar.append(range);
+  for(const [caption,fn] of [['Anterior',previous],['Próxima',next]]) {
+    const control=button(caption,fn);
+    control.disabled=!fn; bar.append(control);
+  }
+  return bar;
+}
+
+function scheduleBadge(text,tone='') {
+  return dom('span',text,'tag '+tone);
+}
+
+async function showSchedule(view={list:'horarios',page:0,top:0}) {
+  const data=await api('api/agenda');
+  const canEdit=state.context.permissoes.agendar;
+  function render(list,requestedPage=0,top=0) {
+    const slots=list==='horarios';
+    const label=slots?'Horários':'Últimas execuções';
+    const records=data[list];
+    const size=20, page=Math.max(0,Math.min(requestedPage,Math.ceil(records.length/size)-1));
+    const start=page*size, visible=records.slice(start,start+size);
+    const out=agendaList('Agendador de laudos','Horários diários · São Paulo');
+    const tools=dom('div',null,'agenda-toolbar');
+    const sections=dom('div',null,'agenda-sections');
+    sections.setAttribute('role','group'); sections.setAttribute('aria-label','Visualização do agendador');
+    for(const [key,title] of [['horarios','Horários'],['execucoes','Últimas execuções']]) {
+      const choice=button(title,()=>render(key));
+      choice.setAttribute('aria-pressed',String(key===list));sections.append(choice);
+    }
+    const actions=dom('div',null,'agenda-actions');
+    let viewport;
+    const currentView=()=>({list,page,top:viewport?.scrollTop||0});
+    if(slots && canEdit) actions.append(button('Novo horário',()=>editSchedule(null,currentView()),'primary'));
+    actions.append(button('Atualizar',()=>showSchedule(currentView())));tools.append(sections,actions);out.append(tools);
+    if(!records.length) {
+      out.append(dom('p',slots?'Nenhum horário cadastrado.':'Nenhuma execução registrada.','empty'));return;
+    }
+    let headers,rows;
+    if(slots) {
+      headers=['Horário','Situação','Integrações','Retorno simulado','Responsável','Próxima execução'];
+      if(canEdit) headers.push('Ações');
+      rows=visible.map(slot=>{
+        const cells=[dom('strong',slot.horario),scheduleBadge(slot.ativo?'Ativo':'Pausado',slot.ativo?'ok':''),
+          slot.origens.map(scheduleOrigin).join(', '),slot.cenario==='positivo'?'Aceite':'Recusa',
+          slot.responsavel,slot.ativo?plannedTime(slot.proxima):'—'];
+        if(canEdit) {
+          const edit=button('Editar',()=>editSchedule(slot,currentView()));
+          edit.setAttribute('aria-label','Editar '+slot.horario);cells.push(edit);
+        }
+        return cells;
+      });
+    } else {
+      headers=['Data e hora','Integração','Situação','Pedidos','Aceites','Falhas','Ignorados','Ações'];
+      rows=visible.map(run=>{
+        const status=run.erro?'Falha':run.encerrada?'Concluída':run.preparada?'Em execução':'Na fila';
+        const situation=dom('div');
+        situation.append(scheduleBadge(status,run.erro?'fail':run.encerrada?'':'warn'));
+        if(run.erro) situation.append(dom('small',run.erro));
+        return [plannedTime(run.prevista),scheduleOrigin(run.origem),situation,run.total,run.aceites,
+          dom('span',run.falhas,run.falhas?'agenda-failure':''),run.ignorados,
+          run.total?button('Ver pedidos',()=>showRunItems(run,currentView())):'—'];
+      });
+    }
+    viewport=agendaTable(label,slots?'agenda-slots':'agenda-runs',headers,rows);
+    out.append(viewport,agendaPager((start+1)+'–'+(start+visible.length)+' de '+records.length,
+      page>0?()=>render(list,page-1):null,start+size<records.length?()=>render(list,page+1):null));
+    viewport.scrollTop=top;
+  }
+  render(view.list,view.page,view.top);
+}
+
+function editSchedule(slot,view) {
   const out=show(slot?'Editar horário':'Novo horário','Agendador de laudos · São Paulo');
   const grid=dom('div',null,'dialog-fields');
   const clock=field(grid,'Horário diário',slot?.horario,'time');
@@ -678,26 +752,33 @@ function editSchedule(slot) {
   active.checked=slot?.ativo??true;activeLabel.prepend(active);grid.append(activeLabel);
   out.append(grid,dom('p','Cada pedido AME gera um PDF no Delphi e uma resposta local. O aceite dá baixa na homologação. A recusa mantém o laudo na fila.'));
   const actions=dom('div',null,'actions');
-  actions.append(button('Voltar',showSchedule),button('Salvar horário',async()=>{
+  actions.append(button('Voltar',()=>showSchedule(view)),button('Salvar horário',async()=>{
     const selected=choices.filter(c=>c.checked).map(c=>Number(c.value));
     if(!clock.value || !selected.length) throw new Error('Informe o horário e selecione ao menos uma integração.');
     const payload={horario:clock.value,origens:selected,ativo:active.checked,cenario:scenario.value};
     if(slot) Object.assign(payload,{id:slot.id,versao:slot.versao});
-    await api('api/agenda','POST',payload);await showSchedule();
+    await api('api/agenda','POST',payload);await showSchedule(view);
   },'primary'));out.append(actions);
 }
 
-async function showRunItems(run,after='0') {
-  const page=await api('api/agenda/execucoes/'+run.id+'/itens?depois='+after);
-  const out=show('Pedidos da execução',scheduleOrigin(run.origem)+' · '+plannedTime(run.prevista));
-  out.append(button('Voltar à agenda',showSchedule));
-  for(const row of page.items) {
-    const section=dom('section',null,'section');
-    const status={ENVIADO:'Aceite simulado',FALHA:'Falha',IGNORADO:'Ignorado'}[row.estado]||'Na fila';
-    section.append(dom('strong',row.exame+' · Pedido '+row.item),dom('p',status));
-    if(row.detalhe) section.append(dom('p',row.detalhe,'muted'));out.append(section);
+async function showRunItems(run,view,cursors=['0']) {
+  const page=await api('api/agenda/execucoes/'+run.id+'/itens?depois='+cursors.at(-1));
+  const out=agendaList('Pedidos da execução',scheduleOrigin(run.origem)+' · '+plannedTime(run.prevista));
+  const tools=dom('div',null,'agenda-toolbar');
+  tools.append(button('Voltar à agenda',()=>showSchedule(view)));out.append(tools);
+  if(!page.items.length) {
+    out.append(dom('p','Nenhum pedido nesta página.','empty'));
+  } else {
+    const rows=page.items.map(row=>{
+      const status={ENVIADO:'Aceite simulado',FALHA:'Falha',IGNORADO:'Ignorado'}[row.estado]||'Na fila';
+      const tone={ENVIADO:'ok',FALHA:'fail'}[row.estado]||'';
+      return [dom('strong',row.exame),row.item,scheduleBadge(status,tone),row.detalhe||'—'];
+    });
+    out.append(agendaTable('Pedidos da execução','agenda-items',['Exame','Pedido','Situação','Detalhe'],rows));
   }
-  if(after!=='0') out.append(button('Primeiros pedidos',()=>showRunItems(run)));
-  if(page.proxima) out.append(button('Mais pedidos',()=>showRunItems(run,page.items.at(-1).item)));
+  const offset=(cursors.length-1)*50;
+  const range=page.items.length?(offset+1)+'–'+(offset+page.items.length)+' de '+run.total:'0 pedidos';
+  out.append(agendaPager(range,cursors.length>1?()=>showRunItems(run,view,cursors.slice(0,-1)):null,
+    page.proxima && page.items.length?()=>showRunItems(run,view,[...cursors,page.items.at(-1).item]):null));
 }
 $('agenda').onclick=()=>action(showSchedule);

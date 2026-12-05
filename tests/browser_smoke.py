@@ -26,7 +26,19 @@ def run():
     if req.method=='POST':
      assert body['horario']=='17:35' and body['origens']==[7] and body['cenario']=='negativo'
      session['slot']={**body,'id':1,'versao':1,'responsavel':'teste','proxima':'2026-12-05T17:35:00'};data={'id':1}
-    else: data={'horarios':[session['slot']] if 'slot' in session else [],'execucoes':[]}
+    else:
+     slots=[session['slot']] if 'slot' in session else []
+     runs=[]
+     if session.get('dense'):
+      slots=[{**session['slot'],'id':n+1,'horario':f'10:{n:02}'} for n in range(40)]
+      runs=[dict(id=n+1,origem=7,prevista='2026-12-05T17:35:00',total=113,aceites=56,falhas=57,
+                 ignorados=0,encerrada=True,preparada=True,erro=None) for n in range(45)]
+     data={'horarios':slots,'execucoes':runs}
+   elif path.startswith('/api/agenda/execucoes/') and path.endswith('/itens'):
+    start=int(q['depois'][0])
+    data={'items':[dict(item=str(i),exame='B26'+f'{i:05}',estado='FALHA' if i%2 else 'ENVIADO',
+               detalhe='Recusa simulada (HTTP 422).' if i%2 else 'Aceite simulado (HTTP 200).')
+               for i in range(start+1,min(start+50,113)+1)],'proxima':start+50<113}
    elif path=='/api/integracoes/salutem/pedidos': data={'items':[{'id_item_pedido':'31','nm_paciente':'Paciente Fictício','dt_pedido':'2026-12-05','exame':'Biópsia'}]}
    elif path=='/api/integracoes/salutem/importar': session['issued']=True;data={'importados':1}
    elif path=='/api/pacientes':
@@ -213,11 +225,49 @@ def run():
   page.get_by_role('checkbox',name='Clínica Limeira',exact=True).check()
   page.get_by_label('Retorno simulado do AME').select_option('negativo')
   page.get_by_role('button',name='Salvar horário').click()
-  expect(page.locator('#conteudo')).to_contain_text('17:35 · Ativo')
+  slot=page.get_by_role('table',name='Horários').get_by_role('row').nth(1)
+  expect(slot).to_contain_text('17:35');expect(slot).to_contain_text('Ativo')
   page.get_by_role('button',name='Editar 17:35').click()
   page.get_by_label('Horário ativo').uncheck()
   page.get_by_role('button',name='Salvar horário').click()
-  expect(page.locator('#conteudo')).to_contain_text('17:35 · Pausado')
+  expect(slot).to_contain_text('Pausado')
+  session['dense']=True
+  page.get_by_role('button',name='Atualizar',exact=True).click()
+  dialog=page.get_by_role('dialog')
+  def dlgbutton(name): return dialog.get_by_role('button',name=name,exact=True)
+  expect(dialog.locator('tbody tr')).to_have_count(20)
+  dlgbutton('Próxima').click()
+  expect(dialog.locator('tbody tr').first).to_contain_text('10:20')
+  dlgbutton('Últimas execuções').click()
+  dlgbutton('Próxima').click()
+  expect(dialog.locator('.agenda-pager')).to_contain_text('21–40 de 45')
+  dialog.get_by_role('button',name='Ver pedidos').last.click()
+  expect(dialog.locator('tbody tr')).to_have_count(50)
+  viewport=dialog.locator('.agenda-scroll')
+  viewport.evaluate('(e)=>e.scrollTop=e.scrollHeight')
+  assert viewport.evaluate('(e)=>e.scrollTop>0')
+  assert abs(dialog.locator('th').first.bounding_box()['y']-viewport.bounding_box()['y'])<3
+  for width,height in [(1360,850),(743,620),(390,650)]:
+   page.set_viewport_size({'width':width,'height':height})
+   assert dialog.evaluate('(d)=>d.scrollWidth<=d.clientWidth+1 && d.scrollHeight<=d.clientHeight+1')
+   assert viewport.evaluate('(e)=>e.scrollWidth<=e.clientWidth+1')
+   assert dlgbutton('Próxima').bounding_box()['y']<height-25
+  dlgbutton('Próxima').click()
+  expect(dialog.locator('tbody tr').first).to_contain_text('B2600051')
+  dlgbutton('Próxima').click()
+  expect(dialog.locator('.agenda-pager')).to_contain_text('101–113 de 113')
+  expect(dlgbutton('Próxima')).to_be_disabled()
+  dlgbutton('Anterior').click()
+  expect(dialog.locator('tbody tr').first).to_contain_text('B2600051')
+  dlgbutton('Voltar à agenda').click()
+  expect(dlgbutton('Últimas execuções')).to_have_attribute('aria-pressed','true')
+  expect(dialog.locator('.agenda-pager')).to_contain_text('21–40 de 45')
+  assert viewport.evaluate('(e)=>e.scrollWidth<=e.clientWidth+1')
+  dlgbutton('Horários').click()
+  expect(dialog.get_by_role('table',name='Horários')).to_be_visible()
+  assert viewport.evaluate('(e)=>e.scrollWidth<=e.clientWidth+1')
+  dialog.get_by_role('button',name='Editar 10:00').click()
+  expect(page.locator('dialog.agenda-list')).to_have_count(0)
   assert not errs,errs
   browser.close();http.shutdown();http.server_close()
   print('OK · navegação em Chromium, sessão, importação, conferência, reserva, unidade, configurador de etiquetas e desassociação com motivo.')
