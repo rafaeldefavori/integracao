@@ -1229,9 +1229,13 @@ class SQLTests(unittest.TestCase):
             c.execute(f"""CREATE TABLE dbo.T_Tasy_Prescricoes(ID bigint IDENTITY PRIMARY KEY,
                 {','.join(cols)}, ID_EXAME nvarchar(9), XML_REGISTRO nvarchar(max) NOT NULL,
                 DT_RECEBIMENTO datetime2 DEFAULT SYSDATETIME(),USUARIO_RECEBIMENTO varchar(100),
-                CANCELADO bit DEFAULT 0, DT_ULTIMA_CONSULTA datetime2, UNIQUE(NR_PRESCRICAO,NR_SEQUENCIA))""")
+                CANCELADO bit DEFAULT 0,MOTIVO_CANCELAMENTO nvarchar(300),DT_CANCELAMENTO datetime2,USUARIO_CANCELAMENTO nvarchar(100), DT_ULTIMA_CONSULTA datetime2, UNIQUE(NR_PRESCRICAO,NR_SEQUENCIA))""")
             c.execute("""ALTER TABLE dbo.T_Tasy_Exames_Vinculo ADD ID_TASY_PRESCRICAO bigint,
-                NR_PRESCRICAO bigint,NR_SEQUENCIA int,STATUS_ENVIO varchar(20)""")
+                NR_PRESCRICAO bigint,NR_SEQUENCIA int,STATUS_ENVIO varchar(20),ID bigint IDENTITY,
+                USUARIO_VINCULO nvarchar(100),DT_ETIQUETA_IMPRESSA datetime2,USUARIO_CONFIRMACAO_ETIQUETA nvarchar(100)""")
+            from pathlib import Path
+            c.execute((Path(__file__).resolve().parents[1]/'sql/018_operacao_tasy.sql').read_text())
+            while c.nextset(): pass
             c.execute("""INSERT t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo,
                 ENDPOINT_LISTAGEM,ENDPOINT_LOGIN,ENDPOINT_SENHA,BANCO_USER)
                 VALUES(96,'Hospital Sepaco','Tasy',1,'https://sepaco.invalid','ci','teste','leitor')""")
@@ -1263,9 +1267,61 @@ class SQLTests(unittest.TestCase):
             self.assertEqual([r['sequencia'] for r in group['itens']],[1,2])
             self.assertEqual(group['itens'][0]['exames'],[dict(numero='B2688881',status='ENVIADO'),dict(numero='B2688882',status='PENDENTE')])
         self.assertFalse(listing(status='cancelados'))
+        self.exercise_tasy_operations()
         with transaction() as c:
             self.assertEqual(c.execute('SELECT XML_REGISTRO FROM T_Tasy_Prescricoes WHERE ID=?',old).fetchval(),'<EXAME/>')
             c.execute('UPDATE t_config_integracoes SET ativo=0 WHERE id_origem_int=96')
         self.assertEqual(len(listing()),1)
         with self.assertRaises(HTTPException): main.import_now(96,'operador')
         with self.assertRaises(HTTPException): main.tasy_orders(7,'operador',None,'','todos')
+
+    def exercise_tasy_operations(self):
+        from types import SimpleNamespace
+        from integracao import laudos
+        from uuid import UUID
+        user='operador'
+        def queue(status='todos'):
+            return main.orders(user,96,status,'5501',1,None,None,None,'importacao',True)['items']
+        with transaction() as c:
+            key=c.execute("""INSERT T_Tasy_Prescricoes(NR_PRESCRICAO,NR_SEQUENCIA,NM_PACIENTE,DT_NASCIMENTO,NR_PRONTUARIO,
+                DS_DADO_CLINICO,DT_PRESCRICAO,XML_REGISTRO) OUTPUT inserted.ID VALUES(5501,1,'Paciente Teste','20000101','123',
+                N'Clínica fictícia',GETDATE(),'<EXAME/>')""").fetchval()
+        self.assertEqual(main.tasy_candidates(96,5501,user,'Paciente Teste')['candidatos'][0]['noPaciente'],13)
+        main.tasy_conference(96,5501,'conferir',main.UnimedPatient(anterior=0,paciente=13),user)
+        self.assertEqual(queue('pendentes')[0]['conferido'],1)
+        body=main.TasyBatch(itens=[dict(sequencia=key,paciente=13,quantidade=2)],unidade=2,tipo=3)
+        exams=main.tasy_reserve(96,body,user)
+        self.assertEqual(exams,main.tasy_reserve(96,body,user))
+        a,b=queue('reservados')
+        self.assertEqual(a['totalExames'],2)
+        self.assertEqual(a['reserva'],2)
+        self.assertTrue(all(x['exame'] for x in (a,b)))
+        def binding(row):return dict(origem=96,item=row['item'],exame=row['exame'])
+        main.change(main.UnitChange(**binding(a),anterior=None,unidade=1,etapa='entrada'),user)
+        main.change(main.UnitChange(**binding(a),anterior=None,unidade=2,etapa='execucao'),user)
+        def labels(rows,reason=None):
+            req=main.LabelRun(origem=96,pedidos=[binding(r) for r in rows],layout=dict(modelo='zebra',esquerda=0,topo=0,intervalo_x=1,intervalo_y=0,posicao=1),motivo=reason)
+            return main.label_run(req,user)
+        label=labels([a,b])
+        main.confirm_labels(main.Confirmation(origem=96,lote=UUID(label.headers['X-Lote'])),user)
+        self.assertEqual(len(queue('etiquetas_impressas')),2)
+        with self.assertRaises(HTTPException): labels([a,b])
+        label=labels([a,b],'Teste de reimpressão')
+        main.confirm_labels(main.Confirmation(origem=96,lote=UUID(label.headers['X-Lote'])),user)
+        main.unlink(main.Unlink(**binding(b),motivo='Revisão de vínculo'),user)
+        with transaction() as c:
+            self.assertEqual(c.execute('SELECT No_Paciente FROM T_Exames WHERE Id_Exame=?',b['exame']).fetchval(),0)
+            c.execute("UPDATE T_Exames SET Data_Saida=GETDATE(),Laudo_Liberado=1 WHERE Id_Exame=?",a['exame'])
+        req=main.ExistingExam(origem=96,item=key,exame=b['exame'],paciente=13,unidade=1,reservado=True)
+        main.associate_exam(req,user)
+        main.associate_exam(req,user)
+        self.assertEqual(len(queue('reservados')),2)
+        self.assertEqual(queue('prontos')[0]['exame'],a['exame'])
+        with patch.object(laudos,'generate',return_value=b'%PDF-ci'):
+            for scenario in ('negativo','positivo'):
+                response=main.simulate_report(main.SimulateReport(**binding(a),cenario=scenario),user)
+                self.assertTrue(response['simulado'])
+        self.assertEqual(main.sent_report(user,96,int(a['item']),a['exame']).body,b'%PDF-ci')
+        self.assertEqual(len(queue('enviados')),1)
+        self.assertTrue(any(row['operacao']=='DESASSOCIACAO' for row in main.history(user,96,int(b['item']))))
+        self.assertEqual(len(main.tasy_detail(96,5501,user)[0]['exames']),2)

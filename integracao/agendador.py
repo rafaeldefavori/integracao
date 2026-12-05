@@ -29,12 +29,12 @@ def enqueue_due(c,now):
 def prepare(c,run):
     try:
         access(c,run.responsavel,"agendar")
-        situation=origin_ok(c,run.origem,unimed=True)
+        situation=origin_ok(c,run.origem,unimed=True,tasy=True)
     except HTTPException as error:
         c.execute("UPDATE dbo.IntegradorAgendaExecucao SET erro=?,encerrada=SYSUTCDATETIME() WHERE id=?",
                   error.detail,run.id)
         return
-    mv=situation=="unimed"
+    mv="tasy" if situation=="tasy" else situation=="unimed"
     c.execute(f"""INSERT dbo.IntegradorAgendaItem(execucao,item,exame)
         SELECT ?,p.id_item_pedido,p.iap_id_exame FROM {queue_table(situation)} p """
         +laudos.patient_joins(mv)+" WHERE p.id_origem_int=? AND "+laudos.ready_to_send(mv),run.id,run.origem)

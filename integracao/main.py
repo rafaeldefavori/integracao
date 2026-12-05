@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import labels, operations, pacientes, laudos, agenda, agenda_importacao, unimed, importador, tasy
+from . import labels, operations, pacientes, laudos, agenda, agenda_importacao, unimed, importador, tasy, tasy_operacao, paciente_importacao
 from .db import ORIGENS, ORIGENS_CADASTRADAS, access, conflict, lock_source, origin_ok, queue_table, records, transaction
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -100,7 +100,8 @@ def context(user: User):
         types = records(c.execute("""SELECT No_Tipo_Exame AS id,Nome_Tipo_Exame AS nome FROM dbo.T_Tipos_Exame
             WHERE Prefixo_Codigo='B' AND (No_Tipo_Exame=3 OR Tipo_Geral=(
             SELECT Tipo_Geral FROM dbo.T_Tipos_Exame WHERE No_Tipo_Exame=3)) ORDER BY Nome_Tipo_Exame"""))
-    return dict(usuario=user, unidades=units, origens=origins, tipos=types, permissoes=rights)
+        tipos_tasy=records(c.execute("SELECT No_Tipo_Exame AS id,Nome_Tipo_Exame AS nome FROM dbo.T_Tipos_Exame WHERE Prefixo_Codigo LIKE '[A-Z]' ORDER BY Nome_Tipo_Exame"))
+    return dict(usuario=user, unidades=units, origens=origins, tipos=types, tiposTasy=tipos_tasy, permissoes=rights)
 
 
 class PatientPolicy(BaseModel,extra="forbid"):
@@ -115,7 +116,7 @@ def settings(user: User):
         origins=records(c.execute("""SELECT o.id,o.nome,ISNULL(p.conferir,0) AS conferir,
             ISNULL(p.cadastrar,0) AS cadastrar FROM ("""+ORIGENS+""") o
             LEFT JOIN dbo.IntegradorPacienteConfig p ON p.origem=o.id
-            WHERE o.situacao IN ('salutem','unimed') ORDER BY o.nome,o.id"""))
+            WHERE o.situacao IN ('salutem','unimed','tasy') ORDER BY o.nome,o.id"""))
         return {"etiqueta":labels.style(c),"origens":origins}
 
 
@@ -132,7 +133,7 @@ def save_label_style(body: labels.Style,user: User):
 def save_patient_policy(origem: Positive,body: PatientPolicy,user: User):
     with transaction() as c:
         access(c,user,"agendar")
-        origin_ok(c,origem,unimed=True)
+        origin_ok(c,origem,unimed=True,tasy=True)
         if c.execute("SELECT 1 FROM dbo.IntegradorPacienteConfig WITH(UPDLOCK,HOLDLOCK) WHERE origem=?",origem).fetchone():
             c.execute("""UPDATE dbo.IntegradorPacienteConfig SET conferir=?,cadastrar=?,usuario=?,
                 alterado_utc=SYSUTCDATETIME() WHERE origem=?""",body.conferir,body.cadastrar,user,origem)
@@ -176,12 +177,13 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
            dataPor: Literal["pedido","importacao","impressao"]="pedido", agrupar: bool=False):
     with transaction() as c:
         access(c,user)
-        situation=origin_ok(c,origem,consulta=True,unimed=True)
+        situation=origin_ok(c,origem,consulta=True,unimed=True,tasy=True)
         return order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor,agrupar)
 
 
 def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor,agrupar=False):
-    mv=situation.startswith("unimed")
+    sepaco=situation.startswith("tasy")
+    mv="tasy" if sepaco else situation.startswith("unimed")
     table=queue_table(situation)
     if inicio and fim and inicio > fim:
         raise HTTPException(400,"Intervalo de datas inválido.")
@@ -200,6 +202,8 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor,ag
     label_match = "et.origem=p.id_origem_int AND et.item=p.id_item_pedido AND et.exame=p.iap_id_exame AND et.cancelada IS NULL"
     printed_join = f"""OUTER APPLY (SELECT TOP (1) et.confirmada,et.usuario FROM dbo.IntegradorEtiqueta et
         WHERE {label_match} AND et.confirmada IS NOT NULL ORDER BY et.confirmada DESC,et.lote DESC) impressa"""
+    if sepaco:
+        printed_join=printed_join.replace(") impressa",") webimp CROSS APPLY(SELECT COALESCE(webimp.confirmada,CONVERT(datetime2,(p.impresso_legado AT TIME ZONE 'E. South America Standard Time') AT TIME ZONE 'UTC')) AS confirmada,COALESCE(webimp.usuario,p.operador_impressao) AS usuario) impressa")
     filter_joins = ""
     if dataPor == "impressao" and status != "etiquetas_impressas":
         raise HTTPException(400,"Selecione a fila Impressas para consultar a data de impressão.")
@@ -210,6 +214,8 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor,ag
             where.append("impressa.confirmada IS NOT NULL")
         else:
             printed = f"EXISTS (SELECT 1 FROM dbo.IntegradorEtiqueta et WHERE {label_match} AND et.confirmada IS NOT NULL)"
+            if sepaco:
+                printed="("+printed+" OR p.impresso_legado IS NOT NULL)"
             where.append(printed if status == "etiquetas_impressas" else "NOT " + printed)
     if status == "prontos":
         filter_joins = laudos.patient_joins(mv)
@@ -220,6 +226,8 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor,ag
         where.extend(["NOT "+sent,"""(SELECT TOP (1) l.estado FROM dbo.IntegradorEnvioSalutem l
             WHERE l.origem=p.id_origem_int AND l.item=p.id_item_pedido AND l.exame=p.iap_id_exame
             ORDER BY l.id DESC) IN ('FALHA','A_CONFIRMAR')"""])
+        if sepaco:
+            where[-1]="("+where[-1]+" OR p.status_legado IN ('FALHA','ERRO'))"
     if status == "desassociados":
         where.extend([reserved+" IS NULL", """EXISTS (SELECT 1 FROM dbo.IntegradorEvento ev
           WHERE ev.origem=p.id_origem_int AND ev.item=p.id_item_pedido AND ev.operacao='DESASSOCIACAO')"""])
@@ -256,6 +264,8 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor,ag
             params.extend([busca.strip()]*4)
     extra = ("CONVERT(varchar(20),p.pedido) AS pedido,CONVERT(varchar(20),p.codigo_pai) AS codigoPai,"
              "CONVERT(varchar(20),p.codigo) AS codigo,CONVERT(varchar(20),p.atendimento) AS atendimento,p.vinculo," if mv else "")
+    if sepaco:
+        extra+="CONVERT(varchar(20),p.sequencia_id) AS sequenciaId,p.status_legado AS statusLegado,(SELECT COUNT(*) FROM dbo.IntegradorFilaTasy ids WHERE ids.id_origem_int=p.id_origem_int AND ids.sequencia_id=p.sequencia_id AND ids.iap_id_exame IS NOT NULL) AS totalExames,"
     readiness = "p.iap_conferido=1 AND p.vinculo>0" if mv else "p.prontuario>0"
     start=(pagina-1)*40+1
     grouped=mv and agrupar and item is None
@@ -312,7 +322,9 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor,ag
         AND item=p.id_item_pedido AND exame=p.iap_id_exame ORDER BY id DESC) l ORDER BY k.linha"""
     if grouped:
         sql+=",p.codigo_pai,p.codigo,p.id_item_pedido"
-    if status == "prontos" and situation not in ("salutem","unimed"):
+    if sepaco:
+        sql=sql.replace("cancelado.motivo AS motivoCancelamento","COALESCE(cancelado.motivo,p.motivo_legado) AS motivoCancelamento")
+    if status == "prontos" and situation not in ("salutem","unimed","tasy"):
         return {"items": [], "proxima": False}
     rows = records(c.execute(sql,*args))
     if grouped:
@@ -362,10 +374,13 @@ def existing_exams(origem: Positive,item: Item,paciente: Positive,user: User,
                    busca: str=Query("",max_length=9,pattern="^[A-Za-z0-9]*$"),antes: Exam | None=None):
     with transaction() as c:
         access(c,user,"operar")
-        mv=origin_ok(c,origem,unimed=True)=="unimed"
-        order=operations.association_order(c,origem,item,paciente,mv)
-        if (order.exame or "").strip():
-            conflict("O item já tem um exame associado.")
+        situation=origin_ok(c,origem,unimed=True,tasy=True)
+        if situation=="tasy":
+            tasy_operacao.sequence(c,origem,item,paciente)
+        else:
+            order=operations.association_order(c,origem,item,paciente,situation=="unimed")
+            if (order.exame or "").strip():
+                conflict("O item já tem um exame associado.")
         number=busca.upper()
         rows=operations.available_exams(c,paciente,number,antes)
         blocked=[]
@@ -387,7 +402,11 @@ def associate_exam(body: ExistingExam,user: User):
     with transaction() as c:
         c.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
         access(c,user,"operar")
-        mv=origin_ok(c,body.origem,unimed=True)=="unimed"
+        situation=origin_ok(c,body.origem,unimed=True,tasy=True)
+        if situation=="tasy":
+            tasy_operacao.associate(c,body.origem,body.item,body.exame,body.paciente,body.reservado,body.unidade,user)
+            return {"exame":body.exame}
+        mv=situation=="unimed"
         if not mv and os.getenv("Integracoes__PermitirOperacoesSalutem","false").lower() not in ("true","1"):
             conflict("As operações do Salutem estão desabilitadas na homologação.")
         operations.associate(c,body.origem,body.item,body.exame,body.paciente,body.reservado,body.unidade,user,mv)
@@ -426,7 +445,8 @@ def reserve(body: Reserve, request: Request, user: User):
 def change(body: UnitChange, user: User):
     with transaction() as c:
         access(c,user,"operar")
-        mv=origin_ok(c,body.origem,unimed=True)=="unimed"
+        situation=origin_ok(c,body.origem,unimed=True,tasy=True)
+        mv="tasy" if situation=="tasy" else situation=="unimed"
         operations.register_unit(c,body.origem,body.item,body.exame,body.etapa,body.unidade,body.anterior,user,mv=mv)
     return {"gravado":True}
 
@@ -435,8 +455,11 @@ def change(body: UnitChange, user: User):
 def unlink(body: Unlink, user: User):
     with transaction() as c:
         access(c,user,"cancelar")
-        mv=origin_ok(c,body.origem,unimed=True)=="unimed"
-        operations.unlink(c,body.origem,body.item,body.exame,body.motivo,user,mv=mv)
+        situation=origin_ok(c,body.origem,unimed=True,tasy=True)
+        if situation=="tasy":
+            tasy_operacao.unlink(c,body.origem,body.item,body.exame,body.motivo,user)
+        else:
+            operations.unlink(c,body.origem,body.item,body.exame,body.motivo,user,mv=situation=="unimed")
     return {"gravado":True}
 
 
@@ -469,8 +492,12 @@ class Cancelamento(BaseModel, extra="forbid"):
 def cancel_orders(body: Cancelamento, user: User):
     with transaction() as c:
         access(c,user,"cancelar")
-        mv=origin_ok(c,body.origem,unimed=True)=="unimed"
-        total = operations.cancel_orders(c,body.origem,{r.item:r.exame for r in body.pedidos},body.motivo,user,mv=mv)
+        situation=origin_ok(c,body.origem,unimed=True,tasy=True)
+        expected={r.item:r.exame for r in body.pedidos}
+        if situation=="tasy":
+            total=tasy_operacao.cancel(c,body.origem,expected,body.motivo,user)
+        else:
+            total=operations.cancel_orders(c,body.origem,expected,body.motivo,user,mv=situation=="unimed")
     return {"cancelados":total, "jaCancelados":len(body.pedidos)-total}
 
 
@@ -478,7 +505,10 @@ def cancel_orders(body: Cancelamento, user: User):
 def history(user: User, origem: Positive, item: Item):
     with transaction() as c:
         access(c,user)
-        mv=origin_ok(c,origem,consulta=True,unimed=True).startswith("unimed")
+        situation=origin_ok(c,origem,consulta=True,unimed=True,tasy=True)
+        if situation.startswith("tasy"):
+            return tasy_operacao.history(c,origem,item)
+        mv=situation.startswith("unimed")
         conference = """ UNION ALL SELECT COALESCE(ev.acao,N'CONFERÊNCIA'),NULL,NULL,ev.usuario,ev.justificativa,ev.em_utc
             FROM dbo.IntegradorPedidoConferencia ev JOIN dbo.IntegradorPedidoItem i ON i.origem=ev.origem AND i.pedido=ev.pedido
             WHERE i.origem=? AND i.item_legado=? AND (ev.item IS NULL OR ev.item=i.item_legado)""" if mv else ""
@@ -554,7 +584,8 @@ def label_run(body: LabelRun, user: User):
         raise HTTPException(400,"A nova via precisa pertencer à seleção.")
     with transaction() as c:
         access(c,user,"operar")
-        table=queue_table(origin_ok(c,body.origem,unimed=True))
+        situation=origin_ok(c,body.origem,unimed=True,tasy=True)
+        table=queue_table(situation)
         contents=labels.pdf(list(expected.values()),body.layout,estilo=labels.style(c))
         lock_source(c,body.origem)
         slots = ",".join("?" for _ in expected)
@@ -564,6 +595,8 @@ def label_run(body: LabelRun, user: User):
                 AND et.cancelada IS NULL) THEN 1 ELSE 0 END AS reimpressao) v
             WHERE p.id_origem_int=? AND p.id_item_pedido IN ({slots})
               AND (p.iap_status IS NULL OR p.iap_status<>N'CANCELADO')"""
+        if situation=="tasy":
+            orders=orders.replace("THEN 1 ELSE 0 END AS reimpressao","OR p.impresso_legado IS NOT NULL THEN 1 ELSE 0 END AS reimpressao")
         actual = c.execute("SELECT p.id_item_pedido,LTRIM(RTRIM(p.iap_id_exame)),v.reimpressao "+orders,
                            body.origem,*expected).fetchall()
         if {item:exam for item,exam,_ in actual} != expected:
@@ -585,7 +618,8 @@ def label_run(body: LabelRun, user: User):
 def confirm_labels(body: Confirmation, user: User):
     with transaction() as c:
         access(c,user,"operar")
-        table=queue_table(origin_ok(c,body.origem,unimed=True))
+        situation=origin_ok(c,body.origem,unimed=True,tasy=True)
+        table=queue_table(situation)
         lock_source(c,body.origem)
         selection="lote=? AND origem=? AND usuario=?"
         args=[str(body.lote),body.origem,user]
@@ -620,6 +654,12 @@ def confirm_labels(body: Confirmation, user: User):
             END""",body.motivo,*args)
         while c.nextset():
             pass
+        if situation=="tasy":
+            c.execute("""UPDATE v SET DT_ETIQUETA_IMPRESSA=CONVERT(datetime2,(l.confirmada AT TIME ZONE 'UTC') AT TIME ZONE 'E. South America Standard Time'),
+                USUARIO_CONFIRMACAO_ETIQUETA=l.usuario FROM dbo.T_Tasy_Exames_Vinculo v
+                JOIN dbo.IntegradorEtiqueta l ON l.item=v.ID*2+1 AND l.exame=v.ID_EXAME
+                WHERE l.lote=? AND l.origem=? AND l.usuario=? AND l.confirmada IS NOT NULL AND (? IS NULL OR l.item=?)""",
+                str(body.lote),body.origem,user,body.item,body.item)
     return {"confirmado":True}
 
 class SimulateReport(Binding, extra="forbid"):
@@ -653,8 +693,8 @@ def review_delivery(body: ReviewDelivery,user: User):
 def sent_report(user: User, origem: Positive, item: Item, exame: Exam):
     with transaction() as c:
         access(c,user)
-        mv=origin_ok(c,origem,consulta=True,unimed=True).startswith("unimed")
-        pdf = laudos.stored_pdf(c,origem,item,exame,mv)
+        situation=origin_ok(c,origem,consulta=True,unimed=True,tasy=True)
+        pdf = laudos.stored_pdf(c,origem,item,exame,"tasy" if situation.startswith("tasy") else situation.startswith("unimed"))
     return Response(pdf,media_type="application/pdf",headers={"Content-Disposition":f'inline; filename="{exame}.pdf"'})
 
 @app.get("/api/agenda")
@@ -842,6 +882,73 @@ def unimed_create_order_patient(origem: Positive,pedido: Item,body: NewPatient,u
         access(c,user,"operar")
         unimed.check_origin(c,origem,write=True)
         return unimed.create_patient(c,origem,pedido,body,user)
+
+
+@app.get('/api/tasy/{origem}/pedidos/{pedido}/completo')
+def tasy_detail(origem: Positive,pedido: Item,user: User):
+    with transaction() as c:
+        access(c,user)
+        tasy.check_origin(c,origem)
+        return tasy_operacao.detail(c,origem,pedido)
+
+
+@app.get('/api/tasy/{origem}/pedidos/{pedido}/pacientes')
+def tasy_candidates(origem: Positive,pedido: Item,user: User,busca: str=Query('',max_length=80)):
+    with transaction() as c:
+        access(c,user,'operar')
+        tasy.check_origin(c,origem,write=True)
+        return tasy_operacao.candidates(c,origem,pedido,busca)
+
+
+@app.post('/api/tasy/{origem}/pedidos/{pedido}/{acao}')
+def tasy_conference(origem: Positive,pedido: Item,acao: Literal['conferir','retirar-conferencia','paciente'],
+                    body: UnimedPatient | NewPatient,user: User):
+    with transaction() as c:
+        access(c,user,'operar')
+        tasy.check_origin(c,origem,write=True)
+        lock_source(c,origem)
+        if acao=='paciente' and isinstance(body,NewPatient):
+            if not date(1900,1,1)<=body.nascimento<=date.today():
+                conflict('Confira a data de nascimento.')
+            name=" ".join(body.nome.split()).title()
+            cpf="".join(ch for ch in (body.cpf or '') if ch.isdigit())
+            if len(name)<3 or len(name.encode('utf-16-le'))>160 or (cpf and (len(cpf)!=11 or len(set(cpf))==1)):
+                conflict('Confira os dados do novo cadastro.')
+            number=paciente_importacao.insert_if_absent(c,name,body.nascimento,body.sexo,cpf,body.celular,user)
+            if not number:
+                conflict('Há um cadastro semelhante. Selecione o paciente existente.')
+            tasy_operacao.confirm(c,origem,pedido,0,number,body.justificativa,user)
+            return {'noPaciente':number}
+        if acao=='paciente' or not isinstance(body,UnimedPatient):
+            raise HTTPException(422,'Dados incompatíveis com a operação.')
+        tasy_operacao.confirm(c,origem,pedido,body.anterior,body.paciente,body.justificativa,user,acao=='conferir')
+    return {'gravado':True}
+
+
+class TasyReservation(BaseModel,extra='forbid'):
+    sequencia: Item
+    paciente: Positive
+    quantidade: int=Field(ge=1,le=100)
+
+
+class TasyBatch(BaseModel,extra='forbid'):
+    itens: list[TasyReservation]=Field(min_length=1,max_length=100)
+    tipo: Positive
+    unidade: int
+
+
+@app.post('/api/tasy/{origem}/reservas')
+def tasy_reserve(origem: Positive,body: TasyBatch,user: User):
+    with transaction() as c:
+        access(c,user,'operar')
+        tasy.check_origin(c,origem,write=True)
+        if len({r.sequencia for r in body.itens})!=len(body.itens):
+            conflict('Seleção com sequências repetidas.')
+        result=[]
+        for r in sorted(body.itens,key=lambda i:i.sequencia):
+            nums=tasy_operacao.reserve(c,origem,r.sequencia,r.paciente,body.unidade,body.tipo,r.quantidade,user)
+            result.extend(dict(item=str(r.sequencia),exame=n) for n in nums)
+        return result
 
 
 class ReservationItem(BaseModel):

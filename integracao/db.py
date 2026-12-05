@@ -143,6 +143,8 @@ def origin_ok(c, origin, *, consulta=False, unimed=False, tasy=False):
     if unimed and (row.situacao == "unimed" or (consulta and row.situacao == "unimed_inativa")):
         return row.situacao
     if tasy and (row.situacao == "tasy" or (consulta and row.situacao == "tasy_inativa")):
+        from .tasy import check_origin
+        check_origin(c,origin,write=not consulta)
         return row.situacao
     if row.situacao in ("outro", "unimed", "unimed_inativa", "tasy", "tasy_inativa"):
         raise HTTPException(409, "Esta origem utiliza outra integração.")
@@ -162,4 +164,6 @@ def event(c, origin, item, exam, action, unit, user, reason=None):
 
 
 def queue_table(situation):
+    if situation.startswith("tasy"):
+        return "dbo.IntegradorFilaTasy"
     return "dbo.IntegradorFilaUnimed" if situation.startswith("unimed") else "dbo.t_pedidos_ame2"

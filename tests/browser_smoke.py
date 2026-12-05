@@ -30,10 +30,14 @@ def run():
     assert body==dict(simbolo='qr',fonte=8,lado=7.5);session['label_style']=data=body
    elif path=='/api/configuracoes/pacientes/85':
     assert body==dict(conferir=False,cadastrar=True);session['policy85']=data=body
-   elif path=='/api/tasy/96/prescricoes':
-    data={'items':[{'prescricao':'5500','paciente':'Paciente Tasy Fictício','itens':[
-       {'sequencia':1,'procedimento':'Biópsia','exames':[{'numero':'B2688881','status':'ENVIADO'},{'numero':'B2688882'}]},
-       {'sequencia':2,'procedimento':'Citologia','exames':[]}]}],'proxima':False}
+   elif path=='/api/pedidos' and q.get('origem')==['96']:
+    base=dict(paciente='Paciente Tasy Fictício',pedido='5500',codigo='1',codigoPai='4',sequenciaId='4',conferido=True,vinculo=13,noPaciente=13,correspondencias=1,totalExames=2)
+    data={'items':[dict(base,item='13',exame='B2688881'),dict(base,item='15',exame='B2688882')],'proxima':False}
+   elif path=='/api/tasy/96/reservas':
+    assert body['itens']==[dict(sequencia='4',paciente=13,quantidade=3)]
+    data=[dict(exame='B2688883')]
+   elif path=='/api/tasy/96/pedidos/5500/completo':
+    data=[dict(NR_SEQUENCIA=1,NM_MEDICO='Médico Tasy',NR_CRM='12345',DS_DADO_CLINICO='Teste',exames=['B2688881','B2688882'])]
    elif path=='/api/importacoes/96/executar':
     data={'id':999,'nova':True}
    elif path=='/api/unimed/85/recebimentos':
@@ -538,21 +542,25 @@ def run():
   page.select_option('#origem','7')
   expect(page.locator('#fila-salutem')).to_be_visible()
   page.select_option('#origem','96')
-  grid=page.get_by_role('table',name='Prescrições importadas do Sepaco')
+  grid=page.locator('#linhas')
   expect(page.locator('#titulo-fila')).to_have_text('Prescrições do Tasy')
-  expect(grid).to_be_visible()
   expect(grid.get_by_text('Paciente Tasy Fictício',exact=True)).to_have_count(1)
-  expect(grid).to_contain_text('B2688881 · ENVIADO')
+  expect(grid).to_contain_text('B2688881')
   expect(grid).to_contain_text('B2688882')
-  expect(grid).to_contain_text('Sem reserva')
-  expect(page.locator('#fila-salutem')).to_be_hidden()
+  grid.get_by_role('button',name='Ver pedido completo').click()
+  expect(dialog).to_contain_text('Médico Tasy')
+  page.locator('#fechar').click()
+  grid.get_by_role('button',name='Ajustar quantidade').first.click()
+  dialog.get_by_role('spinbutton').fill('3')
+  dlgbutton('Confirmar reserva').click()
+  expect(page.locator('#mensagem')).to_contain_text('B2688883')
   page.locator('#importar-tasy').click()
   expect(dialog).to_contain_text('Consulta de pendências do Sepaco solicitada.')
   dlgbutton('Programação').click()
   expect(dialog.get_by_role('row').filter(has_text='Hospital Sepaco').get_by_role('button',name='Configurar')).to_be_visible()
   page.locator('#fechar').click()
   page.select_option('#origem','7')
-  expect(grid).to_have_count(0)
+  expect(grid.get_by_text('Paciente Tasy Fictício',exact=True)).to_have_count(0)
   expect(page.locator('#controle-etiquetas')).to_be_visible()
   assert not errs,errs
   browser.close();http.shutdown();http.server_close()

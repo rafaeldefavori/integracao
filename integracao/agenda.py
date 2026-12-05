@@ -42,7 +42,7 @@ def save(c,body,user,now):
     if body.id is not None and not body.ativo:
         retained={r[0] for r in c.execute("SELECT origem FROM dbo.IntegradorAgendaOrigem WHERE agenda=?",body.id)}
     for origin in set(body.origens)-retained:
-        origin_ok(c,origin,unimed=True)
+        origin_ok(c,origin,unimed=True,tasy=True)
     # Serializa as alterações do cadastro e protege a unicidade inclusive na primeira inclusão.
     other = c.execute("""SELECT id FROM dbo.IntegradorAgendaEnvio WITH (UPDLOCK,HOLDLOCK)
         WHERE horario=?""",body.horario).fetchone()

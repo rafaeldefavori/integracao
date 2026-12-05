@@ -27,10 +27,10 @@ function received(r, remote=false) {
 const source = () => Number($('origem').value);
 const unit = () => Number($('unidade').value);
 const originState = () => state.context?.origens.find(o => o.id === source())?.situacao;
-const permission = name => Boolean(state.context?.permissoes[name]) && ['salutem','unimed'].includes(originState());
+const permission = name => Boolean(state.context?.permissoes[name]) && ['salutem','unimed','tasy'].includes(originState());
 const isUnimed = () => ['unimed','unimed_inativa'].includes(originState());
 const isTasy = () => ['tasy','tasy_inativa'].includes(originState());
-let tasyCursors = [null];
+const groupedOrigin = () => isUnimed() || isTasy();
 const unimedOperator = () => originState()==='unimed' && Boolean(state.context?.permissoes.operar);
 let unimedCursors = [null];
 const statusNames = {tasy_inativa:'inativa',unimed_inativa:'inativa',inativa:'inativa', outro:'outro sistema', historica:'histórico', indefinida:'sistema a identificar'};
@@ -67,7 +67,6 @@ function loginScreen() {
   state.selected.clear();
   $('linhas').replaceChildren();
   $('lista-unimed').replaceChildren();
-  $('lista-tasy').replaceChildren();
   $('conteudo').replaceChildren();
   $('usuario').textContent = '';
   document.body.classList.remove('signed-in');
@@ -143,7 +142,7 @@ async function action(fn) {
   if (state.saving) return;
   state.saving = true;
   const current = document.activeElement;
-  const blocking = ['unidade','origem','situacao-tasy','importar-tasy','local','externo','controle-etiquetas','buscar','status','data-por','inicio','fim','lote','anterior','proxima','fechar'];
+  const blocking = ['unidade','origem','importar-tasy','local','externo','controle-etiquetas','buscar','status','data-por','inicio','fim','lote','anterior','proxima','fechar'];
   for (const id of blocking) $(id).disabled = true;
   try { say(); await fn(); }
   catch (e) { say(e.message, true); }
@@ -162,7 +161,7 @@ function controls() {
   $('origem').disabled = state.saving || !$('unidade').value || !state.context?.origens.length;
   $('externo').disabled = !source() || !$('unidade').value || (originState() !== 'salutem' && !unimedOperator());
   const count = state.selected.size;
-  const mv=isUnimed();
+  const mv=groupedOrigin();
   $('selecao').textContent = count ? count + (mv?(count===1?' item selecionado':' itens selecionados'):(count===1?' pedido selecionado':' pedidos selecionados')) : (mv?'Nenhum item selecionado':'Nenhum pedido selecionado');
   $('conferir-lote').textContent=mv?'Conferir solicitações':'Conferir selecionados';
   const chosen=state.rows.filter(r=>state.selected.has(r.item));
@@ -172,7 +171,7 @@ function controls() {
   $('cancelar-lote').disabled = !count || chosen.some(r=>!canCancel(r));
   $('etiquetas').hidden=state.remote;
   $('etiquetas').disabled=!permission('operar') || !count || chosen.some(r=>!r.exame || r.statusEnvio==='CANCELADO');
-  $('lote').disabled = !permission('operar') || !count || (!state.remote && (!$('tipo').value || chosen.some(r=>r.exame || !r.conferido || !canConfirm(r))));
+  $('lote').disabled = !permission('operar') || !count || (!state.remote && (!$('tipo').value || chosen.some(r=>(r.exame && !isTasy()) || !r.conferido || !canConfirm(r))));
   $('anterior').disabled = state.page <= 1;
   $('proxima').disabled = !state.next;
   const eligible = [...$('linhas').querySelectorAll('input:enabled')];
@@ -197,27 +196,17 @@ async function load(page = 1) {
   state.page = page; state.rows = []; state.next = false; state.selected.clear();
   $('linhas').replaceChildren(); $('pagina').textContent = '';
   const mv = isUnimed(), sepaco=isTasy();
-  $('fila-tasy').hidden=!sepaco;
-  $('controle-etiquetas').hidden=sepaco;
-  $('lista-tasy').replaceChildren();
-  $('fila-salutem').classList.toggle('unimed-queue',mv);
+  $('importar-tasy').hidden=!sepaco || !$('unidade').value || originState()!=='tasy' || !(state.context.permissoes.operar || state.context.permissoes.agendar);
+  const kinds=sepaco?(state.context.tiposTasy||state.context.tipos):state.context.tipos;
+  options($('tipo'),kinds,'Selecione o tipo',Number($('tipo').value)||3);
+  $('fila-salutem').classList.toggle('unimed-queue',mv || sepaco);
   $('sistema-atual').textContent=sepaco?'Tasy · Sepaco':mv?'MV · Unimed Piracicaba':'Salutem';
   $('externo').textContent=mv?'Buscar no MySQL':'Buscar no Salutem';
   $('externo').hidden=sepaco || (mv && !unimedOperator());
-  $('fila-salutem').hidden=sepaco || (mv && state.remote);
+  $('fila-salutem').hidden=mv && state.remote;
   $('fila-unimed').hidden=!mv || !state.remote;
-  $('data-por').querySelector('[value="pedido"]').textContent=mv?'Recebimento na FastAPI':'Data do pedido no Salutem';
+  $('data-por').querySelector('[value="pedido"]').textContent=mv?'Recebimento na FastAPI':sepaco?'Data da prescrição':'Data do pedido no Salutem';
   $('lista-unimed').replaceChildren();
-  if (sepaco) {
-    $('titulo-fila').textContent='Prescrições do Tasy';
-    $('local').setAttribute('aria-pressed','true');
-    $('externo').setAttribute('aria-pressed','false');
-    $('controle-etiquetas').setAttribute('aria-pressed','false');
-    $('importar-tasy').hidden=!$('unidade').value || originState()!=='tasy' ||
-      !(state.context.permissoes.operar || state.context.permissoes.agendar);
-    controls();
-    return loadTasy(page,generation);
-  }
   if (mv && state.remote) {
     controls();
     return loadUnimed(page,generation);
@@ -229,15 +218,19 @@ async function load(page = 1) {
   option.hidden=option.disabled=!printed;
   if (enteringPrinted) $('data-por').value='impressao';
   else if (!printed && $('data-por').value==='impressao') $('data-por').value='importacao';
-  $('titulo-fila').textContent = labels ? 'Controle de etiquetas' : 'Entrada de material';
+  $('titulo-fila').textContent = labels ? 'Controle de etiquetas' : sepaco?'Prescrições do Tasy':'Entrada de material';
   $('controle-etiquetas').setAttribute('aria-pressed',String(labels));
   const headers = labels ? ['Exame / Pedido','Paciente','Último PDF gerado','Impressão','Ações']
     : ['Paciente / Pedido','Procedimento / Médico','Dados clínicos','Conferência / Exame IAP','Ações'];
   if (mv && labels) headers.splice(0,2,'Exame IAP','Código pai / Item');
   else if (mv) headers.splice(0,4,'Código pai / Item','Procedimento / material','Situação','Exame IAP');
+  if (sepaco) {
+    if (labels) headers[1]='Sequência';
+    else headers.splice(0,4,'Sequência','Procedimento / Médico','Situação','Exame IAP');
+  }
   headers.forEach((title,i)=>{
     const th=$('cabecalho-fila').cells[i+1];
-    th.textContent=title; th.classList.toggle('clinical-column',!labels && !mv && i===2);
+    th.textContent=title; th.classList.toggle('clinical-column',!labels && !mv && !sepaco && i===2);
   });
   $('tipo-label').hidden = state.remote || labels;
   $('lote').hidden = labels;
@@ -258,7 +251,7 @@ async function load(page = 1) {
     p.set('integracaoId',source()); p.set('somenteNovos','true'); url = service+'pedidos';
   } else {
     localFilters(p);
-    if (mv) p.set('agrupar','true');
+    if (mv || sepaco) p.set('agrupar','true');
     url = 'api/pedidos';
   }
   let data;
@@ -281,47 +274,8 @@ async function load(page = 1) {
   $('vazio').hidden = Boolean(state.rows.length);
   renderRows(); controls();
 }
-const unimedPath = r => 'api/unimed/'+source()+'/pedidos/'+r.pedido;
-const orderName = r => r.pedido ? r.pedido+' · Item '+r.codigoPai+'/'+r.codigo : r.item;
-
-async function loadTasy(page,generation) {
-  const out=$('lista-tasy');
-  if (page===1) tasyCursors=[null];
-  if (!$('unidade').value) { out.append(dom('p','Selecione a unidade de trabalho.','empty')); return; }
-  const params=new URLSearchParams({busca:$('busca').value.trim(),status:$('situacao-tasy').value});
-  if (tasyCursors[page-1]) params.set('antes',tasyCursors[page-1]);
-  out.replaceChildren(dom('p','Carregando prescrições…','empty'));
-  let data;
-  try { data=await api('api/tasy/'+source()+'/prescricoes?'+params); }
-  catch(e) {
-    if (generation===state.generation) {out.replaceChildren(dom('p','Consulta indisponível.','empty'));throw e;}
-    return;
-  }
-  if (generation!==state.generation) return;
-  if (!data.items.length) {out.replaceChildren(dom('p','Nenhuma prescrição encontrada.','empty'));return;}
-  const headers=['Sequência','Procedimento / material','Médico','Importação no IAP','Exames IAP','Situação'];
-  const grid=agendaTable('Prescrições importadas do Sepaco','tasy-table',headers,[]);
-  const body=grid.querySelector('tbody');
-  for (const rx of data.items) {
-    const row=body.insertRow(), heading=dom('th'), title=dom('div',null,'receipt-title');
-    row.className='receipt-head';heading.colSpan=headers.length;
-    title.append(dom('strong',rx.paciente||'Sem identificação'),dom('span','Prescrição '+rx.prescricao),
-      dom('span','Nascimento '+day(rx.nascimento)),dom('span','Atendimento '+(rx.atendimento||'—')),
-      dom('span','Pedido '+day(rx.data)));
-    heading.append(title);row.append(heading);
-    for (const item of rx.itens) {
-      const line=body.insertRow(), exams=dom('div');
-      for(const exam of item.exames) exams.append(dom('div',exam.numero+(exam.status?' · '+exam.status:'')));
-      const material=[item.procedimento,item.material].filter(Boolean).join(' · ');
-      const status=item.cancelado?'Cancelado':item.exames.length?'Reservado':'Sem reserva';
-      for(const value of [item.sequencia,material||'—',item.medico||'—',received(item),item.exames.length?exams:'—',status])
-        line.insertCell().append(value);
-    }
-  }
-  out.replaceChildren(grid,agendaPager('Página '+page,page>1?()=>load(page-1):null,data.proxima?()=>{
-    tasyCursors[page]=data.items.at(-1).prescricao;return load(page+1);
-  }:null));
-}
+const prescriptionPath = r => 'api/'+(isTasy()?'tasy':'unimed')+'/'+source()+'/pedidos/'+r.pedido;
+const orderName = r => isTasy()?r.pedido+' · Seq. '+r.codigo:r.pedido ? r.pedido+' · Item '+r.codigoPai+'/'+r.codigo : r.item;
 
 async function loadUnimed(page,generation) {
   const out=$('lista-unimed');
@@ -410,7 +364,7 @@ function unimedSourceFields(out,d) {
 }
 
 async function unimedReceipt(r) {
-  const detail=await api(unimedPath(r)+'/completo'),items=detail.itens;
+  const detail=await api(prescriptionPath(r)+'/completo'),items=detail.itens;
   const out=agendaList('Pedido '+r.pedido,[detail.dados.paciente,'Atendimento '+detail.dados.atendimento,
     $('origem').selectedOptions[0].text].join(' · '));
   $('dialogo').classList.add('order-detail');
@@ -439,7 +393,7 @@ async function unimedReceipt(r) {
       const panel=show('Retirar conferência','Solicitação '+r.pedido);
       panel.append(dom('p','Retirar a conferência do paciente '+r.paciente+' para todos os materiais desta solicitação?'),
         dialogFooter(button('Voltar',()=>unimedReceipt(r)),button('Confirmar retirada',async()=>{
-          await api(unimedPath(r)+'/retirar-conferencia','POST',{anterior:current.vinculo,paciente:current.vinculo});
+          await api(prescriptionPath(r)+'/retirar-conferencia','POST',{anterior:current.vinculo,paciente:current.vinculo});
           await finish('Conferência retirada da solicitação '+r.pedido+'.');
         },'primary')));
     }));
@@ -462,7 +416,7 @@ function canCancel(r) {
     !['ENVIADO','A_CONFIRMAR'].includes(r.envioEstado);
 }
 function canIdentify(r) {
-  const pendingLegacy=isUnimed() && r.vinculo>0 && !r.conferido;
+  const pendingLegacy=isTasy() || (isUnimed() && r.vinculo>0 && !r.conferido);
   return !state.remote && permission('operar') && (!r.exame || pendingLegacy) && !r.enviado && r.statusEnvio == null;
 }
 function identified(r) {
@@ -471,17 +425,49 @@ function identified(r) {
 function canConfirm(r) {
   return canIdentify(r) && identified(r);
 }
+async function tasyDetail(r) {
+  const rows=await api(prescriptionPath(r)+'/completo');
+  const out=agendaList('Prescrição '+r.pedido,r.paciente);
+  for(const row of rows) {
+    orderSection(out,'Sequência '+row.NR_SEQUENCIA,[
+      ['Médico',row.NM_MEDICO],['CRM',[row.NR_CRM,row.UF_CRM].filter(Boolean).join(' / ')],
+      ['Material',row.DS_MATERIAL_EXAME],['Procedimento',row.DS_PROCEDIMENTO],['Dados clínicos',row.DS_DADO_CLINICO],
+      ['Observação',row.DS_OBSERVACAO],['Exames vinculados',row.exames.join(', ')]]);
+    const more=dom('details'),title=dom('summary','Todos os campos da sequência '+row.NR_SEQUENCIA);
+    more.append(title);orderSection(more,'Dados da origem',Object.entries(row).filter(([key])=>key!=='exames'));
+    out.append(more);
+  }
+}
+function tasyReserveDialog(selected) {
+  const out=show('Reservar exames do Tasy','Unidade '+unitName(unit())),grid=dom('div',null,'dialog-fields');
+  const sequences=[...new Map(selected.map(r=>[r.sequenciaId,r])).values()];
+  const kind=field(grid,'Tipo de exame',$('tipo').selectedOptions[0]?.text);kind.readOnly=true;
+  const items=sequences.map(r=>{
+    const total=field(grid,'Total para prescrição '+r.pedido+' · sequência '+r.codigo,Math.max(1,r.totalExames||0),'number');
+    total.min=Math.max(1,r.totalExames||0);total.max=100;total.step=1;
+    return {r,total};
+  });
+  out.append(grid,dom('p','O total inclui os exames já vinculados. Somente os números que faltam serão gerados.'));
+  out.append(dialogFooter(button('Confirmar reserva',async()=>{
+    if (items.some(({total})=>!total.value || !total.checkValidity())) throw new Error('Confira a quantidade de cada sequência.');
+    const result=await api('api/tasy/'+source()+'/reservas','POST',{unidade:unit(),tipo:Number($('tipo').value),
+      itens:items.map(({r,total})=>({sequencia:r.sequenciaId,paciente:r.noPaciente,quantidade:Number(total.value)}))});
+    $('status').value='reservados';state.page=1;await finish('Exames vinculados: '+result.map(x=>x.exame).join(', '));
+  },'primary')));
+}
 function receiptHeader(r,canEdit) {
   const tr=dom('tr',null,'receipt-head'), cell=dom('th');
   cell.colSpan=6;
   const line=dom('div',null,'receipt-title');
   line.append(dom('strong',r.paciente||'Sem identificação',identified(r)?'identified-name':''));
   if (r.pacienteNovo) line.append(dom('span','Novo','tag ok'));
-  line.append(dom('span','Solicitação '+r.pedido));
+  line.append(dom('span',(isTasy()?'Prescrição ':'Solicitação ')+r.pedido));
   line.append(dom('span',r.conferido?'Paciente conferido':identified(r)?'Paciente a conferir':'Paciente a identificar','tag '+(r.conferido?'ok':'warn')));
   const actions=dom('div',null,'receipt-actions');
   if (canEdit && !r.conferido && !inLabelQueue()) actions.append(button('Identificar paciente',()=>patient(r),'primary'));
-  actions.append(button('Ver pedido completo',()=>unimedReceipt(r)));
+  if (isTasy() && canEdit && identified(r) && !inLabelQueue() && (!r.conferido || !r.exame))
+    actions.append(button(r.conferido?'Retirar conferência':'Confirmar conferência',()=>confer(r)));
+  actions.append(button('Ver pedido completo',()=>isTasy()?tasyDetail(r):unimedReceipt(r)));
   line.append(actions);
   const parts=['Nascimento '+day(r.nascimento)];
   if (r.atendimento) parts.push('Atendimento '+r.atendimento);
@@ -489,7 +475,7 @@ function receiptHeader(r,canEdit) {
   parts.push('Recebimento '+day(r.data),'Importação '+received(r));
   cell.append(line,dom('small',parts.join(' · ')));
   if (r.revisaoPaciente) cell.append(dom('small',r.revisaoPaciente));
-  if (!inLabelQueue() && r.clinica?.trim()) cell.append(dom('div',r.clinica.trim().split(/\r?\n/).map(x=>x.trim()).filter(Boolean).join(' · '),'receipt-clinical'));
+  if (!isTasy() && !inLabelQueue() && r.clinica?.trim()) cell.append(dom('div',r.clinica.trim().split(/\r?\n/).map(x=>x.trim()).filter(Boolean).join(' · '),'receipt-clinical'));
   tr.append(cell); tr.dataset.pedido=r.pedido;
   return tr;
 }
@@ -521,7 +507,7 @@ function orderRow(r) {
     check.disabled=!permission('operar');
     const exam=dom('td'); exam.append(dom('strong',r.exame));
     const patient=dom('td');
-    if (r.pedido) patient.textContent=r.codigoPai+' / '+r.codigo;
+    if (r.pedido) patient.textContent=isTasy()?r.codigo:r.codigoPai+' / '+r.codigo;
     else {
       exam.append(dom('small','Pedido '+orderName(r)));
       patient.append(dom('strong',r.paciente||'Sem identificação',identified(r)?'identified-name':''));
@@ -546,6 +532,7 @@ function orderRow(r) {
     return tr;
   }
   const procedure = dom('td',r.procedimento || '—');
+  if (isTasy() && r.clinica?.trim()) procedure.append(dom('small',r.clinica.trim()));
   if (r.medico) procedure.append(dom('small',r.medico));
   const status = dom('td');
   const simulatedDelivery = r.envioSimulado && r.envioEstado==='ENVIADO';
@@ -564,7 +551,7 @@ function orderRow(r) {
     confirm.disabled = !canConfirm(r);
     actions.append(confirm);
   }
-  if (!r.exame && r.conferido && canConfirm(r)) actions.append(button('Associar exame existente',()=>existingExamDialog(r)));
+  if ((!r.exame || isTasy()) && r.conferido && canConfirm(r)) actions.append(button('Associar exame existente',()=>existingExamDialog(r)));
   if (!state.remote && r.exame) {
     if (r.enviado && (!isUnimed() || r.envioSimulado)) {
       const pdf = dom('a',simulatedDelivery?'Ver laudo da simulação':'Ver laudo enviado');
@@ -576,13 +563,14 @@ function orderRow(r) {
       actions.append(button(r.envioEstado==='FALHA'?'Repetir simulação':'Simular envio',()=>deliveryDialog(r),'primary'));
     }
   }
+  if (isTasy() && r.conferido && canConfirm(r)) actions.append(button(r.exame?'Ajustar quantidade':'Reservar exames',()=>batch([r])));
   if (isUnimed() && r.conferido && !r.exame && canConfirm(r))
     actions.append(button('Reservar exame',()=>batch([r])));
   if (canCancel(r)) actions.append(button(isUnimed()?'Cancelar item':'Cancelar pedido',()=>orderCancelDialog([r])));
   actions.append(button('Abrir',()=>details(r))); last.append(actions);
   if (r.pedido) {
     if (!r.exame) exam.textContent='—';
-    tr.append(td,dom('td',r.codigoPai+' / '+r.codigo,'material-code'),procedure,status,exam,last);
+    tr.append(td,dom('td',isTasy()?r.codigo:r.codigoPai+' / '+r.codigo,'material-code'),procedure,status,exam,last);
   } else {
     const who=dom('td');
     who.append(dom('strong',r.paciente || 'Sem identificação',identified(r)?'identified-name':''),
@@ -617,8 +605,8 @@ async function refreshItem(r, msg) {
   say(msg);
 }
 async function setConference(r, checked) {
-  if(isUnimed()) {
-    await api(unimedPath(r)+(checked?'/conferir':'/retirar-conferencia'),'POST',{paciente:r.noPaciente,anterior:r.vinculo||0});
+  if(groupedOrigin()) {
+    await api(prescriptionPath(r)+(checked?'/conferir':'/retirar-conferencia'),'POST',{paciente:r.noPaciente,anterior:r.vinculo||0});
     state.rows=state.rows.map(sibling=>sibling.pedido===r.pedido?{...sibling,vinculo:r.noPaciente,noPaciente:r.noPaciente,
       correspondencias:1,conferido:checked}:sibling);
     renderRows();
@@ -635,7 +623,7 @@ async function confer(r) {
 }
 function confirmSelected() {
   const selected=state.rows.filter(r=>state.selected.has(r.item) && canConfirm(r) && !r.conferido);
-  const rows=isUnimed()?[...new Map(selected.map(r=>[r.pedido,r])).values()]:selected;
+  const rows=groupedOrigin()?[...new Map(selected.map(r=>[r.pedido,r])).values()]:selected;
   if (!rows.length) return;
   const out = show('Conferir selecionados',rows.length+' pedido(s) · '+$('origem').selectedOptions[0].text);
   out.append(dom('p',isUnimed()?'Conferir o paciente de cada solicitação selecionada? A conferência vale para todos os seus materiais.':'Confirma a conferência de '+rows.length+' pedido(s) pendente(s) com paciente identificado nesta página?'));
@@ -681,7 +669,7 @@ async function existingExamDialog(r) {
   async function list(before) {
     const value=search.value.trim().toUpperCase();
     if (!/^[A-Z0-9]{0,9}$/.test(value)) throw new Error('Confira o número do exame.');
-    const params=new URLSearchParams({origem:origin,item:r.item,paciente:r.noPaciente,busca:value});
+    const params=new URLSearchParams({origem:origin,item:isTasy()?r.sequenciaId:r.item,paciente:r.noPaciente,busca:value});
     if (before) params.set('antes',before);
     const data=await api('api/exames/disponiveis?'+params);
     results.replaceChildren();
@@ -697,7 +685,7 @@ async function existingExamDialog(r) {
         panel.append(dom('p',exam.reservado?'A ficha do paciente 0 (Reservado) será preenchida com o paciente conferido e os dados deste pedido.':
           'O exame já pertence a este paciente. Será criado o vínculo com este item.'));
         panel.append(dialogFooter(button('Voltar',()=>existingExamDialog(r)),button('Confirmar associação',async()=>{
-          await api('api/exames/associar','POST',{origem:origin,item:r.item,paciente:r.noPaciente,unidade:workUnit,exame:exam.exame,reservado:Boolean(exam.reservado)});
+          await api('api/exames/associar','POST',{origem:origin,item:isTasy()?r.sequenciaId:r.item,paciente:r.noPaciente,unidade:workUnit,exame:exam.exame,reservado:Boolean(exam.reservado)});
           await finish('Exame '+exam.exame+' associado ao pedido '+orderName(r)+'.');
         },'primary')));
       }));
@@ -717,7 +705,7 @@ async function existingExamDialog(r) {
 }
 
 async function details(r) {
-  const sal=!isUnimed();
+  const sal=!groupedOrigin();
   const d=sal ? (r.dadosOrigem || await api('api/salutem/'+source()+'/pedidos/'+r.item)) : null;
   const out=show(r.paciente || 'Pedido', 'Pedido '+orderName(r)+' · '+$('origem').selectedOptions[0].text);
   if (sal) {
@@ -732,9 +720,9 @@ async function details(r) {
       ['Material biológico',d.material_biologico],['Dados clínicos',d.observacao_pedido??r.clinica],['Nº do exame IAP',r.exame],
       ['ID IAP na origem',d.id_iap],['Importado na origem',d.importado]]);
   } else {
-    out.append(fields([['Recebimento na FastAPI',day(r.data)],['Importação no IAP',received(r,state.remote)],
+    out.append(fields([[isTasy()?'Data da prescrição':'Recebimento na FastAPI',day(r.data)],['Importação no IAP',received(r,state.remote)],
       ['Procedimento',r.procedimento],['Nascimento',day(r.nascimento)],['Nº do exame',r.exame]]),
-      button('Ver pedido completo',()=>unimedReceipt(r)));
+      button('Ver pedido completo',()=>isTasy()?tasyDetail(r):unimedReceipt(r)));
   }
   if (r.pacienteNovo) out.append(dom('span','Novo · cadastrado na importação','tag ok'));
   if (r.revisaoPaciente) out.append(dom('p',r.revisaoPaciente));
@@ -781,7 +769,7 @@ async function details(r) {
 }
 async function deliveryDialog(r) {
   const target = await api('api/laudos/preparar-simulacao?'+new URLSearchParams(binding(r)));
-  const out = show(isUnimed()?'Simular envio à Unimed':'Simular envio ao AME','Pedido '+orderName(r));
+  const out = show(isTasy()?'Simular envio ao Sepaco':isUnimed()?'Simular envio à Unimed':'Simular envio ao AME','Pedido '+orderName(r));
   out.append(fields([['Exame',r.exame],['Paciente',r.paciente],['Origem',$('origem').selectedOptions[0].text],
     ['Prontuário na origem',target.prontuario]]));
   out.append(dom('p','O Delphi gera o PDF. O aceite dá baixa no caderno da homologação. A recusa mantém o pedido disponível para nova tentativa. A simulação é local.'));
@@ -908,7 +896,7 @@ async function patient(r) {
     }),button('Confirmar paciente',async()=>{
       if (x.classificacao!=='OK' && !reason.value.trim()) throw new Error('Informe a justificativa da divergência.');
       if (mv) {
-        await api(unimedPath(r)+'/conferir','POST',
+        await api(prescriptionPath(r)+'/conferir','POST',
           {anterior:r.vinculo||0,paciente:x.noPaciente,justificativa:reason.value.trim()});
         await finish('Pedido conferido com o paciente IAP #'+x.noPaciente+'.');
         return;
@@ -922,7 +910,7 @@ async function patient(r) {
     results.replaceChildren(dom('p','Pesquisando cadastros…','muted'));
     results.setAttribute('aria-busy','true');
     try {
-      const data = mv ? await api(unimedPath(r)+'/pacientes?'+new URLSearchParams({busca:search.value.trim()}))
+      const data = mv ? await api(prescriptionPath(r)+'/pacientes?'+new URLSearchParams({busca:search.value.trim()}))
         : await api('api/pacientes?'+new URLSearchParams({origem:source(),item:r.item,busca:search.value.trim()}));
       const cards = [], dateOnly = [];
       const reasons = {
@@ -974,8 +962,8 @@ function newPatient(r) {
   out.append(grid,button('Confirmar novo cadastro',async()=>{
     if (!name.value.trim()||!birth.value||!sex.value) throw new Error('Informe nome, nascimento e sexo.');
     const nome=name.value.trim().toLocaleLowerCase('pt-BR').replace(/(^|[\s’-]|')\p{L}/gu,x=>x.toLocaleUpperCase('pt-BR'));
-    if(isUnimed()) {
-      await api(unimedPath(r)+'/paciente','POST',{nome,nascimento:birth.value,sexo:Number(sex.value),
+    if(groupedOrigin()) {
+      await api(prescriptionPath(r)+'/paciente','POST',{nome,nascimento:birth.value,sexo:Number(sex.value),
         cpf:cpf.value||null,celular:celular.value||null,justificativa:reason.value.trim()});
       await finish('Paciente cadastrado e solicitação conferida.');return;
     }
@@ -987,6 +975,7 @@ function newPatient(r) {
 function batch(rows=state.rows.filter(r=>state.selected.has(r.item))) {
   const ids=rows.map(r=>r.item);
   if (!ids.length) return;
+  if (isTasy()) return tasyReserveDialog(rows);
   const remote=state.remote;
   const out=show(remote?'Importar pedidos':'Reservar exames',$('origem').selectedOptions[0].text);
   out.append(dom('p',remote?'Importar '+ids.length+' pedido(s) do Salutem?':'Gerar um número IAP para cada um dos '+ids.length+' pedidos selecionados?'));
@@ -1009,9 +998,8 @@ $('login').onsubmit=e=>{ e.preventDefault();action(async()=>{
   finally { $('senha').value=''; } await start();
 }); };
 $('sair').onclick=()=>action(async()=>{await api('/api/auth/logout','POST',{},true);loginScreen();});
-$('unidade').onchange=()=>action(async()=>{sessionStorage.setItem('integracao-unidade',$('unidade').value);if (isUnimed() || !$('unidade').value || !$('pagina').textContent) await load();});
+$('unidade').onchange=()=>action(async()=>{sessionStorage.setItem('integracao-unidade',$('unidade').value);if (groupedOrigin() || !$('unidade').value || !$('pagina').textContent) await load();});
 $('origem').onchange=()=>action(async()=>{sessionStorage.setItem('integracao-origem',$('origem').value);state.remote=false;$('status').value='abertos';await load();});
-$('situacao-tasy').onchange=()=>action(()=>load());
 $('importar-tasy').onclick=()=>action(async()=>{
   const result=await api('api/importacoes/'+source()+'/executar','POST',{});
   await showImports('execucoes',0,result.nova?'Consulta de pendências do Sepaco solicitada.':'Já há uma consulta do Sepaco na fila.');
@@ -1296,9 +1284,9 @@ function editSchedule(slot,view) {
   const group=dom('fieldset',null,'schedule-origins');
   group.append(dom('legend','Integrações deste horário'));
   const choices=[];
-  const origins=state.context.origens.filter(o=>['unimed','salutem'].includes(o.situacao) || slot?.origens.includes(o.id));
+  const origins=state.context.origens.filter(o=>['unimed','salutem','tasy'].includes(o.situacao) || slot?.origens.includes(o.id));
   for(const o of origins) {
-    const label=dom('label',o.nome+(['unimed','salutem'].includes(o.situacao)?'':' (indisponível)'));
+    const label=dom('label',o.nome+(['unimed','salutem','tasy'].includes(o.situacao)?'':' (indisponível)'));
     const check=dom('input');check.type='checkbox';check.value=String(o.id);
     check.checked=Boolean(slot?.origens.includes(o.id));label.prepend(check);group.append(label);choices.push(check);
   }

@@ -65,8 +65,14 @@ UNIQUE_UNIMED = """(SELECT COUNT_BIG(*) FROM dbo.T_Unimed_Exames_Vinculo WHERE I
     AND NOT EXISTS(SELECT 1 FROM dbo.T_Tasy_Exames_Vinculo WHERE Id_Exame=p.iap_id_exame)"""
 
 
+UNIQUE_TASY = """(SELECT COUNT_BIG(*) FROM dbo.IntegradorFilaTasy other_order
+    WHERE other_order.id_origem_int=p.id_origem_int AND other_order.iap_id_exame=p.iap_id_exame)=1
+    AND NOT EXISTS(SELECT 1 FROM dbo.t_pedidos_ame2 WHERE iap_id_exame=p.iap_id_exame)
+    AND NOT EXISTS(SELECT 1 FROM dbo.T_Unimed_Exames_Vinculo WHERE IdExame=p.iap_id_exame)"""
+
+
 def ready_to_send(mv):
-    return READY_TO_SEND.replace(UNIQUE_EXAM, UNIQUE_UNIMED).replace("p.prontuario>0","p.iap_conferido=1 AND p.vinculo>0") if mv else READY_TO_SEND
+    return READY_TO_SEND.replace(UNIQUE_EXAM, UNIQUE_TASY if mv=="tasy" else UNIQUE_UNIMED).replace("p.prontuario>0","p.iap_conferido=1 AND p.vinculo>0") if mv else READY_TO_SEND
 
 
 def url_checked(value, label):
@@ -135,14 +141,14 @@ def sending(origem,item):
 
 def eligible(c, body, user, permission="operar"):
     access(c,user,permission)
-    situation = origin_ok(c,body.origem,unimed=True)
-    mv = situation=="unimed"
+    situation = origin_ok(c,body.origem,unimed=True,tasy=True)
+    mv = "tasy" if situation=="tasy" else situation=="unimed"
     table = queue_table(situation)
     row = c.execute("""SELECT p.prontuario,p.iap_entregue,p.iap_data_entrega,p.iap_status,
         CASE WHEN """+READY+""" THEN 1 ELSE 0 END AS pronto,
         COALESCE(e.No_Paciente,a.No_Paciente) AS paciente,
         CASE WHEN """+VISIBLE_ON_INTERNET+""" THEN 1 ELSE 0 END AS visivel,
-        CASE WHEN """+(UNIQUE_UNIMED if mv else UNIQUE_EXAM)+""" THEN 1 ELSE 0 END AS exclusivo,
+        CASE WHEN """+(UNIQUE_TASY if mv=="tasy" else UNIQUE_UNIMED if mv else UNIQUE_EXAM)+""" THEN 1 ELSE 0 END AS exclusivo,
         CASE WHEN """+NO_PRIOR_DELIVERY+""" THEN 1 ELSE 0 END AS sem_entrega
         FROM """+table+""" p WITH (UPDLOCK,HOLDLOCK)
         """+patient_joins(mv)+"""
@@ -214,13 +220,14 @@ def simulate(body,user,*,run=None):
     permission = "agendar" if run is not None else "operar"
     with sending(body.origem,body.item):
         with transaction() as c:
-            mv=origin_ok(c,body.origem,unimed=True)=="unimed"
+            situation=origin_ok(c,body.origem,unimed=True,tasy=True)
+            mv=situation=="unimed"
             chart,patient = eligible(c,body,user,permission)
             pw = c.execute("SELECT Senha_Usuario FROM dbo.T_Usuarios WHERE Id_Usuario=? AND ativo=1",user).fetchone()
         try:
             if not pw or not pw[0]:
                 raise HTTPException(409,"O login do operador não está disponível para gerar o PDF.")
-            pdf = generate(user,pw[0],body.exame,chart,"Unimed Piracicaba") if mv else generate(user,pw[0],body.exame,chart)
+            pdf = generate(user,pw[0],body.exame,chart,"Tasy Sepaco" if situation=="tasy" else "Unimed Piracicaba") if situation!="salutem" else generate(user,pw[0],body.exame,chart)
         except HTTPException as error:
             with transaction() as c:
                 simulation_attempt(c,body,user,chart,"FALHA",error.detail,run=run)
@@ -236,7 +243,11 @@ def simulate(body,user,*,run=None):
             if eligible(c,body,user,permission)!=(chart,patient):
                 conflict("O paciente ou prontuário mudou durante a geração. Atualize o pedido.")
             attempt_id = simulation_attempt(c,body,user,chart,"A_CONFIRMAR",message,pdf,run)
-            if mv:
+            if situation=="tasy":
+                c.execute("UPDATE dbo.IntegradorEnvioSalutem SET estado=?,http_status=?,detalhe=? WHERE id=?",state,code,message,attempt_id)
+                if state=="ENVIADO":
+                    record_delivery(c,body,user,"Entrega simulada via Tasy Sepaco")
+            elif mv:
                 key=c.execute("SELECT codigo_pai,codigo FROM dbo.IntegradorFilaUnimed WHERE id_origem_int=? AND id_item_pedido=? AND iap_id_exame=?",
                               body.origem,body.item,body.exame).fetchone()
                 if not key:
@@ -279,6 +290,16 @@ def stored_pdf(c,origin,item,exam,mv=False):
         AND item=? AND exame=? AND estado='ENVIADO' ORDER BY id DESC""",origin,item,exam).fetchone()
     if row:
         return bytes(row[0])
+    if mv=="tasy" and c.execute("SELECT OBJECT_ID('dbo.T_Tasy_Envios_Historico','U')").fetchval():
+        old=c.execute("""SELECT TOP(1) h.PDF_BASE64 FROM dbo.IntegradorFilaTasy f JOIN dbo.T_Tasy_Envios_Historico h
+            ON h.ID_VINCULO*2+1=f.id_item_pedido AND h.NR_PRESCRICAO=f.pedido AND h.NR_SEQUENCIA=f.codigo
+            WHERE f.id_origem_int=? AND f.id_item_pedido=? AND f.iap_id_exame=? AND h.STATUS='ENVIADO' ORDER BY h.ID DESC""",
+            origin,item,exam).fetchone()
+        if old:
+            try:
+                return pdf_bytes(old[0])
+            except (ValueError,TypeError,binascii.Error):
+                raise HTTPException(409,"O PDF arquivado pelo Delphi é inválido.")
     if mv:
         raise HTTPException(404,"A entrega legada não possui PDF arquivado neste integrador.")
     old = c.execute("""SELECT CONVERT(nvarchar(max),iap_obs_entrega),prontuario FROM dbo.t_pedidos_ame2

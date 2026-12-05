@@ -5,6 +5,7 @@ from xml.etree import ElementTree as ET
 import httpx
 from fastapi import HTTPException
 
+from . import paciente_importacao, tasy_operacao
 from .db import ORIGENS_CADASTRADAS, conflict, transaction
 
 SOAP = "http://schemas.xmlsoap.org/soap/envelope/"
@@ -135,6 +136,8 @@ def import_run(run):
         check_origin(c,run.origem,write=True)
         if not c.execute("SELECT 1 FROM dbo.IntegradorImportacaoExecucao WITH(UPDLOCK,HOLDLOCK) WHERE id=? AND fim IS NULL",run.id).fetchone():
             return
+        added=set()
+        policy=paciente_importacao.policy(c,run.origem)
         new=0
         params=','.join('?' for _ in FIELDS)
         for key,(values,raw) in sorted(items.items()):
@@ -147,6 +150,9 @@ def import_run(run):
                 OUTPUT inserted.ID VALUES({params},CAST(? AS nvarchar(max)),?,SYSDATETIME())""",*values,raw,run.solicitante or "SISTEMA").fetchone()
             c.execute("INSERT dbo.IntegradorImportacaoItem(execucao,item) VALUES(?,?)",run.id,row[0])
             new+=1
+            added.add(key[0])
+        for pedido in sorted(added):
+            tasy_operacao.auto_patient(c,run.origem,pedido,run.solicitante or "SISTEMA",policy)
         c.execute("""UPDATE dbo.IntegradorImportacaoExecucao SET novos=?,existentes=?,fim=SYSUTCDATETIME() WHERE id=?""",
                   new,len(items)-new,run.id)
 

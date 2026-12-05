@@ -55,7 +55,7 @@ def reserve(c, origin, items, unit, kind, user):
 
 def order_for_update(c, origin, item, mv=False):
     lock_source(c, origin)
-    table=queue_table("unimed" if mv else "salutem")
+    table=queue_table("tasy" if mv=="tasy" else "unimed" if mv else "salutem")
     return one(c.execute(f"""SELECT NULLIF(LTRIM(RTRIM(iap_id_exame)),''),
         ISNULL(iap_entregue,0),iap_status,iap_data_entrega
         FROM {table} WITH (UPDLOCK,HOLDLOCK)
@@ -187,6 +187,8 @@ def available_exams(c,patient,search,before=None,exact=False):
             ("T_Unimed_Exames_Vinculo","IdExame","O exame já está vinculado a um material Unimed."),
             ("IntegradorExameAssociado","exame","O exame já está associado a outro item.")):
         checks.append(f"WHEN EXISTS(SELECT 1 FROM dbo.{table} l WHERE l.{col}=e.Id_Exame) THEN N'{reason}'")
+    if c.execute("SELECT COL_LENGTH('dbo.T_Tasy_Prescricoes','ID_EXAME')").fetchval() is not None:
+        checks.append("WHEN EXISTS(SELECT 1 FROM dbo.T_Tasy_Prescricoes WHERE ID_EXAME=e.Id_Exame) THEN N'O exame já está vinculado ao Tasy.'")
     if c.execute("SELECT COL_LENGTH('dbo.T_Exames','id_tasy_prescricao')").fetchval() is not None:
         checks.append("""WHEN COALESCE(NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(128),e.id_tasy_prescricao))),''),'0')<>'0'
             THEN N'O exame já está vinculado a uma prescrição Tasy.'""")
@@ -288,9 +290,9 @@ def detach_existing(c,origin,item,exam,reason,user,mv,association):
     if c.execute("""SELECT 1 FROM dbo.IntegradorEnvioSalutem WHERE origem=? AND item=? AND exame=?
         AND estado IN ('ENVIADO','A_CONFIRMAR')""",origin,item,exam).fetchone():
         conflict("Confira a entrega do laudo antes de desassociar.")
-    if mv:
+    if mv is True:
         c.execute("DELETE dbo.T_Unimed_Exames_Vinculo WHERE IdItem=? AND IdExame=?",item,exam)
-    else:
+    elif not mv:
         c.execute("""UPDATE dbo.t_pedidos_ame2 SET iap_id_exame=NULL,iap_conferido=0,iap_resp_conferencia=NULL,
                   iap_data_conf=NULL WHERE id_origem_int=? AND id_item_pedido=?""",origin,item)
     if association.reservado:
@@ -316,6 +318,18 @@ def detach_existing(c,origin,item,exam,reason,user,mv,association):
     c.execute("""UPDATE dbo.IntegradorEtiqueta SET cancelada=SYSUTCDATETIME() WHERE origem=?
         AND item=? AND exame=? AND confirmada IS NULL AND cancelada IS NULL""",origin,item,exam)
     event(c,origin,item,exam,"DESASSOCIACAO",None,user,reason)
+
+
+def reset_reserved(c,exam):
+    guard_clinical(c, exam)
+    validate_reserved(c,reset_doctor=True)
+    c.execute("""UPDATE dbo.T_Exames SET No_Paciente=0,No_Medico=0,No_Convenio=NULL,
+        Procedencia=NULL,Local_Entrega=NULL,Data_Entrada=NULL,unidade_entrada=NULL,unidade_execucao=NULL,
+        codigo_convenio=NULL,id_fonte_pagadora=NULL,fonte_pagadora=NULL,
+        senha_temp=NULL,data_exp=NULL,obs_internet=NULL,obs_fat=NULL,
+        conf1_obs=NULL,conf2_obs=NULL,preconf_obs=NULL,conf1_obs_medico=NULL,conf2_obs_medico=NULL,
+        data_saida_obs=NULL,urgente=0 WHERE Id_Exame=?""", exam)
+    c.execute("UPDATE dbo.T_Exames_Anato SET Dados_Clinicos=NULL WHERE Id_Exame=?", exam)
 
 
 def unlink(c, origin, item, exam, reason, user, mv=False):
@@ -368,15 +382,7 @@ def unlink(c, origin, item, exam, reason, user, mv=False):
             origin, item, exam).fetchone()
     if not proof:
         conflict("Paciente ou dados da reserva não correspondem ao pedido. Confira o vínculo antes de limpar.")
-    guard_clinical(c, exam)
-    validate_reserved(c,reset_doctor=True)
-    c.execute("""UPDATE dbo.T_Exames SET No_Paciente=0,No_Medico=0,No_Convenio=NULL,
-        Procedencia=NULL,Local_Entrega=NULL,Data_Entrada=NULL,unidade_entrada=NULL,unidade_execucao=NULL,
-        codigo_convenio=NULL,id_fonte_pagadora=NULL,fonte_pagadora=NULL,
-        senha_temp=NULL,data_exp=NULL,obs_internet=NULL,obs_fat=NULL,
-        conf1_obs=NULL,conf2_obs=NULL,preconf_obs=NULL,conf1_obs_medico=NULL,conf2_obs_medico=NULL,
-        data_saida_obs=NULL,urgente=0 WHERE Id_Exame=?""", exam)
-    c.execute("UPDATE dbo.T_Exames_Anato SET Dados_Clinicos=NULL WHERE Id_Exame=?", exam)
+    reset_reserved(c,exam)
     if not mv:
         c.execute("""UPDATE dbo.t_pedidos_ame2 SET iap_id_exame=NULL,iap_conferido=0,
             iap_data_conf=NULL,iap_resp_conferencia=NULL WHERE id_origem_int=? AND id_item_pedido=? AND iap_id_exame=?""",
