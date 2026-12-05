@@ -19,6 +19,7 @@ jobs:
           /tmp/iap-browser/bin/pip -q install playwright
           /tmp/iap-browser/bin/python tests/browser_smoke.py
       - name: Banco descartável e testes de integração
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           pass="Tmp-Aa1-$(openssl rand -hex 20)"
