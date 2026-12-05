@@ -363,6 +363,8 @@ def associate_exam(body: ExistingExam,user: User):
         c.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
         access(c,user,"operar")
         mv=origin_ok(c,body.origem,unimed=True)=="unimed"
+        if not mv and os.getenv("Integracoes__PermitirOperacoesSalutem","false").lower() not in ("true","1"):
+            conflict("As operações do Salutem estão desabilitadas na homologação.")
         operations.associate(c,body.origem,body.item,body.exame,body.paciente,body.reservado,body.unidade,user,mv)
     return {"exame":body.exame}
 
@@ -831,7 +833,7 @@ def unimed_cancellation_preview(origem: Positive,body: ReceiptSelection,user: Us
             CONVERT(varchar(20),f.codigo_pai) AS codigoPai,CONVERT(varchar(20),f.codigo) AS codigo,f.iap_id_exame AS exame,
             CASE a.reservado WHEN 1 THEN 'reservado' WHEN 0 THEN 'paciente' END AS origemVinculo
             FROM dbo.IntegradorFilaUnimed f LEFT JOIN dbo.IntegradorExameAssociado a ON a.origem=f.id_origem_int
-            AND a.item=f.id_item_pedido AND a.exame=f.iap_id_exame WHERE f.id_origem_int=? AND f.pedido IN ({slots}) ORDER BY pedido,id_item_pedido""",
+            AND a.item=f.id_item_pedido AND a.exame=f.iap_id_exame WHERE f.id_origem_int=? AND f.pedido IN ({slots}) ORDER BY f.pedido,f.id_item_pedido""",
                                origem,*ids))
         if {int(r["pedido"]) for r in rows}!=set(ids) or len(rows)>500:
             conflict("Confira os pedidos e selecione até 500 itens por lote.")

@@ -321,6 +321,7 @@ class SQLTests(unittest.TestCase):
         self.assertEqual(len({r['noPaciente'] for r in rows}),1)
         self.assertIn('CADASTRO AUTOMÁTICO',[e['operacao'] for e in main.history('operador',143,int(rows[0]['item']))])
 
+    @patch.dict(os.environ,Integracoes__PermitirOperacoesSalutem="true")
     def test_associar_exame_do_paciente_e_reservado(self):
         from concurrent.futures import ThreadPoolExecutor
         from datetime import datetime
@@ -374,6 +375,11 @@ class SQLTests(unittest.TestCase):
         with self.assertRaises(HTTPException):
             main.associate_exam(reserved.model_copy(update={'reservado':False}),'operador')
         main.associate_exam(reserved,'operador')
+        with transaction() as c:
+            marker=c.execute('SELECT origem,item,exame,paciente,reservado FROM IntegradorExameAssociado WHERE exame=?',reserved.exame).fetchone()
+            self.assertIsNotNone(marker)
+            self.assertEqual(tuple(marker),(185,items[0],reserved.exame,13,True))
+            self.assertEqual(c.execute('SELECT No_Paciente FROM T_Exames WHERE Id_Exame=?',reserved.exame).fetchval(),13)
         main.associate_exam(reserved,'operador')
         queue=main.orders('operador',185,'todos','',1,None,None,None,'pedido',True)
         self.assertEqual(len(queue['items']),43)

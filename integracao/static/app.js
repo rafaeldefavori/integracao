@@ -422,7 +422,7 @@ function orderRow(r) {
   const status = dom('td');
   const simulatedDelivery = r.envioSimulado && r.envioEstado==='ENVIADO';
   const delivery = {FALHA:r.envioSimulado?'Falha na simulação':'Falha no envio',A_CONFIRMAR:'Entrega a confirmar'}[r.envioEstado];
-  const badge = state.remote ? 'Na origem' : r.enviado ? (simulatedDelivery ? 'Entrega simulada' : 'Enviado') : delivery || (r.statusEnvio==='CANCELADO'?'Cancelado':r.statusEnvio) || (r.laudoDisponivel ? 'Laudo liberado' : '') || (r.exame ? 'Reservado' : r.conferido ? 'Conferido' : 'A conferir');
+  const badge = state.remote ? 'Na origem' : r.enviado ? (simulatedDelivery ? 'Entrega simulada' : 'Enviado') : delivery || (r.statusEnvio==='CANCELADO'?'Cancelado':r.statusEnvio) || (r.laudoDisponivel ? 'Laudo liberado' : '') || (r.exame ? (r.origemVinculo?'Associado':'Reservado') : r.conferido ? 'Conferido' : 'A conferir');
   status.append(dom('span',badge,'tag '+(r.statusEnvio==='CANCELADO'?'fail':r.conferido || r.exame?'ok':'warn')));
   if (!state.remote && !r.pedido) status.append(dom('small',identified(r) ? 'Paciente IAP #'+r.noPaciente : Number(r.correspondencias)>1 ? 'Possíveis cadastros' : 'Paciente a identificar'));
   if (!r.pedido && r.revisaoPaciente) status.append(dom('small',r.revisaoPaciente));
@@ -667,7 +667,7 @@ function orderCancelDialog(rows,whole=false) {
   const existing=rows.filter(r=>r.exame && r.origemVinculo==='paciente').map(r=>r.exame);
   if(existing.length) out.append(dom('p','O vínculo com o pedido será retirado dos exames '+existing.join(', ')+'. As fichas desses pacientes serão preservadas.'));
   const exams=rows.filter(r=>r.exame && r.origemVinculo!=='paciente').map(r=>r.exame);
-  if (exams.length) out.append(dom('p','As reservas '+exams.join(', ')+' serão desassociadas. As fichas voltarão ao paciente e ao médico Reservado, com os dados clínicos limpos.'));
+  if (exams.length) out.append(dom('p','As reservas '+exams.join(', ')+' serão desassociadas. As fichas voltarão ao paciente 0 (Reservado) e os dados clínicos copiados do pedido serão retirados.'));
   const label=dom('label','Motivo do cancelamento'), reason=dom('textarea');
   reason.rows=3; reason.maxLength=300; reason.required=true; label.append(reason);
   const confirm=button('Confirmar cancelamento',async()=>{

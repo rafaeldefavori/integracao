@@ -180,7 +180,7 @@ def available_exams(c,patient,search,before=None,exact=False):
                       ("IntegradorExameAssociado","exame")):
         where.append(f"NOT EXISTS(SELECT 1 FROM dbo.{table} l WHERE l.{col}=e.Id_Exame)")
     if c.execute("SELECT COL_LENGTH('dbo.T_Exames','id_tasy_prescricao')").fetchval() is not None:
-        where.append("ISNULL(e.id_tasy_prescricao,0)=0")
+        where.append("COALESCE(NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(128),e.id_tasy_prescricao))),''),'0')='0'")
     return records(c.execute("""SELECT TOP (31) RTRIM(e.Id_Exame) AS exame,e.Data_Exame AS data,
         t.Nome_Tipo_Exame AS tipo,m.Nome_Medico AS medico,CASE WHEN e.No_Paciente=0 THEN 1 ELSE 0 END AS reservado
         FROM dbo.T_Exames e LEFT JOIN dbo.T_Tipos_Exame t ON t.No_Tipo_Exame=e.No_Tipo_Exame
@@ -212,15 +212,26 @@ def fill_reserved(c,origin,item,exam,patient,unit,order,mv):
     if payment and not c.execute("SELECT 1 FROM dbo.T_Origens_Pagto WHERE Id_Origem_Pagto=?",payment).fetchone():
         conflict("A origem de pagamento configurada não está cadastrada no IAP.")
     clinical="\n".join(v for v in (order.procedimento if mv else None,order.clinica) if v) or None
-    c.execute("""INSERT dbo.IntegradorExameAssociado(origem,item,exame,paciente,reservado,medico_antes,
-        convenio_antes,procedencia_antes,entrega_antes,reserva_antes,entrada_antes,data_entrada_antes,clinica_antes,clinica_gravada)
-        SELECT ?,?,Id_Exame,?,1,No_Medico,Tipo_Convenio,Procedencia,Local_Entrega,unidade_reserva,unidade_entrada,
-        Data_Entrada,CAST(? AS nvarchar(max)),CAST(? AS nvarchar(max)) FROM dbo.T_Exames WHERE Id_Exame=? AND No_Paciente=0""",
-        origin,item,patient,original[0] if original else None,clinical,exam)
-    c.execute("""UPDATE dbo.T_Exames SET No_Paciente=?,No_Medico=COALESCE(NULLIF(No_Medico,0),?,0),
-        Tipo_Convenio=COALESCE(?,Tipo_Convenio),Procedencia=COALESCE(?,Procedencia),Local_Entrega=N'Internet',
-        unidade_reserva=COALESCE(unidade_reserva,?) WHERE Id_Exame=? AND No_Paciente=0""",
-        patient,doctor,payment or None,config[1] or None,unit,exam)
+    c.execute("""DECLARE @paciente int=?,@medico int=?,@pagamento int=?,@procedencia nvarchar(255)=?,
+        @unidade int=?,@origem int=?,@item bigint=?,@antes nvarchar(max)=?,@clinica nvarchar(max)=?,@exame nvarchar(9)=?;
+        DECLARE @snapshot TABLE
+            (origem int,item bigint,exame nvarchar(9),paciente int,reservado bit,medico int,convenio int,
+            procedencia nvarchar(max),entrega nvarchar(max),reserva int,entrada int,data_entrada datetime,
+            antes nvarchar(max),clinica nvarchar(max));
+        UPDATE dbo.T_Exames SET No_Paciente=@paciente,No_Medico=COALESCE(NULLIF(No_Medico,0),@medico,0),
+            Tipo_Convenio=COALESCE(@pagamento,Tipo_Convenio),Procedencia=COALESCE(@procedencia,Procedencia),
+            Local_Entrega=N'Internet',unidade_reserva=COALESCE(unidade_reserva,@unidade)
+        OUTPUT @origem,@item,inserted.Id_Exame,inserted.No_Paciente,1,deleted.No_Medico,deleted.Tipo_Convenio,
+            deleted.Procedencia,deleted.Local_Entrega,deleted.unidade_reserva,deleted.unidade_entrada,
+            deleted.Data_Entrada,@antes,@clinica INTO @snapshot
+        WHERE Id_Exame=@exame AND No_Paciente=0;
+        IF @@ROWCOUNT=1 INSERT dbo.IntegradorExameAssociado(origem,item,exame,paciente,reservado,medico_antes,
+            convenio_antes,procedencia_antes,entrega_antes,reserva_antes,entrada_antes,data_entrada_antes,clinica_antes,clinica_gravada)
+            SELECT * FROM @snapshot;
+        SELECT COUNT(*) FROM @snapshot""",patient,doctor,payment or None,config[1] or None,unit,origin,item,
+        original[0] if original else None,clinical,exam)
+    if c.fetchval()!=1:
+        conflict("A ficha reservada mudou. Atualize a pesquisa.")
     if original:
         c.execute("UPDATE dbo.T_Exames_Anato SET Dados_Clinicos=CAST(? AS nvarchar(max)) WHERE Id_Exame=?",clinical,exam)
     else:
