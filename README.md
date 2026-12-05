@@ -4,7 +4,7 @@ Aplicação web de entrada de material em `/integracao/`. Na fila Salutem o oper
 
 ## Tasy do Hospital Sepaco
 
-Selecione a unidade de trabalho e a origem **Hospital Sepaco**. A fila lê as prescrições já importadas pelo Delphi em `dbo.T_Tasy_Prescricoes` e os números de exame em `dbo.T_Tasy_Exames_Vinculo`. A pesquisa aceita o início do nome, o número da prescrição, o atendimento ou o número do exame. Os filtros selecionam prescrições que tenham pelo menos um item na situação escolhida e mostram todas as sequências da prescrição.
+Selecione a unidade de trabalho e a origem **Hospital Sepaco**. A fila lê as prescrições já importadas pelo Delphi em `dbo.T_Tasy_Prescricoes` e os números de exame em `dbo.T_Tasy_Exames_Vinculo`. A pesquisa aceita o início do nome, o número da prescrição, o atendimento ou o número do exame. A fila agrupa por prescrição e lista os exames e sequências que atendem aos filtros. Em **Ver pedido completo**, o operador consulta todas as sequências e os dados originais do pedido, inclusive médico e CRM.
 
 Em `EXAMES2026.dbo.t_config_integracoes`, use um cadastro com `NOME_INTEGRACAO` contendo **Sepaco**, `NOME_SISTEMA` igual a **Tasy** e `ativo=1`. As duas tabelas legadas do Delphi são compartilhadas com a aplicação e precisam existir na homologação.
 
@@ -16,6 +16,12 @@ Em `EXAMES2026.dbo.t_config_integracoes`, use um cadastro com `NOME_INTEGRACAO` 
 | `BANCO_USER` | Usuário Tasy informado como `nmUsuarioBanco` |
 
 **Executar agora** coloca uma consulta `obterListaExamesPendentes` na fila de importação. Veja o resultado em **Agendador de importação → Últimas execuções**. Cada par de prescrição e sequência é gravado uma única vez. Nas consultas seguintes, os itens existentes recebem a data da última consulta. Para ativar a rotina, abra **Programação → Hospital Sepaco → Configurar** e escolha intervalo, horários fixos ou ambos, no fuso de São Paulo.
+
+A identificação do paciente vale para a prescrição inteira. Em **Configurações**, o supervisor pode ativar a conferência e o cadastro automáticos para novas importações do Sepaco. Na linha da sequência, **Reservar exames** permite informar o total desejado, contando os exames já vinculados. A associação também aceita uma ficha existente do paciente ou um número do paciente 0. Na desassociação de vínculos antigos sem registro de criação na web, a ficha clínica é preservada.
+
+As unidades de reserva, entrada e execução são registradas por exame. O controle de etiquetas aceita impressão em lote e exige motivo para nova via. O cancelamento de uma sequência com vários exames exige a seleção de todos os seus vínculos. O histórico reúne as operações da sequência.
+
+Em **Prontos para envio**, o operador pode simular aceite ou recusa. O agendador de laudos também oferece PDF por exame ou concatenado por sequência para o Sepaco. A concatenação exige que todos os exames daquela sequência estejam liberados para o mesmo paciente. O Delphi gera os PDFs e o integrador arquiva a cópia usada na simulação. O envio de laudos nesta instalação é simulado localmente.
 
 ## Instalação no host do IAP Web
 

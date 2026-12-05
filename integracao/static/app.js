@@ -275,7 +275,7 @@ async function load(page = 1) {
   renderRows(); controls();
 }
 const prescriptionPath = r => 'api/'+(isTasy()?'tasy':'unimed')+'/'+source()+'/pedidos/'+r.pedido;
-const orderName = r => isTasy()?r.pedido+' · Seq. '+r.codigo:r.pedido ? r.pedido+' · Item '+r.codigoPai+'/'+r.codigo : r.item;
+const orderName = r => (r.sequenciaId || r.tasy)?r.pedido+' · Seq. '+r.codigo:r.pedido ? r.pedido+' · Item '+r.codigoPai+'/'+r.codigo : r.item;
 
 async function loadUnimed(page,generation) {
   const out=$('lista-unimed');
@@ -537,7 +537,7 @@ function orderRow(r) {
   const status = dom('td');
   const simulatedDelivery = r.envioSimulado && r.envioEstado==='ENVIADO';
   const delivery = {FALHA:r.envioSimulado?'Falha na simulação':'Falha no envio',A_CONFIRMAR:'Entrega a confirmar'}[r.envioEstado];
-  const badge = state.remote ? 'Na origem' : r.enviado ? (simulatedDelivery ? 'Entrega simulada' : 'Enviado') : delivery || (r.statusEnvio==='CANCELADO'?'Cancelado':r.statusEnvio) || (r.laudoDisponivel ? 'Laudo liberado' : '') || (r.exame ? (r.origemVinculo?'Associado':'Reservado') : r.pedido ? 'Em aberto' : r.conferido ? 'Conferido' : 'A conferir');
+  const badge = state.remote ? 'Na origem' : r.enviado ? (simulatedDelivery ? 'Entrega simulada' : 'Enviado') : delivery || (r.statusEnvio==='CANCELADO'?'Cancelado':r.statusEnvio) || (r.laudoDisponivel ? 'Laudo liberado' : '') || (r.exame ? (r.origemVinculo && r.origemVinculo!=='reserva_web'?'Associado':'Reservado') : r.pedido ? 'Em aberto' : r.conferido ? 'Conferido' : 'A conferir');
   status.append(dom('span',badge,'tag '+(r.statusEnvio==='CANCELADO'?'fail':r.conferido || r.exame?'ok':'warn')));
   if (!state.remote && !r.pedido) status.append(dom('small',identified(r) ? 'Paciente IAP #'+r.noPaciente : Number(r.correspondencias)>1 ? 'Possíveis cadastros' : 'Paciente a identificar'));
   if (!r.pedido && r.revisaoPaciente) status.append(dom('small',r.revisaoPaciente));
@@ -773,12 +773,13 @@ async function deliveryDialog(r) {
   out.append(fields([['Exame',r.exame],['Paciente',r.paciente],['Origem',$('origem').selectedOptions[0].text],
     ['Prontuário na origem',target.prontuario]]));
   out.append(dom('p','O Delphi gera o PDF. O aceite dá baixa no caderno da homologação. A recusa mantém o pedido disponível para nova tentativa. A simulação é local.'));
+  const format=isTasy()?tasyReportFormat(out):null;
   const actions = dom('div',null,'actions');
   for (const [cenario,label] of [['negativo','Simular recusa (HTTP 422)'],['positivo','Simular aceite (HTTP 200)']]) {
     actions.append(button(label,async()=>{
       let result;
       try {
-        result = await api('api/laudos/simular','POST',{...binding(r),cenario});
+        result = await api('api/laudos/simular','POST',{...binding(r),cenario,...(format?{modo:format.value}:{})});
       } catch (error) {
         await refreshItem(r,error.message); say(error.message,true); return;
       }
@@ -815,7 +816,8 @@ function orderCancelDialog(rows,whole=false) {
   }));
   const existing=rows.filter(r=>r.exame && r.origemVinculo==='paciente').map(r=>r.exame);
   if(existing.length) out.append(dom('p','O vínculo com o pedido será retirado dos exames '+existing.join(', ')+'. As fichas desses pacientes serão preservadas.'));
-  const exams=rows.filter(r=>r.exame && r.origemVinculo!=='paciente').map(r=>r.exame);
+  if (isTasy()) out.append(dom('p','O cancelamento vale para toda a sequência. Se houver vários exames, confirme a seleção de todos eles.'));
+  const exams=rows.filter(r=>r.exame && r.origemVinculo!=='paciente' && (!isTasy() || r.origemVinculo)).map(r=>r.exame);
   if (exams.length) out.append(dom('p','As reservas '+exams.join(', ')+' serão desassociadas. As fichas voltarão ao paciente 0 (Reservado) e os dados clínicos copiados do pedido serão retirados.'));
   const label=dom('label','Motivo do cancelamento'), reason=dom('textarea');
   reason.rows=3; reason.maxLength=300; reason.required=true; label.append(reason);
@@ -830,13 +832,13 @@ function orderCancelDialog(rows,whole=false) {
 }
 function cancelDialog(r) {
   const out=show('Desassociar exame '+r.exame,'Pedido '+orderName(r));
-  out.append(dom('p',r.origemVinculo==='paciente'?'O vínculo com o pedido será retirado. A ficha existente do paciente será preservada.':r.origemVinculo==='reservado'?'A ficha preenchida na associação voltará ao paciente 0 (Reservado).':'O exame mantém o número e passa ao paciente e ao médico 0 (Reservado). Os dados clínicos do pedido serão limpos da ficha do exame.'));
+  out.append(dom('p',(r.origemVinculo==='paciente' || (isTasy() && !r.origemVinculo))?'O vínculo com o pedido será retirado. A ficha existente do paciente será preservada.':r.origemVinculo==='reservado'?'A ficha preenchida na associação voltará ao paciente 0 (Reservado).':'O exame mantém o número e passa ao paciente e ao médico 0 (Reservado). Os dados clínicos do pedido serão limpos da ficha do exame.'));
   const label=dom('label','Motivo da desassociação'), reason=dom('textarea'); reason.maxLength=300; reason.rows=3;label.append(reason);
   const actions=dom('div',null,'actions');
   actions.append(button('Voltar',()=>details(r)),button('Confirmar desassociação',async()=>{
     if (!reason.value.trim()) throw new Error('Informe o motivo.');
     await api('api/desassociar','POST',{...binding(r),motivo:reason.value.trim()});
-    await finish('Exame '+r.exame+' desassociado. '+(r.pedido?'Material disponível para nova reserva.':'Pedido disponível para nova conferência.'));
+    await finish('Exame '+r.exame+' desassociado. '+(r.pedido?'Confira os demais vínculos na fila.':'Pedido disponível para nova conferência.'));
   },'danger'));out.append(label,actions);
 }
 function field(parent,label,value,type='text') {
@@ -1277,6 +1279,11 @@ async function showSchedule(view={list:'horarios',page:0,top:0}) {
   render(view.list,view.page,view.top);
 }
 
+function tasyReportFormat(parent,current='unitario') {
+  const label=dom('label','Laudos do Sepaco'),select=dom('select');
+  select.append(new Option('Um PDF por exame','unitario'),new Option('PDF concatenado por sequência','concatenado'));
+  select.value=current;label.append(select);parent.append(label);return select;
+}
 function editSchedule(slot,view) {
   const out=show(slot?'Editar horário':'Novo horário','Agendador de laudos · São Paulo');
   const grid=dom('div',null,'dialog-fields');
@@ -1292,6 +1299,9 @@ function editSchedule(slot,view) {
   }
   if(!origins.length) group.append(dom('p','Nenhuma integração habilitada.'));
   grid.append(group);
+  const mode=tasyReportFormat(grid,slot?.tasyModo||'unitario');
+  const tasySelected=()=>choices.some(c=>c.checked && state.context.origens.some(o=>o.id===Number(c.value) && o.situacao.startsWith('tasy')));
+  const updateMode=()=>{mode.parentElement.hidden=!tasySelected();};group.onchange=updateMode;updateMode();
   const resultLabel=dom('label','Retorno simulado'),scenario=dom('select');
   scenario.append(new Option('Aceite (HTTP 200)','positivo'),new Option('Recusa (HTTP 422)','negativo'));
   scenario.value=slot?.cenario||'positivo';resultLabel.append(scenario);grid.append(resultLabel);
@@ -1303,6 +1313,7 @@ function editSchedule(slot,view) {
     const selected=choices.filter(c=>c.checked).map(c=>Number(c.value));
     if(!clock.value || !selected.length) throw new Error('Informe o horário e selecione ao menos uma integração.');
     const payload={horario:clock.value,origens:selected,ativo:active.checked,cenario:scenario.value};
+    if(tasySelected()) payload.tasyModo=mode.value;
     if(slot) Object.assign(payload,{id:slot.id,versao:slot.versao});
     await api('api/agenda','POST',payload);await showSchedule(view);
   },'primary'));out.append(actions);

@@ -18,8 +18,8 @@ def enqueue_due(c,now):
         following=agenda.next_time(now,slot.horario)
         # Após uma parada longa, uma execução recupera a fila atual por horário.
         planned=following-timedelta(days=1)
-        c.execute("""INSERT dbo.IntegradorAgendaExecucao(agenda,prevista,origem,responsavel,cenario)
-            SELECT a.id,?,o.origem,a.responsavel,a.cenario FROM dbo.IntegradorAgendaEnvio a
+        c.execute("""INSERT dbo.IntegradorAgendaExecucao(agenda,prevista,origem,responsavel,cenario,tasy_modo)
+            SELECT a.id,?,o.origem,a.responsavel,a.cenario,a.tasy_modo FROM dbo.IntegradorAgendaEnvio a
             JOIN dbo.IntegradorAgendaOrigem o ON o.agenda=a.id WHERE a.id=?
             AND NOT EXISTS (SELECT 1 FROM dbo.IntegradorAgendaExecucao r
                 WHERE r.agenda=a.id AND r.prevista=? AND r.origem=o.origem)""",planned,slot.id,planned)
@@ -35,9 +35,15 @@ def prepare(c,run):
                   error.detail,run.id)
         return
     mv="tasy" if situation=="tasy" else situation=="unimed"
+    ready=laudos.ready_to_send(mv)
+    if situation=="tasy" and getattr(run,"tasy_modo","unitario")=="concatenado":
+        ready+=" AND (SELECT COUNT(*) FROM dbo.IntegradorFilaTasy g WHERE g.id_origem_int=p.id_origem_int AND g.sequencia_id=p.sequencia_id)="+(
+            "(SELECT COUNT(*) FROM dbo.IntegradorFilaTasy member "+laudos.patient_joins("tasy").replace("p.","member.")+
+            " WHERE member.id_origem_int=p.id_origem_int AND member.sequencia_id=p.sequencia_id AND "+
+            laudos.ready_to_send("tasy").replace("p.","member.")+")")
     c.execute(f"""INSERT dbo.IntegradorAgendaItem(execucao,item,exame)
         SELECT ?,p.id_item_pedido,p.iap_id_exame FROM {queue_table(situation)} p """
-        +laudos.patient_joins(mv)+" WHERE p.id_origem_int=? AND "+laudos.ready_to_send(mv),run.id,run.origem)
+        +laudos.patient_joins(mv)+" WHERE p.id_origem_int=? AND "+ready,run.id,run.origem)
     c.execute("UPDATE dbo.IntegradorAgendaExecucao SET preparada=1 WHERE id=?",run.id)
 
 
@@ -51,7 +57,7 @@ def tick(now=None):
             return False
         with transaction() as c:
             enqueue_due(c,now or agenda.local_now())
-            run=c.execute("""SELECT TOP(1) id,origem,cenario,responsavel,preparada
+            run=c.execute("""SELECT TOP(1) id,origem,cenario,responsavel,preparada,tasy_modo
                 FROM dbo.IntegradorAgendaExecucao WHERE encerrada IS NULL ORDER BY id""").fetchone()
         if not run:
             return False
@@ -73,6 +79,12 @@ def tick(now=None):
                 return True
         body=SimpleNamespace(origem=run.origem,item=row.item,exame=row.exame.strip(),cenario=run.cenario)
         try:
+            if run.tasy_modo=="concatenado":
+                with transaction() as c:
+                    sepaco=origin_ok(c,run.origem,unimed=True,tasy=True)=="tasy"
+                if sepaco:
+                    laudos.simulate_tasy_group(body,run.responsavel,run=run.id)
+                    return True
             laudos.simulate(body,run.responsavel,run=run.id)
         except HTTPException as error:
             state="IGNORADO" if error.status_code==409 else "FALHA"

@@ -114,6 +114,7 @@ def sequence(c,origin,key,patient=None):
     if c.execute("SELECT CANCELADO FROM dbo.T_Tasy_Prescricoes WITH(UPDLOCK,HOLDLOCK) WHERE ID=?",key).fetchval():
         conflict("Esta sequência está cancelada.")
     if patient is not None:
+        header(c,origin,row.pedido,"SISTEMA")
         verified=c.execute("SELECT paciente_conferido FROM dbo.IntegradorPedido WITH(UPDLOCK,HOLDLOCK) WHERE origem=? AND pedido=?",
                            origin,row.pedido).fetchval()
         if not patient or verified!=patient or divergent_exam(c,origin,row.pedido,patient):
@@ -136,7 +137,7 @@ def reserve(c,origin,key,patient,unit,kind,total,user):
     if len(existing)>total:
         conflict("O total solicitado é menor que a quantidade já vinculada.")
     if len(existing)==total:
-        return existing
+        return sorted(existing)
     yr=c.execute('SELECT YEAR(GETDATE())').fetchval()
     app_lock(c,f'IAP_ID_EXAME_{prefix}{yr%100:02}')
     cfg=c.execute("SELECT ORIGEM,PROCEDENCIA,NO_MEDICO_PADRAO FROM dbo.t_config_integracoes WHERE id_origem_int=?",origin).fetchone()
@@ -164,7 +165,7 @@ def reserve(c,origin,key,patient,unit,kind,total,user):
         item=link(c,r,exam,user)
         event(c,origin,item,exam,'RESERVA',unit,user)
         existing.append(exam)
-    return existing
+    return sorted(existing)
 
 
 def associate(c,origin,key,exam,patient,reserved,unit,user):
@@ -222,6 +223,8 @@ def unlink(c,origin,item,exam,reason,user):
         operations.detach_existing(c,origin,item,exam,reason,user,'tasy',association)
         return
     if generated:
+        if c.execute("SELECT 1 FROM dbo.T_Tasy_Prescricoes WHERE ID_EXAME=?",exam).fetchone():
+            conflict("O exame ainda está vinculado a outra prescrição no Delphi.")
         operations.active_exam(c,exam)
         if c.execute("SELECT 1 FROM dbo.t_pedidos_ame2 WHERE iap_id_exame=?",exam).fetchone():
             conflict("O exame tem outro vínculo.")
@@ -241,7 +244,14 @@ def cancel(c,origin,expected,reason,user):
     lock_source(c,origin)
     sequences={}
     for item,exam in expected.items():
-        row=one(c.execute("SELECT sequencia_id,iap_id_exame FROM dbo.IntegradorFilaTasy WHERE id_origem_int=? AND id_item_pedido=?",origin,item),"A seleção mudou. Atualize a fila.")
+        row=c.execute("SELECT sequencia_id,iap_id_exame,iap_status FROM dbo.IntegradorFilaTasy WHERE id_origem_int=? AND id_item_pedido=?",origin,item).fetchone()
+        if row and row.iap_status=="CANCELADO":
+            continue
+        if not row and c.execute("""SELECT 1 FROM dbo.IntegradorTasyItemHistorico h JOIN dbo.T_Tasy_Prescricoes p ON p.ID=h.sequencia_id
+            WHERE h.origem=? AND h.item=? AND p.CANCELADO=1""",origin,item).fetchone():
+            continue
+        if not row:
+            conflict("A seleção mudou. Atualize a fila.")
         if row[1]!=exam:
             conflict("O exame vinculado mudou.")
         sequences.setdefault(row[0],set()).add(item)

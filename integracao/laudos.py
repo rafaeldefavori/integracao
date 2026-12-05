@@ -266,6 +266,72 @@ def simulate(body,user,*,run=None):
         return dict(simulado=True,estado=state,http_status=code,mensagem=message)
 
 
+def simulate_tasy_group(body,user,*,run=None):
+    from io import BytesIO
+    from types import SimpleNamespace
+    from pypdf import PdfWriter
+    permission="agendar" if run is not None else "operar"
+
+    def members(c):
+        access(c,user,permission)
+        if origin_ok(c,body.origem,tasy=True)!="tasy":
+            conflict("O formato concatenado é utilizado pelo Tasy.")
+        base=c.execute("""SELECT sequencia_id FROM dbo.IntegradorFilaTasy WHERE id_origem_int=? AND id_item_pedido=?
+            AND iap_id_exame=?""",body.origem,body.item,body.exame).fetchone()
+        if not base:
+            conflict("O vínculo do exame mudou.")
+        rows=c.execute("""SELECT id_item_pedido,iap_id_exame FROM dbo.IntegradorFilaTasy WITH(HOLDLOCK)
+            WHERE id_origem_int=? AND sequencia_id=? ORDER BY iap_id_exame""",body.origem,base[0]).fetchall()
+        group=[]
+        for item,exam in rows:
+            if not exam:
+                conflict("A sequência possui material sem exame vinculado.")
+            if run is not None and not c.execute("SELECT 1 FROM dbo.IntegradorAgendaItem WHERE execucao=? AND item=? AND exame=? AND estado IS NULL",run,item,exam).fetchone():
+                conflict("A composição da sequência mudou desde o início da execução.")
+            member=SimpleNamespace(origem=body.origem,item=item,exame=exam.strip())
+            chart,patient=eligible(c,member,user,permission)
+            group.append((member,chart,patient))
+        return base[0],group
+
+    with transaction() as c:
+        seq,_=members(c)
+    with sending(body.origem,-seq):
+        with transaction() as c:
+            _,group=members(c)
+            pw=c.execute("SELECT Senha_Usuario FROM dbo.T_Usuarios WHERE Id_Usuario=? AND ativo=1",user).fetchval()
+        try:
+            if not pw:
+                conflict("O login do operador não está disponível para gerar o PDF.")
+            writer=PdfWriter()
+            for member,chart,_ in group:
+                writer.append(BytesIO(generate(user,pw,member.exame,chart,"Tasy Sepaco")))
+            out=BytesIO()
+            writer.write(out)
+            pdf=out.getvalue()
+        except Exception as exc:
+            error=exc if isinstance(exc,HTTPException) else HTTPException(502,"Não foi possível concatenar os PDFs do Delphi.")
+            with transaction() as c:
+                for member,chart,_ in group:
+                    simulation_attempt(c,member,user,chart,"FALHA",error.detail,run=run)
+                    if run is not None:
+                        complete_scheduled_item(c,run,member,"FALHA",error.detail)
+            raise error
+        accepted=body.cenario=="positivo"
+        state,code=("ENVIADO",200) if accepted else ("FALHA",422)
+        msg=f"{'Aceite' if accepted else 'Recusa'} simulado (HTTP {code}). PDF concatenado com {len(group)} exame(s)."
+        with transaction() as c:
+            if members(c)!=(seq,group):
+                conflict("Os exames da sequência mudaram durante a geração.")
+            for member,chart,_ in group:
+                attempt=simulation_attempt(c,member,user,chart,state,msg,pdf,run)
+                c.execute("UPDATE dbo.IntegradorEnvioSalutem SET http_status=? WHERE id=?",code,attempt)
+                if accepted:
+                    record_delivery(c,member,user,"Entrega simulada de laudo concatenado via Tasy Sepaco")
+                if run is not None:
+                    complete_scheduled_item(c,run,member,state,msg)
+        return dict(simulado=True,estado=state,http_status=code,mensagem=msg)
+
+
 def reconcile(body,user):
     with sending(body.origem,body.item), transaction() as c:
         access(c,user,"cancelar")

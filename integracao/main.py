@@ -323,6 +323,8 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor,ag
     if grouped:
         sql+=",p.codigo_pai,p.codigo,p.id_item_pedido"
     if sepaco:
+        sql=sql.replace("ultima.solicitada AS etiquetaSolicitadaEm","COALESCE(ultima.solicitada,CONVERT(datetime2,(COALESCE(p.solicitada_legado,p.impresso_legado) AT TIME ZONE 'E. South America Standard Time') AT TIME ZONE 'UTC')) AS etiquetaSolicitadaEm")
+        sql=sql.replace("WHEN 0 THEN 'paciente' END AS origemVinculo","WHEN 0 THEN 'paciente' ELSE CASE WHEN EXISTS(SELECT 1 FROM dbo.IntegradorEvento ev WHERE ev.origem=k.id_origem_int AND ev.item=k.id_item_pedido AND ev.exame=p.iap_id_exame AND ev.operacao='RESERVA') THEN 'reserva_web' END END AS origemVinculo")
         sql=sql.replace("cancelado.motivo AS motivoCancelamento","COALESCE(cancelado.motivo,p.motivo_legado) AS motivoCancelamento")
     if status == "prontos" and situation not in ("salutem","unimed","tasy"):
         return {"items": [], "proxima": False}
@@ -596,7 +598,7 @@ def label_run(body: LabelRun, user: User):
             WHERE p.id_origem_int=? AND p.id_item_pedido IN ({slots})
               AND (p.iap_status IS NULL OR p.iap_status<>N'CANCELADO')"""
         if situation=="tasy":
-            orders=orders.replace("THEN 1 ELSE 0 END AS reimpressao","OR p.impresso_legado IS NOT NULL THEN 1 ELSE 0 END AS reimpressao")
+            orders=orders.replace("THEN 1 ELSE 0 END AS reimpressao","OR COALESCE(p.solicitada_legado,p.impresso_legado) IS NOT NULL THEN 1 ELSE 0 END AS reimpressao")
         actual = c.execute("SELECT p.id_item_pedido,LTRIM(RTRIM(p.iap_id_exame)),v.reimpressao "+orders,
                            body.origem,*expected).fetchall()
         if {item:exam for item,exam,_ in actual} != expected:
@@ -610,6 +612,11 @@ def label_run(body: LabelRun, user: User):
             SELECT ?,p.id_origem_int,p.id_item_pedido,LTRIM(RTRIM(p.iap_id_exame)),?,v.reimpressao,
                 CASE WHEN v.reimpressao=1 THEN CONVERT(nvarchar(200),?) END """+orders,
             run_id,user,body.motivo,body.origem,*expected)
+        if situation=="tasy":
+            c.execute("""UPDATE v SET DT_ETIQUETA_SOLICITADA=SYSDATETIME(),USUARIO_SOLICITACAO_ETIQUETA=?,
+                QT_SOLICITACOES_ETIQUETA=COALESCE(v.QT_SOLICITACOES_ETIQUETA,0)+1
+                FROM dbo.T_Tasy_Exames_Vinculo v JOIN dbo.IntegradorEtiqueta l ON l.item=v.ID*2+1 AND l.exame=v.ID_EXAME
+                WHERE l.origem=? AND l.lote=?""",user,body.origem,run_id)
     return Response(contents,media_type="application/pdf",
                     headers={"X-Lote":run_id,"Content-Disposition":"attachment; filename=etiquetas.pdf"})
 
@@ -658,11 +665,13 @@ def confirm_labels(body: Confirmation, user: User):
             c.execute("""UPDATE v SET DT_ETIQUETA_IMPRESSA=CONVERT(datetime2,(l.confirmada AT TIME ZONE 'UTC') AT TIME ZONE 'E. South America Standard Time'),
                 USUARIO_CONFIRMACAO_ETIQUETA=l.usuario FROM dbo.T_Tasy_Exames_Vinculo v
                 JOIN dbo.IntegradorEtiqueta l ON l.item=v.ID*2+1 AND l.exame=v.ID_EXAME
-                WHERE l.lote=? AND l.origem=? AND l.usuario=? AND l.confirmada IS NOT NULL AND (? IS NULL OR l.item=?)""",
+                WHERE l.lote=? AND l.origem=? AND l.usuario=? AND l.confirmada IS NOT NULL AND (? IS NULL OR l.item=?)
+                AND (v.DT_ETIQUETA_IMPRESSA IS NULL OR v.DT_ETIQUETA_IMPRESSA<=CONVERT(datetime2,(l.confirmada AT TIME ZONE 'UTC') AT TIME ZONE 'E. South America Standard Time'))""",
                 str(body.lote),body.origem,user,body.item,body.item)
     return {"confirmado":True}
 
 class SimulateReport(Binding, extra="forbid"):
+    modo: Literal['unitario','concatenado']='unitario'
     cenario: Literal["positivo","negativo"]
 
 
@@ -681,6 +690,8 @@ def prepare_simulation(user: User, origem: Positive, item: Item, exame: Exam):
 
 @app.post("/api/laudos/simular")
 def simulate_report(body: SimulateReport,user: User):
+    if body.modo=="concatenado":
+        return laudos.simulate_tasy_group(body,user)
     return laudos.simulate(body,user)
 
 
@@ -714,6 +725,16 @@ def save_schedule(body: agenda.Schedule, user: User):
 def scheduled_items(run: Item, user: User, depois: int=Query(0,ge=0)):
     with transaction() as c:
         access(c,user)
+        sepaco=c.execute("SELECT e.origem FROM dbo.IntegradorAgendaExecucao e JOIN ("+ORIGENS_CADASTRADAS+
+                         ") o ON o.id=e.origem WHERE e.id=? AND o.situacao IN ('tasy','tasy_inativa')",run).fetchone()
+        if sepaco:
+            rows=records(c.execute("""SELECT TOP(51) CONVERT(varchar(20),a.item) AS item,a.exame,a.estado,a.detalhe,
+                CONVERT(varchar(20),COALESCE(f.pedido,h.pedido)) AS pedido,COALESCE(f.codigo,p.NR_SEQUENCIA) AS codigo,1 AS tasy
+                FROM dbo.IntegradorAgendaItem a LEFT JOIN dbo.IntegradorFilaTasy f ON f.id_origem_int=? AND f.id_item_pedido=a.item
+                LEFT JOIN dbo.IntegradorTasyItemHistorico h ON h.origem=? AND h.item=a.item
+                LEFT JOIN dbo.T_Tasy_Prescricoes p ON p.ID=h.sequencia_id
+                WHERE a.execucao=? AND a.item>? ORDER BY a.item""",sepaco.origem,sepaco.origem,run,depois))
+            return {"items":rows[:50],"proxima":len(rows)>50}
         rows=records(c.execute("""SELECT TOP(51) CONVERT(varchar(20),a.item) AS item,a.exame,a.estado,a.detalhe,
             CONVERT(varchar(20),i.pedido) AS pedido,CONVERT(varchar(20),i.codigo_pai) AS codigoPai,CONVERT(varchar(20),i.codigo) AS codigo
             FROM dbo.IntegradorAgendaItem a JOIN dbo.IntegradorAgendaExecucao e ON e.id=a.execucao

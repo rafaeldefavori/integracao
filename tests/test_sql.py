@@ -1232,7 +1232,7 @@ class SQLTests(unittest.TestCase):
                 CANCELADO bit DEFAULT 0,MOTIVO_CANCELAMENTO nvarchar(300),DT_CANCELAMENTO datetime2,USUARIO_CANCELAMENTO nvarchar(100), DT_ULTIMA_CONSULTA datetime2, UNIQUE(NR_PRESCRICAO,NR_SEQUENCIA))""")
             c.execute("""ALTER TABLE dbo.T_Tasy_Exames_Vinculo ADD ID_TASY_PRESCRICAO bigint,
                 NR_PRESCRICAO bigint,NR_SEQUENCIA int,STATUS_ENVIO varchar(20),ID bigint IDENTITY,
-                USUARIO_VINCULO nvarchar(100),DT_ETIQUETA_IMPRESSA datetime2,USUARIO_CONFIRMACAO_ETIQUETA nvarchar(100)""")
+                USUARIO_VINCULO nvarchar(100),DT_ETIQUETA_SOLICITADA datetime2,USUARIO_SOLICITACAO_ETIQUETA nvarchar(100),QT_SOLICITACOES_ETIQUETA int,DT_ETIQUETA_IMPRESSA datetime2,USUARIO_CONFIRMACAO_ETIQUETA nvarchar(100)""")
             from pathlib import Path
             c.execute((Path(__file__).resolve().parents[1]/'sql/018_operacao_tasy.sql').read_text())
             while c.nextset(): pass
@@ -1317,6 +1317,30 @@ class SQLTests(unittest.TestCase):
         main.associate_exam(req,user)
         self.assertEqual(len(queue('reservados')),2)
         self.assertEqual(queue('prontos')[0]['exame'],a['exame'])
+        from io import BytesIO
+        from datetime import datetime
+        from pypdf import PdfReader,PdfWriter
+        from integracao import agenda,agendador
+        with transaction() as c:
+            c.execute("UPDATE T_Usuarios SET Senha_Usuario=N'teste' WHERE Id_Usuario=?",user)
+            slot=agenda.save(c,agenda.Schedule(horario='23:48',origens=[96],ativo=True,cenario='negativo',tasyModo='concatenado'),user,datetime(2026,12,5))['id']
+            runid=c.execute("""INSERT IntegradorAgendaExecucao(agenda,prevista,origem,responsavel,cenario,tasy_modo)
+                OUTPUT inserted.id VALUES(?,GETDATE(),96,?,'negativo','concatenado')""",slot,user).fetchval()
+            run=SimpleNamespace(id=runid,origem=96,responsavel=user,tasy_modo='concatenado')
+            agendador.prepare(c,run)
+            self.assertFalse(c.execute('SELECT 1 FROM IntegradorAgendaItem WHERE execucao=?',runid).fetchone())
+            c.execute('UPDATE T_Exames SET Data_Saida=GETDATE(),Laudo_Liberado=1 WHERE Id_Exame=?',b['exame'])
+            agendador.prepare(c,run)
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM IntegradorAgendaItem WHERE execucao=?',runid).fetchval(),2)
+        writer=PdfWriter();writer.add_blank_page(width=200,height=200)
+        pdf=BytesIO();writer.write(pdf)
+        with patch.object(laudos,'generate',return_value=pdf.getvalue()):
+            laudos.simulate_tasy_group(main.SimulateReport(**binding(a),cenario='negativo',modo='concatenado'),user,run=runid)
+        with transaction() as c:
+            stored=c.execute("SELECT pdf FROM IntegradorEnvioSalutem WHERE execucao=? AND estado='FALHA'",runid).fetchall()
+            self.assertEqual(len(stored),2)
+            self.assertEqual(len(PdfReader(BytesIO(stored[0][0])).pages),2)
+            c.execute('UPDATE T_Exames SET Data_Saida=NULL,Laudo_Liberado=0 WHERE Id_Exame=?',b['exame'])
         with patch.object(laudos,'generate',return_value=b'%PDF-ci'):
             for scenario in ('negativo','positivo'):
                 response=main.simulate_report(main.SimulateReport(**binding(a),cenario=scenario),user)

@@ -9,6 +9,12 @@ IF OBJECT_ID('dbo.IntegradorTasyItemHistorico','U') IS NULL
     CREATE TABLE dbo.IntegradorTasyItemHistorico(origem int NOT NULL,item bigint NOT NULL,
         sequencia_id bigint NOT NULL,pedido bigint NOT NULL,PRIMARY KEY(origem,item));
 
+IF COL_LENGTH('dbo.IntegradorAgendaEnvio','tasy_modo') IS NULL
+    ALTER TABLE dbo.IntegradorAgendaEnvio ADD tasy_modo varchar(12) NOT NULL DEFAULT 'unitario';
+IF COL_LENGTH('dbo.IntegradorAgendaExecucao','tasy_modo') IS NULL
+    ALTER TABLE dbo.IntegradorAgendaExecucao ADD tasy_modo varchar(12) NOT NULL DEFAULT 'unitario';
+IF COL_LENGTH('dbo.IntegradorAgendaAlteracao','tasy_modo') IS NULL
+    ALTER TABLE dbo.IntegradorAgendaAlteracao ADD tasy_modo varchar(12) NULL;
 -- O identificador par representa a sequência sem vínculo, ou seu número legado direto.
 -- O identificador ímpar representa um vínculo individual, inclusive os criados pelo Delphi.
 IF OBJECT_ID('dbo.T_Tasy_Prescricoes','U') IS NULL OR COL_LENGTH('dbo.T_Tasy_Exames_Vinculo','ID') IS NULL RETURN;
@@ -27,17 +33,17 @@ SELECT c.id_origem_int,slot.item AS id_item_pedido,p.ID AS sequencia_id,p.NR_PRE
     CASE WHEN p.CANCELADO=1 THEN ''CANCELADO'' WHEN l.id IS NOT NULL THEN ''OK''
         WHEN slot.status IS NOT NULL AND slot.status NOT IN (''PENDENTE'',''FALHA'',''ERRO'') THEN slot.status END AS iap_status,
     CASE WHEN l.id IS NOT NULL OR slot.status IN (''ENVIADO'',''OK'',''SUCESSO'') THEN 1 ELSE 0 END AS iap_entregue,
-    l.criado AS iap_data_entrega,slot.status AS status_legado,slot.impresso AS impresso_legado,
+    l.criado AS iap_data_entrega,slot.status AS status_legado,slot.solicitada AS solicitada_legado,slot.impresso AS impresso_legado,
     slot.operador AS operador_impressao,p.MOTIVO_CANCELAMENTO AS motivo_legado
 FROM dbo.T_Tasy_Prescricoes p
 CROSS JOIN dbo.t_config_integracoes c
 CROSS APPLY (
     SELECT v.ID*2+1 AS item,v.ID_EXAME AS exame,v.STATUS_ENVIO AS status,
-        v.DT_ETIQUETA_IMPRESSA AS impresso,v.USUARIO_CONFIRMACAO_ETIQUETA AS operador
+        v.DT_ETIQUETA_SOLICITADA AS solicitada,v.DT_ETIQUETA_IMPRESSA AS impresso,v.USUARIO_CONFIRMACAO_ETIQUETA AS operador
     FROM dbo.T_Tasy_Exames_Vinculo v WHERE v.ID_TASY_PRESCRICAO=p.ID OR
       (ISNULL(v.ID_TASY_PRESCRICAO,0)=0 AND v.NR_PRESCRICAO=p.NR_PRESCRICAO AND v.NR_SEQUENCIA=p.NR_SEQUENCIA)
     UNION ALL
-    SELECT p.ID*2,NULLIF(RTRIM(p.ID_EXAME),''''),NULL,NULL,NULL
+    SELECT p.ID*2,NULLIF(RTRIM(p.ID_EXAME),''''),NULL,NULL,NULL,NULL
     WHERE NOT EXISTS(SELECT 1 FROM dbo.T_Tasy_Exames_Vinculo v WHERE
        (v.ID_TASY_PRESCRICAO=p.ID OR (ISNULL(v.ID_TASY_PRESCRICAO,0)=0 AND v.NR_PRESCRICAO=p.NR_PRESCRICAO
            AND v.NR_SEQUENCIA=p.NR_SEQUENCIA)) AND (NULLIF(RTRIM(p.ID_EXAME),'''') IS NULL OR v.ID_EXAME=p.ID_EXAME))
