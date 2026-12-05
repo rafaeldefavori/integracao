@@ -355,6 +355,21 @@ class SQLTests(unittest.TestCase):
             unimed.persist(c,185,880001,'operador','mysql:teste',datetime(2026,12,3),json.dumps(data))
             unimed.confirm(c,185,880001,0,13,'','operador')
             items=[r[0] for r in c.execute("SELECT item_legado FROM IntegradorPedidoItem WHERE origem=185 ORDER BY codigo")]
+            # Reproduz a retirada individual de uma versão anterior à conferência por solicitação.
+            from pathlib import Path
+            migration=(Path(__file__).resolve().parents[1]/'sql/017_conferencia_por_solicitacao.sql').read_text()
+            c.execute('SAVE TRANSACTION conferencia_legada')
+            c.execute("""INSERT IntegradorPedidoConferencia(origem,pedido,item,paciente,usuario,acao)
+                VALUES(185,880001,?,13,'operador',N'CONFERÊNCIA RETIRADA')""",items[0])
+            c.execute("UPDATE IntegradorPedidoItem SET paciente_conferido=13 WHERE origem=185 AND item_legado=?",items[1])
+            c.execute(migration)
+            header="SELECT paciente_conferido FROM IntegradorPedido WHERE origem=185 AND pedido=880001"
+            self.assertEqual(c.execute(header).fetchval(),13)
+            c.execute("UPDATE IntegradorPedidoItem SET paciente_conferido=NULL WHERE origem=185 AND pedido=880001")
+            for _ in range(2):
+                c.execute(migration)
+                self.assertIsNone(c.execute(header).fetchval())
+            c.execute('ROLLBACK TRANSACTION conferencia_legada')
         self.assertIn('B2688101',search(7,28101,'B26881'))
         self.assertNotIn('B2688102',search(7,28101,'B26881'))
         self.assertEqual(search(7,28101,'b2688102'),{'B2688102'})
@@ -1081,6 +1096,7 @@ class SQLTests(unittest.TestCase):
             main.unlink(main.Unlink(**binding[i].model_dump(),motivo='Revisão da reserva'),'operador')
         with self.assertRaises(HTTPException): unlink(0)
         unlink(1)
+        self.assertTrue(queue('desassociados')[0]['conferido'])
         self.assertEqual(len(queue('desassociados')),1)
         self.assertEqual(len(queue('reservados')),2)
         preview=main.unimed_cancellation_preview(85,main.ReceiptSelection(pedidos=[541]),'operador')
@@ -1092,6 +1108,7 @@ class SQLTests(unittest.TestCase):
         self.assertEqual(queue('cancelados'),[])
         self.assertEqual(cancel([1,2])['cancelados'],2)
         self.assertEqual(len(queue('cancelados')),2)
+        self.assertTrue(all(r['conferido'] and r['vinculo']==13 for r in queue('todos','541')))
         with transaction() as c:
             self.assertEqual(tuple(c.execute('SELECT No_Paciente,No_Medico FROM T_Exames WHERE Id_Exame=?',binding[2].exame).fetchone()),(0,0))
             c.execute("UPDATE T_Exames SET Data_Saida=GETDATE(),Laudo_Liberado=1 WHERE Id_Exame=?",b.exame)
@@ -1127,19 +1144,28 @@ class SQLTests(unittest.TestCase):
         newrow,sibling=queue('pendentes','545')
         self.assertEqual(newrow['pedido'],sibling['pedido'])
         newbody=main.NewPatient(nome='NOVO PACIENTE UNIMED',nascimento='2000-01-01',sexo=1)
-        pat=main.unimed_create_patient(85,int(newrow['item']),newbody,'operador')['noPaciente']
+        pat=main.unimed_create_order_patient(85,545,newbody,'operador')['noPaciente']
+        self.assertTrue(all(r['conferido'] and r['vinculo']==pat for r in queue('pendentes','545')))
         with self.assertRaises(HTTPException):
             main.unimed_create_patient(85,int(newrow['item']),newbody,'operador')
         with transaction() as c:
             self.assertEqual(c.execute('SELECT Nome_Paciente FROM T_Pacientes WHERE No_Paciente=?',pat).fetchval(),'Novo Paciente Unimed')
         main.unimed_item_conference(85,int(newrow['item']),main.UnimedConference(anterior=pat,paciente=pat,conferido=False),'operador')
-        self.assertFalse(queue('pendentes','545')[0]['conferido'])
-        main.unimed_item_conference(85,int(newrow['item']),main.UnimedConference(anterior=pat,paciente=pat),'operador')
+        self.assertTrue(all(not r['conferido'] and r['vinculo']==pat for r in queue('pendentes','545')))
+        confirmation=main.UnimedPatient(anterior=pat,paciente=pat)
+        main.unimed_confirm(85,545,confirmation,'operador')
+        main.unimed_item_conference(85,int(sibling['item']),main.UnimedConference(anterior=pat,paciente=pat),'operador')
+        with transaction() as c:
+            audit=c.execute('SELECT item,usuario,acao FROM IntegradorPedidoConferencia WHERE origem=85 AND pedido=545 ORDER BY id').fetchall()
+            self.assertEqual([tuple(r) for r in audit],[(None,'operador',None),(None,'operador','CONFERÊNCIA RETIRADA'),(None,'operador',None)])
+
         batch=main.UnimedBatch(itens=[{'item':newrow['item'],'paciente':pat}],unidade=1,tipo=3)
         self.assertEqual(main.unimed_batch(85,batch,'operador'),main.unimed_batch(85,batch,'operador'))
+        with self.assertRaises(HTTPException):
+            main.unimed_unconfirm(85,545,confirmation,'operador')
         pending=queue('pendentes','545')
         self.assertEqual(len(pending),1)
-        self.assertEqual((pending[0]['item'],pending[0]['conferido'],pending[0]['exame']),(sibling['item'],0,None))
+        self.assertEqual((pending[0]['item'],pending[0]['conferido'],pending[0]['exame']),(sibling['item'],1,None))
         with transaction() as c:
             audit=c.execute("SELECT codigo_pai,codigo FROM IntegradorEnvioSalutem WHERE origem=85 AND estado='ENVIADO'").fetchone()
             self.assertEqual(tuple(audit),(90,1))

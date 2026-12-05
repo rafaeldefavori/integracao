@@ -28,7 +28,7 @@ SELECT i.origem AS id_origem_int,i.item_legado AS id_item_pedido,i.pedido,i.codi
         JSON_VALUE(r.Payload,''$.diagnosticoCli''),CHAR(10),JSON_VALUE(r.Payload,''$.relatorioCli'')) AS observacao_pedido,
     CONVERT(datetime2(3),(p.recebido_utc AT TIME ZONE ''UTC'') AT TIME ZONE ''E. South America Standard Time'') AS dt_pedido,
     CONVERT(datetime2(3),(p.importado_utc AT TIME ZONE ''UTC'') AT TIME ZONE ''E. South America Standard Time'') AS integrador_recebido_em,
-    0 AS integrador_fuso_incerto,r.NoPaciente AS vinculo,CASE WHEN i.paciente_conferido=r.NoPaciente AND r.NoPaciente>0 THEN 1 ELSE 0 END AS iap_conferido,
+    0 AS integrador_fuso_incerto,r.NoPaciente AS vinculo,CASE WHEN p.paciente_conferido=r.NoPaciente AND r.NoPaciente>0 THEN 1 ELSE 0 END AS iap_conferido,
     CASE WHEN v.total=1 THEN v.exame END AS iap_id_exame,
     CONVERT(bigint,JSON_VALUE(r.Payload,''$.prontuario'')) AS prontuario,
     CASE WHEN cancelado.item IS NOT NULL THEN ''CANCELADO'' WHEN v.total>1 THEN ''VÍNCULO MÚLTIPLO''

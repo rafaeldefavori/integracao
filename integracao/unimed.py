@@ -216,8 +216,8 @@ def search_patient(c, origin, receipt, query):
     return pacientes.candidates(c,data['paciente'], date.fromisoformat(data['dtNascimento']), data.get('nrCpf'), patient, query)
 
 
-def confirm(c, origin, receipt, previous, patient, reason, user, item=None):
-    current,raw,_ = order(c,origin,receipt,lock=True)
+def confirm(c, origin, receipt, previous, patient, reason, user):
+    current,raw,confirmed = order(c,origin,receipt,lock=True)
     if (current or 0) != previous:
         conflict('O vínculo foi alterado por outro operador. Atualize o pedido.')
     data = json.loads(raw)
@@ -225,14 +225,11 @@ def confirm(c, origin, receipt, previous, patient, reason, user, item=None):
         AND CONVERT(date,Data_Nascimento)=CAST(? AS date) THEN 1 ELSE 0 END FROM dbo.T_Pacientes
         WITH(HOLDLOCK) WHERE No_Paciente=? AND No_Paciente>0""",data['paciente'].strip(),data['dtNascimento'],patient),
                   'Selecione um paciente IAP cadastrado.')
-    scope = "origem=? AND pedido=?" + (" AND item_legado=?" if item is not None else "")
-    args = (origin,receipt,item) if item is not None else (origin,receipt)
-    rows=c.execute("""SELECT f.iap_conferido,f.iap_status FROM dbo.IntegradorFilaUnimed f
-        WHERE f.id_origem_int=? AND f.pedido=?""" + (" AND f.id_item_pedido=?" if item is not None else ""),*args).fetchall()
-    if not rows or all(r.iap_status is not None for r in rows):
-        conflict("O item está cancelado, em entrega ou indisponível.")
-    if current == patient and all(r.iap_conferido for r in rows):
+    if current==patient and confirmed==patient:
         return
+    if not c.execute("""SELECT TOP(1) 1 FROM dbo.IntegradorFilaUnimed
+            WHERE id_origem_int=? AND pedido=? AND iap_status IS NULL""",origin,receipt).fetchone():
+        conflict("A solicitação não possui materiais disponíveis para conferência.")
     if not matched[0] and not reason and current!=patient:
         conflict('Informe a justificativa da divergência de nome ou nascimento.')
     if current!=patient and c.execute("""SELECT TOP (1) 1 FROM dbo.T_Unimed_Itens i
@@ -241,12 +238,8 @@ def confirm(c, origin, receipt, previous, patient, reason, user, item=None):
     c.execute('EXEC dbo.Unimed_VincularPaciente @Id=?,@Anterior=?,@Paciente=?,@Usuario=?',receipt,previous,patient,user)
     c.execute("""UPDATE dbo.IntegradorPedido SET paciente_conferido=?,conferido_por=?,conferido_utc=SYSUTCDATETIME()
                  WHERE origem=? AND pedido=?""",patient,user,origin,receipt)
-    c.execute(f"""UPDATE dbo.IntegradorPedidoItem SET paciente_conferido=? WHERE {scope}
-        AND EXISTS(SELECT 1 FROM dbo.IntegradorFilaUnimed f WHERE f.id_origem_int=IntegradorPedidoItem.origem
-            AND f.id_item_pedido=IntegradorPedidoItem.item_legado AND f.iap_status IS NULL)""",
-              patient,*args)
-    c.execute('INSERT dbo.IntegradorPedidoConferencia(origem,pedido,paciente,usuario,justificativa,item) VALUES(?,?,?,?,?,?)',
-              origin,receipt,patient,user,reason or None,item)
+    c.execute('INSERT dbo.IntegradorPedidoConferencia(origem,pedido,paciente,usuario,justificativa) VALUES(?,?,?,?,?)',
+              origin,receipt,patient,user,reason or None)
 
 
 def reserve(c, origin, receipt, patient, unit, kind, user, selected=None):
@@ -280,7 +273,7 @@ def reserve(c, origin, receipt, patient, unit, kind, user, selected=None):
         if state.iap_status=="CANCELADO" and selected is None:
             continue
         if state.iap_status or not state.iap_conferido:
-            conflict("Confira a situação e o paciente de cada item selecionado.")
+            conflict("Confira o paciente da solicitação e a situação dos materiais selecionados.")
         existing = c.execute("""SELECT v.IdExame,COALESCE(e.No_Paciente,a.No_Paciente)
             FROM dbo.T_Unimed_Exames_Vinculo v WITH(UPDLOCK,HOLDLOCK) LEFT JOIN dbo.T_Exames e ON e.Id_Exame=v.IdExame
             LEFT JOIN dbo.T_Arq_Exames a ON a.Id_Exame=v.IdExame WHERE v.IdItem=?""",item).fetchall()
@@ -312,22 +305,24 @@ def receipt_for_item(c,origin,item):
                          origin,item),"Item não pertence à origem.")[0]
 
 
-def unconfirm(c,origin,receipt,item,patient,user):
-    current,_,_=order(c,origin,receipt,lock=True)
+def unconfirm(c,origin,receipt,patient,user):
+    current,_,confirmed=order(c,origin,receipt,lock=True)
     if current!=patient:
-        conflict("O paciente mudou. Atualize o pedido.")
-    state=one(c.execute("""SELECT iap_conferido,iap_status,iap_id_exame FROM dbo.IntegradorFilaUnimed
-        WHERE id_origem_int=? AND pedido=? AND id_item_pedido=?""",origin,receipt,item),"Item não localizado.")
-    if state.iap_status or state.iap_id_exame:
-        conflict("O item já está reservado, em entrega ou cancelado.")
-    if state.iap_conferido:
-        c.execute("UPDATE dbo.IntegradorPedidoItem SET paciente_conferido=NULL WHERE origem=? AND item_legado=?",origin,item)
-        c.execute("""INSERT dbo.IntegradorPedidoConferencia(origem,pedido,item,paciente,usuario,acao)
-            VALUES(?,?,?,?,?,N'CONFERÊNCIA RETIRADA')""",origin,receipt,item,patient,user)
+        conflict("O paciente mudou. Atualize a solicitação.")
+    if confirmed is None:
+        return
+    states=c.execute("""SELECT iap_id_exame,iap_status FROM dbo.IntegradorFilaUnimed
+        WHERE id_origem_int=? AND pedido=?""",origin,receipt).fetchall()
+    if not any(row.iap_status is None for row in states) or any(
+            row.iap_id_exame or row.iap_status not in (None,"CANCELADO") for row in states):
+        conflict("Confira a situação da solicitação. Há material reservado, em entrega ou nenhum material em aberto.")
+    c.execute("""UPDATE dbo.IntegradorPedido SET paciente_conferido=NULL,conferido_por=NULL,conferido_utc=NULL
+        WHERE origem=? AND pedido=?""",origin,receipt)
+    c.execute("""INSERT dbo.IntegradorPedidoConferencia(origem,pedido,paciente,usuario,acao)
+        VALUES(?,?,?,?,N'CONFERÊNCIA RETIRADA')""",origin,receipt,patient,user)
 
 
-def create_patient(c,origin,item,body,user):
-    receipt=receipt_for_item(c,origin,item)
+def create_patient(c,origin,receipt,body,user):
     current,_,_=order(c,origin,receipt,lock=True)
     if current:
         conflict("O pedido já tem paciente associado. Atualize a fila.")
@@ -342,5 +337,5 @@ def create_patient(c,origin,item,body,user):
     patient=paciente_importacao.insert_if_absent(c,name,body.nascimento,body.sexo,cpf,body.celular,user)
     if patient is None:
         conflict("Há cadastro com esse CPF ou com o mesmo nome e nascimento. Selecione o paciente existente.")
-    confirm(c,origin,receipt,0,patient,body.justificativa.strip(),user,item)
+    confirm(c,origin,receipt,0,patient,body.justificativa.strip(),user)
     return {"noPaciente":patient}

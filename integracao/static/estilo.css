@@ -300,9 +300,20 @@ dialog.agenda-list[open] {
 .patient-policy legend { padding: 0 6px; font-weight: 650; }
 .patient-policy label { display: flex; flex-direction: row; align-items: center; gap: 8px; margin: 7px 0; }
 
-.receipt-head th { padding: 10px 12px; border-top: 2px solid var(--ui-border-strong); background: var(--ui-sunken); text-transform: none; letter-spacing: normal; font-weight: 400; }
+.receipt-head th { padding: 6px 10px; border-top: 2px solid var(--ui-border-strong); background: var(--ui-sunken); text-transform: none; letter-spacing: normal; font-weight: 400; }
 .receipt-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; color: var(--ui-text); }
-.receipt-title strong { font-size: 15px; }
-.receipt-title button { margin-left: auto; min-height: 28px; }
+.receipt-title strong { font-size: 14px; }
+.receipt-actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: 4px; }
 .receipt-head small, .receipt-clinical { display: block; color: var(--ui-muted); font-size: 12px; }
 .receipt-clinical { margin-top: 4px; white-space: pre-line; overflow-wrap: anywhere; }
+
+.unimed-queue .tablewrap td { padding: 4px 7px; vertical-align: middle; }
+.unimed-queue .tablewrap th:not([colspan]) { padding: 5px 7px; }
+.unimed-queue .row-actions { max-width: none; gap: 4px; }
+.unimed-queue :is(.tablewrap,.batch) button { min-height: 26px; font-size: 12px; line-height: 1.2; padding: 3px 7px; border-radius: 5px; }
+.unimed-queue .material-code { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.unimed-queue .material-exam small { margin: 0; }
+.unimed-queue :is(.filters,.batch) { padding-block: 7px; }
+@media (pointer: coarse) {
+  .unimed-queue :is(.tablewrap,.batch) button { min-height: 34px; padding-inline: 8px; }
+}

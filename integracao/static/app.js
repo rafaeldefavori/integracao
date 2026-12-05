@@ -158,7 +158,9 @@ function controls() {
   $('origem').disabled = !$('unidade').value || !state.context?.origens.length;
   $('externo').disabled = !source() || !$('unidade').value || (originState() !== 'salutem' && !unimedOperator());
   const count = state.selected.size;
-  $('selecao').textContent = count ? count + (count === 1 ? ' pedido selecionado' : ' pedidos selecionados') : 'Nenhum pedido selecionado';
+  const mv=isUnimed();
+  $('selecao').textContent = count ? count + (mv?(count===1?' item selecionado':' itens selecionados'):(count===1?' pedido selecionado':' pedidos selecionados')) : (mv?'Nenhum item selecionado':'Nenhum pedido selecionado');
+  $('conferir-lote').textContent=mv?'Conferir solicitações':'Conferir selecionados';
   const chosen=state.rows.filter(r=>state.selected.has(r.item));
   $('conferir-lote').hidden = state.remote || inLabelQueue() || !permission('operar');
   $('conferir-lote').disabled = !chosen.some(r => canConfirm(r) && !r.conferido);
@@ -191,6 +193,7 @@ async function load(page = 1) {
   state.page = page; state.rows = []; state.next = false; state.selected.clear();
   $('linhas').replaceChildren(); $('pagina').textContent = '';
   const mv = isUnimed();
+  $('fila-salutem').classList.toggle('unimed-queue',mv);
   $('sistema-atual').textContent=mv?'MV · Unimed Piracicaba':'Salutem';
   $('externo').textContent=mv?'Buscar no MySQL':'Buscar no Salutem';
   $('externo').hidden=mv && !unimedOperator();
@@ -214,10 +217,10 @@ async function load(page = 1) {
   const headers = labels ? ['Exame / Pedido','Paciente','Último PDF gerado','Impressão','Ações']
     : ['Paciente / Pedido','Procedimento / Médico','Dados clínicos','Conferência / Exame IAP','Ações'];
   if (mv && labels) headers.splice(0,2,'Exame IAP','Código pai / Item');
-  else if (mv) headers.splice(0,3,'Código pai','Item','Procedimento / material');
+  else if (mv) headers.splice(0,4,'Código pai / Item','Procedimento / material','Situação','Exame IAP');
   headers.forEach((title,i)=>{
     const th=$('cabecalho-fila').cells[i+1];
-    th.textContent=title; th.classList.toggle('clinical-column',!labels && i===2);
+    th.textContent=title; th.classList.toggle('clinical-column',!labels && !mv && i===2);
   });
   $('tipo-label').hidden = state.remote || labels;
   $('lote').hidden = labels;
@@ -262,7 +265,6 @@ async function load(page = 1) {
   renderRows(); controls();
 }
 const unimedPath = r => 'api/unimed/'+source()+'/pedidos/'+r.pedido;
-const unimedItem = r => 'api/unimed/'+source()+'/itens/'+r.item;
 const orderName = r => r.pedido ? r.pedido+' · Item '+r.codigoPai+'/'+r.codigo : r.item;
 
 async function loadUnimed(page,generation) {
@@ -317,12 +319,23 @@ async function unimedReceipt(r) {
   const out=agendaList('Pedido '+r.pedido,r.paciente+' · Atendimento '+r.atendimento);
   const active=items.filter(i=>!i.status),pending=active.filter(i=>!i.exame);
   out.append(agendaTable('Materiais do pedido','import-table',['Código pai / Item','Material','Situação','Exame IAP'],
-    items.map(i=>[i.codigoPai+' / '+i.codigo,i.procedimento,i.status||(i.exame?'Reservado':i.conferido?'Conferido':'A conferir'),i.exame])));
-  if(!unimedOperator() || !pending.length) return;
+    items.map(i=>[i.codigoPai+' / '+i.codigo,i.procedimento,i.status||(i.exame?'Reservado':'Em aberto'),i.exame])));
+  if(!unimedOperator() || !active.length) return;
   const actions=dom('div',null,'actions dialog-footer');
-  if(active.some(i=>!i.conferido)) {
-    actions.append(button('Conferir paciente do pedido completo',()=>patient(r,true,true)));
-  } else {
+  const current={...r,vinculo:items[0].paciente,conferido:items[0].conferido};
+  if (!current.conferido) {
+    actions.append(button('Identificar paciente da solicitação',()=>patient(current)));
+  } else if (items.every(i=>!i.exame && (!i.status || i.status==='CANCELADO'))) {
+    actions.append(button('Revisar paciente',()=>patient(current)),button('Retirar conferência',async()=>{
+      const panel=show('Retirar conferência','Solicitação '+r.pedido);
+      panel.append(dom('p','Retirar a conferência do paciente '+r.paciente+' para todos os materiais desta solicitação?'),
+        dialogFooter(button('Voltar',()=>unimedReceipt(r)),button('Confirmar retirada',async()=>{
+          await api(unimedPath(r)+'/retirar-conferencia','POST',{anterior:current.vinculo,paciente:current.vinculo});
+          await finish('Conferência retirada da solicitação '+r.pedido+'.');
+        },'primary')));
+    }));
+  }
+  if (current.conferido && pending.length) {
     const label=dom('label','Tipo de exame'),kind=dom('select');label.append(kind);
     options(kind,state.context.tipos,'Selecione o tipo',$('tipo').value||3);
     actions.append(label,button('Reservar '+pending.length+' exame(s) em '+unitName(unit()),async()=>{
@@ -349,30 +362,40 @@ function identified(r) {
 function canConfirm(r) {
   return canIdentify(r) && identified(r);
 }
-function receiptHeader(r) {
+function receiptHeader(r,canEdit) {
   const tr=dom('tr',null,'receipt-head'), cell=dom('th');
   cell.colSpan=6;
   const line=dom('div',null,'receipt-title');
   line.append(dom('strong',r.paciente||'Sem identificação',identified(r)?'identified-name':''));
   if (r.pacienteNovo) line.append(dom('span','Novo','tag ok'));
-  line.append(dom('span','Solicitação '+r.pedido),button('Ver pedido completo',()=>unimedReceipt(r)));
+  line.append(dom('span','Solicitação '+r.pedido));
+  line.append(dom('span',r.conferido?'Paciente conferido':identified(r)?'Paciente a conferir':'Paciente a identificar','tag '+(r.conferido?'ok':'warn')));
+  const actions=dom('div',null,'receipt-actions');
+  if (canEdit && !r.conferido && !inLabelQueue()) actions.append(button('Identificar paciente',()=>patient(r),'primary'));
+  actions.append(button('Ver pedido completo',()=>unimedReceipt(r)));
+  line.append(actions);
   const parts=['Nascimento '+day(r.nascimento)];
   if (r.atendimento) parts.push('Atendimento '+r.atendimento);
   if (identified(r)) parts.push('Paciente IAP #'+r.noPaciente);
   parts.push('Recebimento '+day(r.data),'Importação '+received(r));
   cell.append(line,dom('small',parts.join(' · ')));
   if (r.revisaoPaciente) cell.append(dom('small',r.revisaoPaciente));
-  if (!inLabelQueue() && r.clinica?.trim()) cell.append(dom('div',r.clinica.trim(),'receipt-clinical'));
+  if (!inLabelQueue() && r.clinica?.trim()) cell.append(dom('div',r.clinica.trim().split(/\r?\n/).map(x=>x.trim()).filter(Boolean).join(' · '),'receipt-clinical'));
   tr.append(cell); tr.dataset.pedido=r.pedido;
   return tr;
 }
 function renderRows() {
   const elements=[];
-  let previous=null;
-  for (const r of state.rows) {
-    if (r.pedido && r.pedido!==previous) elements.push(receiptHeader(r));
-    elements.push(orderRow(r));
-    previous=r.pedido;
+  for (let i=0;i<state.rows.length;) {
+    const r=state.rows[i];
+    if (r.pedido) {
+      let end=i+1;
+      while(end<state.rows.length && state.rows[end].pedido===r.pedido) end++;
+      elements.push(receiptHeader(r,state.rows.slice(i,end).some(canIdentify)));
+      while(i<end) elements.push(orderRow(state.rows[i++]));
+    } else {
+      elements.push(orderRow(r)); i++;
+    }
   }
   $('linhas').replaceChildren(...elements);
 }
@@ -413,23 +436,20 @@ function orderRow(r) {
     tr.append(td,exam,patient,generated,print,last);
     return tr;
   }
-  const who = dom('td');
-  who.append(dom('strong',r.paciente || 'Sem identificação',identified(r) ? 'identified-name' : ''),dom('small','Nascimento '+day(r.nascimento)),dom('small','Pedido '+orderName(r)+(isUnimed()?' · Recebimento: ':' · Data do pedido: ')+day(r.data)),dom('small','Importação: '+received(r,state.remote)));
-  if (r.pacienteNovo) who.append(dom('span','Novo','tag ok'));
   const procedure = dom('td',r.procedimento || '—');
-  if(r.atendimento) who.append(dom('small','Atendimento '+r.atendimento));
   if (r.medico) procedure.append(dom('small',r.medico));
   const status = dom('td');
   const simulatedDelivery = r.envioSimulado && r.envioEstado==='ENVIADO';
   const delivery = {FALHA:r.envioSimulado?'Falha na simulação':'Falha no envio',A_CONFIRMAR:'Entrega a confirmar'}[r.envioEstado];
-  const badge = state.remote ? 'Na origem' : r.enviado ? (simulatedDelivery ? 'Entrega simulada' : 'Enviado') : delivery || (r.statusEnvio==='CANCELADO'?'Cancelado':r.statusEnvio) || (r.laudoDisponivel ? 'Laudo liberado' : '') || (r.exame ? (r.origemVinculo?'Associado':'Reservado') : r.conferido ? 'Conferido' : 'A conferir');
+  const badge = state.remote ? 'Na origem' : r.enviado ? (simulatedDelivery ? 'Entrega simulada' : 'Enviado') : delivery || (r.statusEnvio==='CANCELADO'?'Cancelado':r.statusEnvio) || (r.laudoDisponivel ? 'Laudo liberado' : '') || (r.exame ? (r.origemVinculo?'Associado':'Reservado') : r.pedido ? 'Em aberto' : r.conferido ? 'Conferido' : 'A conferir');
   status.append(dom('span',badge,'tag '+(r.statusEnvio==='CANCELADO'?'fail':r.conferido || r.exame?'ok':'warn')));
   if (!state.remote && !r.pedido) status.append(dom('small',identified(r) ? 'Paciente IAP #'+r.noPaciente : Number(r.correspondencias)>1 ? 'Possíveis cadastros' : 'Paciente a identificar'));
   if (!r.pedido && r.revisaoPaciente) status.append(dom('small',r.revisaoPaciente));
-  if (r.exame) status.append(dom('strong',r.exame),dom('small',r.etiquetaImpressaEm?'Etiqueta impressa':
+  const exam=r.pedido?dom('td',null,'material-exam'):status;
+  if (r.exame) exam.append(dom('strong',r.exame),dom('small',r.etiquetaImpressaEm?'Etiqueta impressa':
     r.etiquetaLotePendente?'Etiqueta a confirmar':'Etiqueta a imprimir'));
   const last = dom('td'), actions = dom('div',null,'row-actions');
-  if (canIdentify(r)) {
+  if (!r.pedido && canIdentify(r)) {
     actions.append(button('Identificar paciente',()=>patient(r)));
     const confirm = button(r.conferido?'Retirar conferência':'Confirmar conferência',()=>confer(r),r.conferido?'':'primary');
     confirm.disabled = !canConfirm(r);
@@ -451,8 +471,16 @@ function orderRow(r) {
     actions.append(button('Reservar exame',()=>batch([r])));
   if (canCancel(r)) actions.append(button(isUnimed()?'Cancelar item':'Cancelar pedido',()=>orderCancelDialog([r])));
   actions.append(button('Abrir',()=>details(r))); last.append(actions);
-  if (r.pedido) tr.append(td,dom('td',r.codigoPai),dom('td',r.codigo),procedure,status,last);
-  else tr.append(td,who,procedure,dom('td',r.clinica || '—','row-clinical'),status,last);
+  if (r.pedido) {
+    if (!r.exame) exam.textContent='—';
+    tr.append(td,dom('td',r.codigoPai+' / '+r.codigo,'material-code'),procedure,status,exam,last);
+  } else {
+    const who=dom('td');
+    who.append(dom('strong',r.paciente || 'Sem identificação',identified(r)?'identified-name':''),
+      dom('small','Nascimento '+day(r.nascimento)),dom('small','Pedido '+orderName(r)+' · Data do pedido: '+day(r.data)),dom('small','Importação: '+received(r,state.remote)));
+    if (r.pacienteNovo) who.append(dom('span','Novo','tag ok'));
+    tr.append(td,who,procedure,dom('td',r.clinica || '—','row-clinical'),status,last);
+  }
   return tr;
 }
 function replaceRow(r) {
@@ -481,10 +509,9 @@ async function refreshItem(r, msg) {
 }
 async function setConference(r, checked) {
   if(isUnimed()) {
-    const current=state.rows.find(row=>row.item===r.item) || r;
-    await api(unimedItem(r)+'/conferencia','PUT',{paciente:r.noPaciente,anterior:current.vinculo||0,conferido:checked});
+    await api(unimedPath(r)+(checked?'/conferir':'/retirar-conferencia'),'POST',{paciente:r.noPaciente,anterior:r.vinculo||0});
     state.rows=state.rows.map(sibling=>sibling.pedido===r.pedido?{...sibling,vinculo:r.noPaciente,noPaciente:r.noPaciente,
-      correspondencias:1,conferido:sibling.item===r.item?checked:sibling.conferido}:sibling);
+      correspondencias:1,conferido:checked}:sibling);
     renderRows();
     return;
   }
@@ -498,17 +525,18 @@ async function confer(r) {
   say('Conferência do pedido '+r.item+' atualizada.');
 }
 function confirmSelected() {
-  const rows = state.rows.filter(r=>state.selected.has(r.item) && canConfirm(r) && !r.conferido);
+  const selected=state.rows.filter(r=>state.selected.has(r.item) && canConfirm(r) && !r.conferido);
+  const rows=isUnimed()?[...new Map(selected.map(r=>[r.pedido,r])).values()]:selected;
   if (!rows.length) return;
   const out = show('Conferir selecionados',rows.length+' pedido(s) · '+$('origem').selectedOptions[0].text);
-  out.append(dom('p','Confirma a conferência de '+rows.length+' pedido(s) pendente(s) com paciente identificado nesta página?'));
+  out.append(dom('p',isUnimed()?'Conferir o paciente de cada solicitação selecionada? A conferência vale para todos os seus materiais.':'Confirma a conferência de '+rows.length+' pedido(s) pendente(s) com paciente identificado nesta página?'));
   out.append(button('Confirmar pedidos selecionados',async()=>{
     let done = 0;
     for (const r of rows) {
       try { await setConference(r,true); }
       catch (e) {
         if ($('dialogo').open) $('dialogo').close();
-        throw new Error(done+' de '+rows.length+' confirmados. Verifique o pedido '+r.item+' antes de continuar. '+e.message);
+        throw new Error(done+' de '+rows.length+' confirmados. Verifique o pedido '+(r.pedido||r.item)+' antes de continuar. '+e.message);
       }
       done++;
     }
@@ -583,10 +611,10 @@ async function details(r) {
     fields([['Motivo',r.motivoCancelamento],['Responsável',r.canceladoPor],['Cancelado em',importTime(r.canceladoEmUtc)]]));
   if (canIdentify(r)) {
     const a=dom('div',null,'actions');
-    a.append(button('Identificar paciente',()=>patient(r)));
+    if (!r.pedido) a.append(button('Identificar paciente',()=>patient(r)));
     if (!r.exame && r.conferido && canConfirm(r)) a.append(button('Associar exame existente',()=>existingExamDialog(r)));
-    if (canConfirm(r)) a.append(button(r.conferido?'Retirar conferência':'Confirmar conferência',()=>confer(r),'primary'));
-    out.append(a);
+    if (!r.pedido && canConfirm(r)) a.append(button(r.conferido?'Retirar conferência':'Confirmar conferência',()=>confer(r),'primary'));
+    if (a.childElementCount) out.append(a);
   }
   if (r.exame) {
     out.append(dom('h3','Unidades do exame'),fields([['Reserva',unitName(r.reserva)],['Entrada',unitName(r.entrada)],['Execução',unitName(r.execucao)]]));
@@ -681,13 +709,13 @@ function orderCancelDialog(rows,whole=false) {
 }
 function cancelDialog(r) {
   const out=show('Desassociar exame '+r.exame,'Pedido '+orderName(r));
-  out.append(dom('p',r.origemVinculo==='paciente'?'O vínculo com o pedido será retirado. A ficha existente do paciente será preservada.':r.origemVinculo==='reservado'?'O pedido voltará para conferência e a ficha preenchida na associação voltará ao paciente 0 (Reservado).':'O pedido voltará para conferência. O exame mantém o número e passa ao paciente e ao médico 0 (Reservado). Os dados clínicos do pedido serão limpos da ficha do exame.'));
+  out.append(dom('p',r.origemVinculo==='paciente'?'O vínculo com o pedido será retirado. A ficha existente do paciente será preservada.':r.origemVinculo==='reservado'?'A ficha preenchida na associação voltará ao paciente 0 (Reservado).':'O exame mantém o número e passa ao paciente e ao médico 0 (Reservado). Os dados clínicos do pedido serão limpos da ficha do exame.'));
   const label=dom('label','Motivo da desassociação'), reason=dom('textarea'); reason.maxLength=300; reason.rows=3;label.append(reason);
   const actions=dom('div',null,'actions');
   actions.append(button('Voltar',()=>details(r)),button('Confirmar desassociação',async()=>{
     if (!reason.value.trim()) throw new Error('Informe o motivo.');
     await api('api/desassociar','POST',{...binding(r),motivo:reason.value.trim()});
-    await finish('Exame '+r.exame+' desassociado. Pedido disponível para nova conferência.');
+    await finish('Exame '+r.exame+' desassociado. '+(r.pedido?'Material disponível para nova reserva.':'Pedido disponível para nova conferência.'));
   },'danger'));out.append(label,actions);
 }
 function field(parent,label,value,type='text') {
@@ -717,7 +745,8 @@ function patientData(title, name, person, isIdentified=false) {
   card.append(facts);
   return card;
 }
-async function patient(r, mv=isUnimed(), whole=false) {
+async function patient(r) {
+  const mv=Boolean(r.pedido);
   const reference = patientData('Paciente da prescrição',r.paciente,r);
   const form = dom('form',null,'patient-search');
   const search = field(form,'Nome para pesquisa',(r.paciente || '').slice(0,80),'search');
@@ -728,12 +757,12 @@ async function patient(r, mv=isUnimed(), whole=false) {
   results.tabIndex = 0;
 
   function showSearch() {
-    const out = show('Identificação do paciente','Pedido '+orderName(r),true);
+    const out = show('Identificação do paciente',mv?'Solicitação '+r.pedido:'Pedido '+orderName(r),true);
     out.append(reference,form,results);
   }
   function selectCandidate(x) {
     const scroll = results.scrollTop;
-    const panel = show(whole?'Conferir todos os itens disponíveis do pedido':mv?'Conferir item e confirmar paciente':'Confirmar vínculo','Pedido '+(whole?r.pedido:orderName(r)));
+    const panel = show(mv?'Conferir paciente da solicitação':'Confirmar vínculo',mv?'Solicitação '+r.pedido:'Pedido '+orderName(r));
     const compare = dom('div',null,'patient-comparison');
     compare.append(patientData('Paciente da prescrição',r.paciente,r),patientData('Cadastro IAP #'+x.noPaciente,x.nome,x));
     panel.append(compare);
@@ -746,7 +775,7 @@ async function patient(r, mv=isUnimed(), whole=false) {
     }),button('Confirmar paciente',async()=>{
       if (x.classificacao!=='OK' && !reason.value.trim()) throw new Error('Informe a justificativa da divergência.');
       if (mv) {
-        await api(whole?unimedPath(r)+'/conferir':unimedItem(r)+'/conferencia',whole?'POST':'PUT',
+        await api(unimedPath(r)+'/conferir','POST',
           {anterior:r.vinculo||0,paciente:x.noPaciente,justificativa:reason.value.trim()});
         await finish('Pedido conferido com o paciente IAP #'+x.noPaciente+'.');
         return;
@@ -797,13 +826,13 @@ async function patient(r, mv=isUnimed(), whole=false) {
   const submit = dom('button','Pesquisar','primary');
   submit.type = 'submit';
   form.append(submit);
-  if (!mv || (!whole && !r.vinculo)) form.append(button('Novo cadastro',()=>newPatient(r)));
+  if (!mv || !r.vinculo) form.append(button('Novo cadastro',()=>newPatient(r)));
   form.onsubmit = e=>{e.preventDefault();action(lookup);};
   showSearch();
   await lookup();
 }
 function newPatient(r) {
-  const out=show('Cadastrar paciente','Pedido '+orderName(r)), grid=dom('div',null,'dialog-fields');
+  const out=show('Cadastrar paciente',r.pedido?'Solicitação '+r.pedido:'Pedido '+orderName(r)), grid=dom('div',null,'dialog-fields');
   const name=field(grid,'Nome completo',r.paciente), birth=field(grid,'Nascimento',(r.nascimento||'').slice(0,10),'date');
   const sexLabel=dom('label','Sexo'), sex=dom('select');
   sex.append(new Option('Selecione',''),new Option('Feminino','1'),new Option('Masculino','2'));
@@ -813,9 +842,9 @@ function newPatient(r) {
     if (!name.value.trim()||!birth.value||!sex.value) throw new Error('Informe nome, nascimento e sexo.');
     const nome=name.value.trim().toLocaleLowerCase('pt-BR').replace(/(^|[\s’-]|')\p{L}/gu,x=>x.toLocaleUpperCase('pt-BR'));
     if(isUnimed()) {
-      await api(unimedItem(r)+'/paciente','POST',{nome,nascimento:birth.value,sexo:Number(sex.value),
+      await api(unimedPath(r)+'/paciente','POST',{nome,nascimento:birth.value,sexo:Number(sex.value),
         cpf:cpf.value||null,celular:celular.value||null,justificativa:reason.value.trim()});
-      await finish('Paciente cadastrado e item conferido.');return;
+      await finish('Paciente cadastrado e solicitação conferida.');return;
     }
     await api(service+'pacientes/cadastrar','POST',{integracaoId:source(),idItemPedido:r.item,nome,nascimento:birth.value,
       sexo:Number(sex.value),cpf:cpf.value||null,celular:celular.value||null,justificativa:reason.value||null},true);

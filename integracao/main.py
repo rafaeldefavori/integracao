@@ -750,6 +750,15 @@ def unimed_reserve(origem: Positive, pedido: Item, body: UnimedReservation, user
         return unimed.reserve(c,origem,pedido,body.paciente,body.unidade,body.tipo,user)
 
 
+@app.post('/api/unimed/{origem}/pedidos/{pedido}/retirar-conferencia')
+def unimed_unconfirm(origem: Positive,pedido: Item,body: UnimedPatient,user: User):
+    with transaction() as c:
+        access(c,user,"operar")
+        unimed.check_origin(c,origem,write=True)
+        unimed.unconfirm(c,origem,pedido,body.paciente,user)
+    return {"conferido":False}
+
+
 class UnimedConference(UnimedPatient):
     conferido: bool = True
 
@@ -761,9 +770,9 @@ def unimed_item_conference(origem: Positive,item: Item,body: UnimedConference,us
         unimed.check_origin(c,origem,write=True)
         receipt=unimed.receipt_for_item(c,origem,item)
         if body.conferido:
-            unimed.confirm(c,origem,receipt,body.anterior,body.paciente,body.justificativa.strip(),user,item)
+            unimed.confirm(c,origem,receipt,body.anterior,body.paciente,body.justificativa.strip(),user)
         else:
-            unimed.unconfirm(c,origem,receipt,item,body.paciente,user)
+            unimed.unconfirm(c,origem,receipt,body.paciente,user)
     return {"conferido":body.conferido}
 
 
@@ -781,7 +790,15 @@ def unimed_create_patient(origem: Positive,item: Item,body: NewPatient,user: Use
     with transaction() as c:
         access(c,user,"operar")
         unimed.check_origin(c,origem,write=True)
-        return unimed.create_patient(c,origem,item,body,user)
+        return unimed.create_patient(c,origem,unimed.receipt_for_item(c,origem,item),body,user)
+
+
+@app.post('/api/unimed/{origem}/pedidos/{pedido}/paciente')
+def unimed_create_order_patient(origem: Positive,pedido: Item,body: NewPatient,user: User):
+    with transaction() as c:
+        access(c,user,"operar")
+        unimed.check_origin(c,origem,write=True)
+        return unimed.create_patient(c,origem,pedido,body,user)
 
 
 class ReservationItem(BaseModel):

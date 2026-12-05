@@ -275,7 +275,6 @@ def detach_existing(c,origin,item,exam,reason,user,mv,association):
         conflict("Confira a entrega do laudo antes de desassociar.")
     if mv:
         c.execute("DELETE dbo.T_Unimed_Exames_Vinculo WHERE IdItem=? AND IdExame=?",item,exam)
-        c.execute("UPDATE dbo.IntegradorPedidoItem SET paciente_conferido=NULL WHERE origem=? AND item_legado=?",origin,item)
     else:
         c.execute("""UPDATE dbo.t_pedidos_ame2 SET iap_id_exame=NULL,iap_conferido=0,iap_resp_conferencia=NULL,
                   iap_data_conf=NULL WHERE id_origem_int=? AND id_item_pedido=?""",origin,item)
@@ -363,9 +362,7 @@ def unlink(c, origin, item, exam, reason, user, mv=False):
         conf1_obs=NULL,conf2_obs=NULL,preconf_obs=NULL,conf1_obs_medico=NULL,conf2_obs_medico=NULL,
         data_saida_obs=NULL,urgente=0 WHERE Id_Exame=?""", exam)
     c.execute("UPDATE dbo.T_Exames_Anato SET Dados_Clinicos=NULL WHERE Id_Exame=?", exam)
-    if mv:
-        c.execute("UPDATE dbo.IntegradorPedidoItem SET paciente_conferido=NULL WHERE origem=? AND item_legado=?",origin,item)
-    else:
+    if not mv:
         c.execute("""UPDATE dbo.t_pedidos_ame2 SET iap_id_exame=NULL,iap_conferido=0,
             iap_data_conf=NULL,iap_resp_conferencia=NULL WHERE id_origem_int=? AND id_item_pedido=? AND iap_id_exame=?""",
             origin, item, exam)
@@ -408,10 +405,8 @@ def cancel_orders(c, origin, expected, reason, user, mv=False):
                 if exc.status_code != 409:
                     raise
                 conflict(f"Pedido {item}, exame {exam}. {exc.detail}")
-    slots = ",".join("?" for _ in pending)
-    if mv:
-        c.execute(f"UPDATE dbo.IntegradorPedidoItem SET paciente_conferido=NULL WHERE origem=? AND item_legado IN ({slots})",origin,*(i for i,_ in pending))
-    else:
+    if not mv:
+        slots = ",".join("?" for _ in pending)
         c.execute(f"""UPDATE dbo.t_pedidos_ame2 SET iap_status=N'CANCELADO',iap_conferido=0,
         iap_data_conf=NULL,iap_resp_conferencia=NULL WHERE id_origem_int=? AND id_item_pedido IN ({slots})""",
         origin, *(item for item, _ in pending))

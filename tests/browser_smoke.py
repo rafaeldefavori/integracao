@@ -37,15 +37,16 @@ def run():
     data={'novo':not session.get('mv_import'),'itens':3};session['mv_import']=True
    elif path=='/api/pedidos' and q.get('origem')==['85']:
     assert q.get('agrupar')==['true'] or q.get('item')
-    n=13 if session.get('mv_confirm') else None
+    n=session.get('mv_patient')
     rows=[dict(item=str(80+i),pedido='41',codigoPai='88',codigo=str(i),paciente='Paciente Unimed',atendimento='68',
         exame=session.get('linked_mv',{}).get(str(80+i)) or ('B266000'+str(i) if str(80+i) in session.get('mv_exams',[]) else None),
-        vinculo=n,noPaciente=n,correspondencias=int(bool(n)),conferido=i in session.get('mv_confirm',[]),
+        vinculo=n,noPaciente=n,correspondencias=int(bool(n)),conferido=session.get('mv_confirm',False),
         procedimento='Material '+str(i),nascimento='2000-02-01',sexo='F') for i in (1,2,3)]
     data={'items':rows if session.get('mv_import') else [],'proxima':False}
    elif path=='/api/unimed/85/pedidos/41/itens':
     data=[dict(item=str(80+i),codigoPai='88',codigo=str(i),procedimento='Material '+str(i),status=None,
-        conferido=i in session.get('mv_confirm',[]),exame=None,paciente=13 if session.get('mv_confirm') else None) for i in (1,2,3)]
+        conferido=session.get('mv_confirm',False),exame=session.get('linked_mv',{}).get(str(80+i)) or
+        ('B266000'+str(i) if str(80+i) in session.get('mv_exams',[]) else None),paciente=session.get('mv_patient')) for i in (1,2,3)]
    elif path=='/api/unimed/85/pedidos/41/pacientes':
     data={'candidatos':[dict(noPaciente=13,nome='Paciente Unimed',nascimento='2000-02-01',sexo=1,classificacao='OK',criterio='nomeData')]}
    elif path=='/api/exames/disponiveis':
@@ -53,11 +54,13 @@ def run():
    elif path=='/api/exames/associar':
     assert body==dict(origem=85,item='82',unidade=2,exame='B2611999',paciente=13,reservado=True)
     session['linked_mv']={'82':'B2611999'};data={'exame':'B2611999'}
-   elif path=='/api/unimed/85/itens/82/conferencia':
-    session['mv_confirm']=[1,2];data={'conferido':True}
-   elif path=='/api/unimed/85/itens/81/conferencia':
-    assert body['paciente']==13 and body['anterior']==0
-    session['mv_confirm']=[1];data={'conferido':True}
+   elif path=='/api/unimed/85/pedidos/41/conferir':
+    assert req.method=='POST' and body['paciente']==13 and body['anterior']==session.get('mv_patient',0)
+    session['mv_patient']=13;session['mv_confirm']=True;data={'conferido':True}
+    session['mv_confirm_requests']=1+session.get('mv_confirm_requests',0)
+   elif path=='/api/unimed/85/pedidos/41/retirar-conferencia':
+    assert req.method=='POST' and body==dict(anterior=13,paciente=13)
+    session['mv_confirm']=False;data={'conferido':False}
    elif path=='/api/unimed/85/reservas':
     assert body=={'unidade':2,'tipo':3,'itens':[{'item':'81','paciente':13}]}
     session['mv_exams']=['81'];data=[{'item':'81','exame':'B2660001'}]
@@ -447,17 +450,34 @@ def run():
   expect(page.locator('#linhas').get_by_text('Paciente Unimed',exact=True)).to_have_count(1)
   heading.get_by_role('button',name='Ver pedido completo').click()
   expect(dialog.get_by_role('table',name='Materiais do pedido')).to_contain_text('88 / 3')
-  expect(dialog.get_by_role('button',name='Conferir paciente do pedido completo')).to_be_visible()
+  expect(dialog.get_by_role('button',name='Identificar paciente da solicitação')).to_be_visible()
   page.locator('#fechar').click()
-  mvrow.get_by_role('button',name='Identificar paciente').click()
+  expect(page.locator('tr[data-item]').get_by_role('button',name='Identificar paciente')).to_have_count(0)
+  heading.get_by_role('button',name='Identificar paciente').click()
   dialog.get_by_role('button',name='Selecionar cadastro').click()
   dialog.get_by_role('button',name='Confirmar paciente').click()
   expect(heading.locator('.identified-name')).to_have_text('Paciente Unimed')
+  materials=page.locator('#linhas tr[data-item]')
+  expect(materials.get_by_role('button',name='Reservar exame')).to_have_count(3)
+  expect(materials.get_by_role('button',name='Associar exame existente')).to_have_count(3)
+  assert session['mv_confirm_requests']==1
+  assert 24<=mvrow.get_by_role('button',name='Abrir').bounding_box()['height']<=28
+  assert mvrow.bounding_box()['height']<=45
+  heading.get_by_role('button',name='Ver pedido completo').click()
+  dialog.get_by_role('button',name='Retirar conferência').click()
+  dialog.get_by_role('button',name='Confirmar retirada').click()
+  expect(heading).to_contain_text('Paciente a conferir')
+  expect(materials.get_by_role('button',name='Reservar exame')).to_have_count(0)
+  page.locator('#todos').check()
+  page.locator('#conferir-lote').click()
+  dialog.get_by_role('button',name='Confirmar pedidos selecionados').click()
+  expect(heading).to_contain_text('Paciente conferido')
+  assert session['mv_confirm_requests']==2
+  page.locator('#todos').uncheck()
   mvrow.get_by_role('button',name='Reservar exame').click()
   dialog.get_by_role('button',name='Confirmar reserva').click()
   expect(mvrow).to_contain_text('B2660001')
   second=page.locator('#linhas tr[data-item="82"]')
-  second.get_by_role('button',name='Confirmar conferência').click()
   second.get_by_role('button',name='Associar exame existente').click()
   dialog.get_by_label('Número do exame').fill('B2611999')
   dialog.get_by_role('button',name='Pesquisar',exact=True).click()
