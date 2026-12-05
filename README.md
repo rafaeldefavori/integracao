@@ -1,0 +1,56 @@
+# Integrações IAP — homologação
+
+Aplicação web de entrada de material em `/integracao/`. Nesta primeira versão o operador escolhe a unidade IAP e a origem Salutem, consulta os pedidos externos, importa, identifica o paciente, confere, reserva exames em lote, registra a entrada física e a execução, imprime etiquetas e consulta o histórico.
+
+## Instalação no host do IAP Web
+
+O IAP Web de homologação precisa estar funcionando em HTTPS, com as rotas `/api/auth/` e `/api/integracoes/salutem/` e suas operações habilitadas. O serviço usa o cookie oficial `__Host-iap-session`. O formulário envia o login diretamente ao IAP Web com o token antifalsificação. O serviço revalida a sessão em cada chamada. O frontend e o IAP Web devem compartilhar a mesma origem HTTPS.
+
+No host de **homologação**, clone este repositório e execute na sua pasta, usando o endereço HTTPS pelo qual os operadores acessam o IAP Web.
+
+```bash
+git clone https://github.com/rafaeldefavori/integracao.git
+cd integracao
+sudo bash deploy/homologar.sh https://SEU-HOST:PORTA
+```
+
+Em uma instalação existente, use `git pull --ff-only` e execute novamente o script. O instalador localiza a rede da API, usa a conexão SQL do ambiente, aplica as migrações e publica a rota. Ao concluir, abra `/integracao/` no mesmo endereço. O deploy exige acesso local a Docker Compose, Nginx e ao banco de homologação. A imagem inclui o ODBC Driver 18 e o gerador de Data Matrix.
+
+| Configuração | Uso |
+|---|---|
+| `IAP_STAGING_DIR` | Diretório do Compose e do .env do IAP Web. Padrão `/opt/iap-web/staging`. |
+| `SQLSERVER_EXAMES2026_CONNECTION_STRING` | Conexão clínica do .env existente. Fallback para `SQLSERVER_CONNECTION_STRING`. A aplicação verifica o catálogo EXAMES2026 ao abrir cada conexão. |
+| `INTEGRACAO_ODBC` | String ODBC completa opcional, definida no ambiente do servidor. |
+| `IAP_NETWORK`, `IAP_INTERNAL_URL` | Sobrescrevem a rede da API e seu endereço interno. |
+| `IAP_NGINX_SITE`, `IAP_CA_FILE`, `INTEGRACAO_PORT` | Vhost HTTPS de homologação, CA do IAP e porta de loopback (padrão 7140). |
+
+Em um vhost customizado, o bloco equivalente dentro do servidor HTTPS de homologação é:
+
+```nginx
+location = /integracao { return 301 /integracao/; }
+location /integracao/ {
+    proxy_pass http://127.0.0.1:7140/;
+    proxy_set_header Host $host;
+    proxy_read_timeout 90s;
+}
+```
+
+O instalador exige a estrutura Salutem já usada no IAP Web (alocador, reserva, índice de importação e identificação de pacientes). As migrações locais acrescentam as cinco colunas de unidades/assinatura nas tabelas ativa e arquivada, o histórico de operações e o controle de etiquetas. Podem ser reaplicadas. O instalador usa a credencial de homologação para DDL. Também é possível aplicar os arquivos em `sql/` pelo SSMS e subir o serviço com credencial operacional. Esta precisa ler os cadastros e tabelas verificadas, executar a reserva, atualizar a ficha e o vínculo AME e gravar eventos e etiquetas. Mantenha segredos no servidor.
+
+## Fluxo Salutem
+
+1. Selecione a unidade que está trabalhando e a origem. O cadastro de origem usa `t_config_integracoes`. Cadastre o sistema como `Salutem` e habilite a origem. A unidade IAP em sessão independe da origem.
+2. Em **Buscar no Salutem**, marque os pedidos novos e importe. O IAP Web já lê a view do PostgreSQL e deduplica o recebimento em `t_pedidos_ame2`. A lista local lê a mesma tabela do Delphi. Use o filtro por situação, período, nome, item ou número de exame.
+3. Abra o pedido. Confira o nome e o nascimento, selecione um paciente existente ou cadastre um novo. A tela destaca os pacientes com correspondência única. Confirme a conferência. O cadastro de um novo paciente é explícito.
+4. Selecione pedidos conferidos, o tipo anatomopatológico e **Reservar selecionados**. A procedure Salutem atual aloca o prefixo B. O integrador mostra apenas tipos dessa família. A aplicação grava a unidade de reserva e o tipo para cada novo número dentro da transação da reserva. Repetir um lote preserva as unidades já registradas.
+5. Ao receber o material, use **Registrar entrada**. Na execução, use **Registrar execução**. Cada registro identifica o exame, o operador, a unidade e a data. A data de entrada de um novo exame reservado fica pendente até o recebimento. As unidades usam os campos já existentes em produção. Na homologação do arquivamento, confira que a rotina externa de cópia para T_Arq_Exames transporta os cinco campos.
+6. Para imprimir, selecione exames reservados e clique em **Etiquetas**. Gere o PDF no modelo A4 0718, A4 0925 ou rolo Zebra TLP2844 (três colunas). Ajuste margens, intervalos e posição inicial, imprima no driver a 100% e confirme o lote após verificar a saída física. A geração do PDF e a confirmação são registradas separadamente.
+7. **Desassociar exame** solicita o motivo e confirmação do exame e do pedido. A aplicação grava paciente 0 e médico 0 após conferir os dois cadastros Reservado, limpa os dados clínicos e de identificação copiados para a ficha, retira o vínculo e a conferência, cancela as etiquetas pendentes e reabre o pedido. O ID do exame permanece ocupado. Data do exame, tipo e origem de pagamento obrigatórios e unidade histórica de reserva são preservados. O pedido original, o cadastro de pacientes e médicos e os eventos anteriores permanecem consultáveis. Uma nova reserva usa o alocador habitual.
+
+A desassociação exige supervisão administrativa, administração de usuários ou gerenciamento de integrações. Bloqueios incluem exame compartilhado, arquivado, com envio, execução, assinatura, conteúdo de laudo, bloco, procedimento ou documento. Para uma reserva antiga do Delphi sem evento de reserva web, a aplicação compara paciente, data, tipo, ficha de anatomia e observação do pedido com o padrão legado. Falha em qualquer verificação reverte toda a operação. Nenhum cancelamento externo é transmitido ao Salutem.
+
+## Validação
+
+`python -m unittest discover -s tests -v` verifica as regras de acesso e entradas. Os testes SQL utilizam exclusivamente uma instância descartável local do SQL Server 2022 com compatibilidade 100. O arquivo de CI cria essa instância, usa pacientes sintéticos e um substituto da procedure legada para testar a transação, as unidades, a desassociação, o bloqueio por vínculo compartilhado e a emissão de etiquetas. A validação do fluxo completo com a procedure instalada, PostgreSQL, sessão do IAP Web e impressão física é feita na homologação do laboratório.
+
+Esta entrega usa a importação manual Salutem. Tasy, Unimed, Albert Sabin, agendamento e envio de laudos são etapas seguintes.
