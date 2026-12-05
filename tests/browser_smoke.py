@@ -13,6 +13,7 @@ def run():
   errs=[];page.on('pageerror',lambda e:errs.append(str(e)))
   session={'logged':False,'exam':None,'confirmed':False,'entrada':None,'execucao':None,'events':[],'issued':False}
   list_reads=[]
+  searches=[]
   def mock(r):
    req=r.request
    from urllib.parse import urlparse,parse_qs
@@ -23,11 +24,17 @@ def run():
    elif path=='/api/contexto': data={'usuario':'teste','unidades':[{'id':1,'nome':'Unidade A'},{'id':2,'nome':'Unidade B'}],'origens':[{'id':7,'nome':'Clínica Limeira','situacao':'salutem'},{'id':8,'nome':'Unidade histórica','situacao':'inativa'},{'id':9,'nome':'Outro sistema','situacao':'outro'}],'tipos':[{'id':3,'nome':'Anatomopatológico'}],'permissoes':{'operar':True,'cancelar':True,'ler':True}}
    elif path=='/api/integracoes/salutem/pedidos': data={'items':[{'id_item_pedido':'31','nm_paciente':'Paciente Fictício','dt_pedido':'2026-12-05','exame':'Biópsia'}]}
    elif path=='/api/integracoes/salutem/importar': session['issued']=True;data={'importados':1}
-   elif path=='/api/integracoes/salutem/pacientes': data={'candidatos':[{'noPaciente':1,'nome':'Paciente Fictício','nascimento':'2000-02-01','classificacao':'OK'}]}
+   elif path=='/api/integracoes/salutem/pacientes':
+    name=q.get('busca',[''])[0]; searches.append(name)
+    match={'noPaciente':1,'nome':'Cadastro Fictício','nascimento':'2000-02-01','sexo':1,
+           'cpf':'00000000000','celular':'19000000001','classificacao':'POSSIVEIS'}
+    rows=[{'noPaciente':i,'nome':'Candidato de teste '+str(i),'nascimento':None,'sexo':0,
+           'classificacao':'VERIFICAR'} for i in range(2,42)]
+    data={'candidatos':[match]+(rows if name=='Paciente Fictício' else [])}
    elif path=='/api/integracoes/salutem/pacientes/associar': session['identified']=True;data={'noPaciente':1}
    elif path=='/api/pedidos':
     list_reads.append(q.get('item'))
-    rows=[{'item':'31','paciente':'Paciente Fictício','nascimento':'2000-02-01','data':'2026-12-05','procedimento':'Biópsia','conferido':session['confirmed'],'exame':session['exam'],'enviado':False,'statusEnvio':None,'noPaciente':1 if session.get('identified') else None,'correspondencias':1 if session.get('identified') else 0,'entrada':session['entrada'],'execucao':session['execucao'],'reserva':1 if session['exam'] else None,'clinica':'Material de teste'}] if session['issued'] else []
+    rows=[{'item':'31','paciente':'Paciente Fictício','nascimento':'2000-02-01','cpf':'00000000009','celular':'19000000002','sexo':'M','data':'2026-12-05','procedimento':'Biópsia','conferido':session['confirmed'],'exame':session['exam'],'enviado':False,'statusEnvio':None,'noPaciente':1 if session.get('identified') else None,'correspondencias':1 if session.get('identified') else 0,'entrada':session['entrada'],'execucao':session['execucao'],'reserva':1 if session['exam'] else None,'clinica':'Material de teste'}] if session['issued'] else []
     data={'items':rows,'proxima':False}
    elif path=='/api/integracoes/salutem/conferir': session['confirmed']=body['conferido'];data={}
    elif path=='/api/reservas': assert body['unidade']==1;session['exam']='B2600031';data=[{'exame':'B2600031','item':'31'}]
@@ -84,9 +91,44 @@ def run():
   assert page.locator('.workspace').bounding_box()['width'] > 1800
   page.set_viewport_size({'width':1360,'height':850})
   reads=len(list_reads)
+  expect(row.locator('.identified-name')).to_have_count(0)
   row.get_by_role('button',name='Identificar paciente').click()
-  page.get_by_role('button',name='Selecionar cadastro').click()
+  dialog=page.get_by_role('dialog',name='Identificação do paciente')
+  rx=dialog.locator('#conteudo > .patient-card')
+  search=dialog.get_by_label('Nome para pesquisa')
+  results=dialog.get_by_role('region',name='Cadastros encontrados')
+  cards=results.locator('.patient-card')
+  expect(cards).to_have_count(41)
+  for label in ['Paciente Fictício','01/02/2000','000.000.000-09','(19) 00000-0002','Masculino']:
+   expect(rx).to_contain_text(label)
+  for label in ['Cadastro Fictício','01/02/2000','000.000.000-00','(19) 00000-0001','Feminino']:
+   expect(cards.first).to_contain_text(label)
+  expect(cards.nth(1).locator('dd')).to_have_text(['—']*4)
+  for width,height in [(1360,850),(390,700)]:
+   page.set_viewport_size({'width':width,'height':height})
+   y=rx.bounding_box()['y'],search.bounding_box()['y']
+   results.evaluate('el => {el.scrollTop = el.scrollHeight}')
+   assert results.evaluate('el => el.scrollTop > 0 && el.clientHeight > 60 && el.scrollWidth <= el.clientWidth')
+   assert (rx.bounding_box()['y'],search.bounding_box()['y'])==y
+   expect(search).to_be_in_viewport()
+  page.set_viewport_size({'width':1360,'height':850})
+  search.fill('Cadastro Fictício'); search.press('Enter')
+  expect(cards).to_have_count(1)
+  expect(rx).to_contain_text('Paciente Fictício')
+  assert searches==['Paciente Fictício','Cadastro Fictício']
+  cards.first.get_by_role('button',name='Selecionar cadastro').click()
+  comparison=page.locator('.patient-comparison')
+  expect(comparison).to_contain_text('000.000.000-09')
+  expect(comparison).to_contain_text('000.000.000-00')
+  page.get_by_role('button',name='Voltar aos candidatos').click()
+  expect(search).to_have_value('Cadastro Fictício')
+  cards.first.get_by_role('button',name='Selecionar cadastro').click()
   page.get_by_role('button',name='Confirmar paciente').click()
+  expect(page.locator('#erro-dialogo')).to_contain_text('justificativa')
+  page.get_by_label('Justificativa em caso de divergência').fill('Dados conferidos no teste')
+  page.get_by_role('button',name='Confirmar paciente').click()
+  expect(row.locator('.identified-name')).to_have_text('Paciente Fictício')
+  expect(row.locator('.identified-name')).to_have_css('color','rgb(21, 128, 61)')
   expect(row.get_by_role('button',name='Confirmar conferência')).to_be_enabled()
   assert list_reads[reads:]==[['31']]
   reads=len(list_reads)

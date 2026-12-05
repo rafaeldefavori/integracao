@@ -199,8 +199,11 @@ async function load(page = 1) {
 function canIdentify(r) {
   return !state.remote && permission('operar') && !r.exame && !r.enviado && r.statusEnvio == null;
 }
+function identified(r) {
+  return Number(r.correspondencias) === 1 && Number(r.noPaciente) > 0;
+}
 function canConfirm(r) {
-  return canIdentify(r) && Number(r.correspondencias) === 1 && Number(r.noPaciente) > 0;
+  return canIdentify(r) && identified(r);
 }
 function renderRows() {
   $('linhas').replaceChildren(...state.rows.map(orderRow));
@@ -215,13 +218,13 @@ function orderRow(r) {
   check.onchange = () => {if (check.checked) state.selected.add(r.item); else state.selected.delete(r.item); controls();};
   const td = dom('td'); td.append(check);
   const who = dom('td');
-  who.append(dom('strong',r.paciente || 'Sem identificação'),dom('small','Nascimento '+day(r.nascimento)),dom('small','Pedido '+r.item+' · '+day(r.data)));
+  who.append(dom('strong',r.paciente || 'Sem identificação',identified(r) ? 'identified-name' : ''),dom('small','Nascimento '+day(r.nascimento)),dom('small','Pedido '+r.item+' · '+day(r.data)));
   const procedure = dom('td',r.procedimento || '—');
   if (r.medico) procedure.append(dom('small',r.medico));
   const status = dom('td');
   const badge = state.remote ? 'Na origem' : r.enviado ? 'Enviado' : r.statusEnvio || (r.exame ? 'Reservado' : r.conferido ? 'Conferido' : 'A conferir');
   status.append(dom('span',badge,'tag '+(r.conferido || r.exame ? 'ok' : 'warn')));
-  if (!state.remote) status.append(dom('small',Number(r.correspondencias)===1 ? 'Paciente IAP #'+r.noPaciente : Number(r.correspondencias)>1 ? 'Possíveis cadastros' : 'Paciente a identificar'));
+  if (!state.remote) status.append(dom('small',identified(r) ? 'Paciente IAP #'+r.noPaciente : Number(r.correspondencias)>1 ? 'Possíveis cadastros' : 'Paciente a identificar'));
   if (r.exame) status.append(dom('strong',r.exame));
   const last = dom('td'), actions = dom('div',null,'row-actions');
   if (canIdentify(r)) {
@@ -285,7 +288,8 @@ function confirmSelected() {
     $('dialogo').close(); say(done+' pedido(s) conferido(s).');
   },'primary'));
 }
-function show(title, subtitle) {
+function show(title, subtitle, identification=false) {
+  $('dialogo').classList.toggle('identification',identification);
   $('dialog-titulo').textContent=title; $('dialog-sub').textContent=subtitle;
   $('erro-dialogo').textContent=''; $('conteudo').replaceChildren();
   if (!$('dialogo').open) $('dialogo').showModal();
@@ -355,32 +359,94 @@ function cancelDialog(r) {
 function field(parent,label,value,type='text') {
   const l=dom('label',label), i=dom('input');i.type=type;i.value=value||'';l.append(i);parent.append(l);return i;
 }
+function sexLabel(value) {
+  const raw = String(value ?? '').trim();
+  switch (raw.toUpperCase()) {
+    case 'F': case 'FEMININO': case '1': return 'Feminino';
+    case 'M': case 'MASCULINO': case '2': return 'Masculino';
+    case '': case '0': return '—';
+    default: return raw;
+  }
+}
+function patientData(title, name, person, isIdentified=false) {
+  const card = dom('section',null,'patient-card');
+  const heading = dom('h3',name || 'Nome não informado',isIdentified ? 'identified-name' : '');
+  card.append(dom('p',title,'eyebrow'),heading);
+  const facts = dom('dl',null,'patient-data');
+  const cpf = String(person.cpf ?? '').trim().replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/,'$1.$2.$3-$4');
+  const cell = String(person.celular ?? '').trim().replace(/^(\d{2})(\d{4,5})(\d{4})$/,'($1) $2-$3');
+  for (const [label,value] of [['Nascimento',day(person.nascimento)],['CPF',cpf],['Celular',cell],['Sexo',sexLabel(person.sexo)]]) {
+    const field = dom('div');
+    field.append(dom('dt',label),dom('dd',value || '—'));
+    facts.append(field);
+  }
+  card.append(facts);
+  return card;
+}
 async function patient(r) {
-  const out=show('Identificação do paciente','Pedido '+r.item), form=dom('div',null,'dialog-fields');
-  const search=field(form,'Nome para pesquisa',r.paciente);
-  const results=dom('div'), ctl=dom('div',null,'actions');
-  const lookup=async()=>{
-    const data=await api(service+'pacientes?'+new URLSearchParams({integracaoId:source(),idItemPedido:r.item,busca:search.value.trim()}));
-    results.replaceChildren();
-    for(const x of data.candidatos) {
-      if (!x.noPaciente) continue;
-      const row=dom('div',null,'section');
-      row.append(dom('strong',x.nome),dom('small','#'+x.noPaciente+' · '+day(x.nascimento)+' · '+x.classificacao,'muted'));
-      row.append(button('Selecionar cadastro',()=>{
-        const panel=show('Confirmar vínculo','Pedido '+r.item);
-        panel.append(fields([['Paciente do pedido',r.paciente],['Nascimento no pedido',day(r.nascimento)],['Cadastro IAP #'+x.noPaciente,x.nome],['Nascimento no IAP',day(x.nascimento)]]));
-        const reason=field(panel,'Justificativa em caso de divergência','');
-        panel.append(button('Confirmar paciente',async()=>{
-          if (x.classificacao!=='OK'&&!reason.value.trim()) throw new Error('Informe a justificativa da divergência.');
-          await api(service+'pacientes/associar','POST',{integracaoId:source(),idItemPedido:r.item,noPaciente:x.noPaciente,justificativa:reason.value.trim()||null},true);
-          await refreshItem(r,'Paciente vinculado. Confira o pedido antes de reservar.');
-        },'primary'));
-      }));results.append(row);
+  const reference = patientData('Paciente da prescrição',r.paciente,r);
+  const form = dom('form',null,'patient-search');
+  const search = field(form,'Nome para pesquisa',(r.paciente || '').slice(0,80),'search');
+  search.maxLength = 80;
+  const results = dom('div',null,'patient-results');
+  results.setAttribute('role','region');
+  results.setAttribute('aria-label','Cadastros encontrados');
+  results.tabIndex = 0;
+
+  function showSearch() {
+    const out = show('Identificação do paciente','Pedido '+r.item,true);
+    out.append(reference,form,results);
+  }
+  function selectCandidate(x) {
+    const scroll = results.scrollTop;
+    const panel = show('Confirmar vínculo','Pedido '+r.item);
+    const compare = dom('div',null,'patient-comparison');
+    compare.append(patientData('Paciente da prescrição',r.paciente,r),patientData('Cadastro IAP #'+x.noPaciente,x.nome,x));
+    panel.append(compare);
+    const reason = field(panel,'Justificativa em caso de divergência','');
+    const actions = dom('div',null,'actions');
+    actions.append(button('Voltar aos candidatos',()=>{
+      showSearch();
+      results.scrollTop = scroll;
+    }),button('Confirmar paciente',async()=>{
+      if (x.classificacao!=='OK' && !reason.value.trim()) throw new Error('Informe a justificativa da divergência.');
+      await api(service+'pacientes/associar','POST',{integracaoId:source(),idItemPedido:r.item,noPaciente:x.noPaciente,justificativa:reason.value.trim()||null},true);
+      await refreshItem(r,'Paciente vinculado. Confira o pedido antes de reservar.');
+    },'primary'));
+    panel.append(actions);
+  }
+  async function lookup() {
+    results.replaceChildren(dom('p','Pesquisando cadastros…','muted'));
+    results.setAttribute('aria-busy','true');
+    try {
+      const data = await api(service+'pacientes?'+new URLSearchParams({integracaoId:source(),idItemPedido:r.item,busca:search.value.trim()}));
+      const cards = [];
+      for (const x of data.candidatos) {
+        if (!(Number(x.noPaciente)>0)) continue;
+        const linked = x.vinculado || (identified(r) && r.noPaciente === x.noPaciente);
+        const card = patientData('Cadastro IAP #'+x.noPaciente,x.nome,x,linked);
+        const controls = dom('div',null,'candidate-actions');
+        const status = {OK:'Nome e nascimento coincidem',POSSIVEIS:'Possível cadastro',VERIFICAR:'Verificar cadastro'};
+        controls.append(dom('span',linked?'Paciente identificado':status[x.classificacao] || 'Verificar cadastro',
+          'tag '+(linked || x.classificacao==='OK'?'ok':'warn')),button('Selecionar cadastro',()=>selectCandidate(x)));
+        card.append(controls);
+        cards.push(card);
+      }
+      results.replaceChildren(...(cards.length ? cards : [dom('p','Nenhum cadastro encontrado.','muted')]));
+      results.scrollTop = 0;
+    } catch (error) {
+      results.replaceChildren();
+      throw error;
+    } finally {
+      results.removeAttribute('aria-busy');
     }
-    if(!results.children.length) results.append(dom('p','Nenhum cadastro encontrado.'));
-  };
-  ctl.append(button('Pesquisar',lookup),button('Novo cadastro',()=>newPatient(r)));
-  out.append(form,ctl,results); await lookup();
+  }
+  const submit = dom('button','Pesquisar','primary');
+  submit.type = 'submit';
+  form.append(submit,button('Novo cadastro',()=>newPatient(r)));
+  form.onsubmit = e=>{e.preventDefault();action(lookup);};
+  showSearch();
+  await lookup();
 }
 function newPatient(r) {
   const out=show('Cadastrar paciente','Pedido '+r.item), grid=dom('div',null,'dialog-fields');

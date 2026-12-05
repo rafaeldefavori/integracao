@@ -38,7 +38,7 @@ CREATE TABLE T_Exames_Anato(Id_Exame nvarchar(9) PRIMARY KEY, Dados_Clinicos nte
 CREATE TABLE t_pedidos_ame2(id_origem_int int,id_item_pedido bigint,iap_id_exame nvarchar(9),iap_entregue bit,
  iap_status nvarchar(100),iap_data_entrega datetime,iap_conferido bit,iap_data_conf datetime,iap_resp_conferencia nvarchar(20),
  nm_paciente nvarchar(80),dt_nascimento date,dt_pedido date,observacao_pedido ntext, nm_medico nvarchar(80),
- exame nvarchar(80),cpf nvarchar(20),celular nvarchar(30),PRIMARY KEY(id_origem_int,id_item_pedido));
+ exame nvarchar(80),cpf nvarchar(20),celular nvarchar(30),sexo nvarchar(50),PRIMARY KEY(id_origem_int,id_item_pedido));
 CREATE TABLE Web_Salutem_PacienteVinculo(IntegracaoId int,IdItemPedido bigint,NoPaciente int);
 CREATE TABLE Web_Integracao_Salutem_Auditoria(IntegracaoId int,IdItemPedido bigint,IdExame nvarchar(9),Operacao nvarchar(32));
 CREATE TABLE Web_Integracao_Etiquetas(Id_Exame nvarchar(9),GerarEtiqueta bit);
@@ -137,6 +137,7 @@ class SQLTests(unittest.TestCase):
             for item in range(2001,2044):
                 c.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,dt_nascimento,
                     dt_pedido,observacao_pedido) VALUES(44,?,N'Paciente Unico','20010101','20261205',N'Dados da fila')""",item)
+            c.execute("UPDATE t_pedidos_ame2 SET cpf=N'00000000000',celular=N'19000000000',sexo=N'F' WHERE id_origem_int=44 AND id_item_pedido=2042")
             c.execute("INSERT Web_Salutem_PacienteVinculo VALUES(44,2042,88)")
         def page(number=1, item=None):
             return main.orders("operador",44,"abertos","",number,None,None,item)
@@ -149,6 +150,7 @@ class SQLTests(unittest.TestCase):
         self.assertIsNone(ambiguous["noPaciente"])
         linked = page(item=2042)["items"]
         self.assertEqual(len(linked),1)
+        self.assertEqual((linked[0]["cpf"],linked[0]["celular"],linked[0]["sexo"]),("00000000000","19000000000","F"))
         self.assertEqual((linked[0]["noPaciente"],linked[0]["correspondencias"],linked[0]["clinica"]),(88,1,"Dados da fila"))
 
     def test_batch_reservation_mixed_with_already_reserved(self):
