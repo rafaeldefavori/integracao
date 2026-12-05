@@ -127,7 +127,7 @@ def sequence(c,origin,key,patient=None):
 
 def link(c,r,exam,user):
     return c.execute("""INSERT dbo.T_Tasy_Exames_Vinculo(ID_TASY_PRESCRICAO,NR_PRESCRICAO,NR_SEQUENCIA,ID_EXAME,USUARIO_VINCULO,STATUS_ENVIO)
-        OUTPUT inserted.ID VALUES(?,?,?,?,?,'PENDENTE')""",r.sequencia_id,r.pedido,r.codigo,exam,user).fetchval()*2+1
+        VALUES(?,?,?,?,?,'PENDENTE'); SELECT CONVERT(bigint,SCOPE_IDENTITY())""",r.sequencia_id,r.pedido,r.codigo,exam,user).fetchval()*2+1
 
 
 def linked_exams(c,seq):
@@ -164,31 +164,50 @@ def reserve(c,origin,key,patient,unit,kind,total,user):
         payment=int(cfg[0] or 0)
     except (TypeError,ValueError):
         conflict("Confira a origem de pagamento do Sepaco.")
-    previous_end=0
-    while len(existing)<total:
-        remaining=total-len(existing)
-        start,end=c.execute("""DECLARE @a int,@b int; EXEC dbo.Web_Integracao_AlocarFaixa @Prefixo=?,@Ano=?,@Quantidade=?,
-            @Inicio=@a OUTPUT,@Fim=@b OUTPUT; SELECT @a,@b""",prefix,yr,remaining).fetchone()
-        if not start or not end or end-start+1!=remaining or end>999999:
-            conflict("Faixa de numeração do IAP inválida.")
-        if start<=previous_end:
-            conflict("O alocador de numeração retornou uma faixa repetida. Confira o contador do IAP.")
-        previous_end=end
-        for n in range(start,end+1):
-            exam=f'{prefix}{yr%100:02}{n:0{6 if yr>=2027 else 5}d}'
-            if c.execute("""SELECT 1 FROM dbo.T_Exames WITH(UPDLOCK,HOLDLOCK) WHERE Id_Exame=?
-                UNION ALL SELECT 1 FROM dbo.T_Arq_Exames WITH(UPDLOCK,HOLDLOCK) WHERE Id_Exame=?""",exam,exam).fetchone():
-                continue
-            c.execute("""INSERT dbo.T_Exames(Id_Exame,No_Paciente,Data_Exame,No_Tipo_Exame,No_Medico,Tipo_Convenio,
-                Procedencia,Local_Entrega,unidade_reserva,Data_Entrada,Laudo_Pronto,Laudo_Liberado)
-                VALUES(?,?,COALESCE(?,GETDATE()),?,?,?,?,'Internet',?,NULL,0,0)""",exam,patient,r.dt_pedido,kind,doctor or 0,payment,cfg[1],unit)
-            c.execute("INSERT dbo.T_Exames_Anato(Id_Exame,Dados_Clinicos,Id_Relatorio) VALUES(?,?,9)",exam,r.clinica or '')
-            item=link(c,r,exam,user)
-            event(c,origin,item,exam,'RESERVA',unit,user)
-            existing.append(exam)
+    # Cada tabela recebe o lote completo antes de devolver o resultado ao ODBC.
+    c.execute("""DECLARE @origem int=?,@seq bigint=?,@presc bigint=?,@codigo int=?,@pac int=?,@tipo int=?,
+            @med int=?,@pag int=?,@proced nvarchar(255)=?,@unidade int=?,@data datetime2=?,@clinica nvarchar(max)=?,
+            @usuario nvarchar(128)=?,@prefixo char(1)=?,@ano smallint=?,@restam int=?;
+        DECLARE @nums TABLE(exame nvarchar(9) PRIMARY KEY);
+        DECLARE @links TABLE(id bigint,exame nvarchar(9));
+        DECLARE @a int,@b int,@n int,@anterior int=0,@exam nvarchar(9);
+        WHILE @restam>0
+        BEGIN
+            SET @a=NULL;
+            SET @b=NULL;
+            EXEC dbo.Web_Integracao_AlocarFaixa @Prefixo=@prefixo,@Ano=@ano,@Quantidade=@restam,@Inicio=@a OUTPUT,@Fim=@b OUTPUT;
+            IF @a IS NULL OR @b IS NULL OR @a<=@anterior OR @b>999999 OR @b-@a+1<>@restam
+                THROW 51201,'Faixa de numeracao invalida.',1;
+            SET @anterior=@b;
+            SET @n=@a;
+            WHILE @n<=@b
+            BEGIN
+                SET @exam=dbo.fn_Web_IAP_FormataIdExame(@prefixo,@ano,@n);
+                IF @exam IS NULL THROW 51201,'Numero de exame invalido.',1;
+                IF NOT EXISTS(SELECT 1 FROM dbo.T_Exames WITH(UPDLOCK,HOLDLOCK) WHERE Id_Exame=@exam)
+                    AND NOT EXISTS(SELECT 1 FROM dbo.T_Arq_Exames WITH(UPDLOCK,HOLDLOCK) WHERE Id_Exame=@exam)
+                BEGIN
+                    INSERT @nums VALUES(@exam);
+                    SET @restam=@restam-1;
+                END;
+                SET @n=@n+1;
+            END;
+        END;
+        INSERT dbo.T_Exames(Id_Exame,No_Paciente,Data_Exame,No_Tipo_Exame,No_Medico,Tipo_Convenio,
+            Procedencia,Local_Entrega,unidade_reserva,Data_Entrada,Laudo_Pronto,Laudo_Liberado)
+            SELECT exame,@pac,COALESCE(@data,GETDATE()),@tipo,@med,@pag,@proced,'Internet',@unidade,NULL,0,0 FROM @nums;
+        INSERT dbo.T_Exames_Anato(Id_Exame,Dados_Clinicos,Id_Relatorio) SELECT exame,@clinica,9 FROM @nums;
+        INSERT dbo.T_Tasy_Exames_Vinculo(ID_TASY_PRESCRICAO,NR_PRESCRICAO,NR_SEQUENCIA,ID_EXAME,USUARIO_VINCULO,STATUS_ENVIO)
+            OUTPUT inserted.ID,inserted.ID_EXAME INTO @links
+            SELECT @seq,@presc,@codigo,exame,@usuario,'PENDENTE' FROM @nums;
+        INSERT dbo.IntegradorEvento(origem,item,exame,operacao,unidade,usuario)
+            SELECT @origem,id*2+1,exame,'RESERVA',@unidade,@usuario FROM @links;
+        SELECT exame FROM @links ORDER BY exame""",origin,key,r.pedido,r.codigo,patient,kind,doctor or 0,payment,cfg[1],unit,
+        r.dt_pedido,r.clinica or '',user,prefix,yr,total-len(existing))
+    generated=[row[0].strip() for row in c.fetchall()]
     current=linked_exams(c,r)
-    if current!=sorted(existing) or len(current)!=total:
-        conflict("Os vínculos gravados no Delphi diferem da quantidade solicitada. A reserva foi revertida.")
+    if len(current)!=total or set(current)!=set(existing+generated):
+        conflict(f"Reserva revertida. Total solicitado: {total}. Vínculos anteriores: {len(existing)}. Novos: {len(generated)}. Vínculos encontrados: {len(current)}.")
     return current
 
 
