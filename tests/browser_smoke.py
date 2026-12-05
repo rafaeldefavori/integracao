@@ -59,7 +59,11 @@ def run():
   page.select_option('#tema','light');page.locator('#aparencia summary').click()
   page.set_viewport_size({'width':390,'height':840})
   expect(page.locator('#externo')).to_be_visible()
-  assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+  overflow = page.evaluate("""() => ({
+    width: innerWidth, document: document.documentElement.scrollWidth,
+    outside: [...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > innerWidth && !e.closest('table')).map(e => e.tagName + '.' + e.className)
+  })""")
+  assert overflow['document'] <= overflow['width'], overflow
   page.set_viewport_size({'width':1360,'height':850})
   page.get_by_role('button',name='Buscar no Salutem').click()
   page.get_by_role('checkbox',name='Selecionar pedido 31').check()
