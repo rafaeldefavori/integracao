@@ -110,7 +110,8 @@ class SQLTests(unittest.TestCase):
         cur.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,dt_pedido,iap_data_sincronismo)
             VALUES(46,501,'20261107','2026-12-06T02:59:00'),(46,502,'20261205','2026-12-05T00:00:00'),
                   (46,503,'20261205',NULL),(46,504,'20261107','2026-12-06T03:00:00');
-            INSERT IntegradorImportacaoExecucao(origem,motivo,prevista) VALUES(46,'CICLO','20261205');
+            INSERT IntegradorImportacaoExecucao(origem,motivo,prevista,inicio,fim)
+            VALUES(46,'CICLO','20261205','2026-12-06T02:58:40','2026-12-06T03:00:20');
             DECLARE @run bigint=SCOPE_IDENTITY();
             INSERT IntegradorImportacaoItem(execucao,item) VALUES(@run,501),(@run,504);""")
         cur.execute(RESERVE_PROC);con.close()
@@ -374,7 +375,7 @@ class SQLTests(unittest.TestCase):
         exam=self.prepare(item)
         with transaction() as c:
             c.execute("UPDATE T_Usuarios SET Senha_Usuario='teste' WHERE Id_Usuario='operador'")
-            c.execute("UPDATE t_pedidos_ame2 SET prontuario=123 WHERE id_item_pedido=?",item)
+            c.execute("UPDATE t_pedidos_ame2 SET prontuario=123 WHERE id_origem_int=7 AND id_item_pedido=?",item)
             c.execute("UPDATE T_Exames SET Laudo_Liberado=1,Data_Saida=GETDATE() WHERE Id_Exame=?",exam)
         return main.SimulateReport(origem=7,item=item,exame=exam,cenario="positivo")
 
@@ -475,7 +476,7 @@ class SQLTests(unittest.TestCase):
             self.assertFalse(rows("falhas")[0]["enviado"])
             with transaction() as c:
                 self.assertEqual(tuple(c.execute("""SELECT iap_status,ISNULL(iap_entregue,0),iap_data_entrega
-                    FROM t_pedidos_ame2 WHERE id_item_pedido=80""").fetchone()),(None,False,None))
+                    FROM t_pedidos_ame2 WHERE id_origem_int=7 AND id_item_pedido=80""").fetchone()),(None,False,None))
                 self.assertEqual(c.execute("SELECT COUNT(*) FROM T_log_caderno WHERE id_exame=?",body.exame).fetchone()[0],0)
             self.assertEqual(seen,allowed)
             result=main.simulate_report(body,"operador")
@@ -489,7 +490,7 @@ class SQLTests(unittest.TestCase):
         self.assertTrue(rows("enviados")[0]["envioSimulado"])
         with transaction() as c:
             row=c.execute("""SELECT iap_status,iap_entregue,iap_resp_entrega,CONVERT(nvarchar(max),iap_obs_entrega),iap_data_entrega
-                FROM t_pedidos_ame2 WHERE id_item_pedido=80""").fetchone()
+                FROM t_pedidos_ame2 WHERE id_origem_int=7 AND id_item_pedido=80""").fetchone()
             self.assertEqual(tuple(row)[:3],("OK",True,"operador"))
             self.assertEqual(json.loads(row[3]),main.laudos.envelope(80,123,pdf))
             self.assertIsNotNone(row[4])
@@ -588,7 +589,7 @@ class SQLTests(unittest.TestCase):
             self.assertEqual(tuple(c.execute("""SELECT No_Paciente,No_Medico,unidade_reserva
                 FROM T_Exames WHERE Id_Exame=?""",exam).fetchone()),(0,0,1))
             self.assertIsNone(c.execute("SELECT Dados_Clinicos FROM T_Exames_Anato WHERE Id_Exame=?",exam).fetchone()[0])
-            self.assertEqual(tuple(c.execute("SELECT iap_id_exame,iap_conferido FROM t_pedidos_ame2 WHERE id_item_pedido=32").fetchone()),(None,False))
+            self.assertEqual(tuple(c.execute("SELECT iap_id_exame,iap_conferido FROM t_pedidos_ame2 WHERE id_origem_int=7 AND id_item_pedido=32").fetchone()),(None,False))
             self.assertEqual(c.execute("SELECT COUNT(*) FROM IntegradorEvento WHERE item=32 AND operacao='DESASSOCIACAO'").fetchone()[0],1)
         rows=main.orders("operador",7,"desassociados","",1,None,None)["items"]
         self.assertIn("32",[r["item"] for r in rows])
@@ -608,7 +609,7 @@ class SQLTests(unittest.TestCase):
             op.unlink(c,7,35,exam,"teste rollback","operador")
         with transaction() as c:
             self.assertEqual(tuple(c.execute("SELECT No_Paciente,No_Medico FROM T_Exames WHERE Id_Exame=?",exam).fetchone()),(13,23))
-            self.assertEqual(c.execute("SELECT iap_id_exame FROM t_pedidos_ame2 WHERE id_item_pedido=35").fetchone()[0],exam)
+            self.assertEqual(c.execute("SELECT iap_id_exame FROM t_pedidos_ame2 WHERE id_origem_int=7 AND id_item_pedido=35").fetchone()[0],exam)
             self.assertTrue(c.execute("SELECT Dados_Clinicos FROM T_Exames_Anato WHERE Id_Exame=?",exam).fetchone()[0])
 
     def test_material_blocks_cleanup(self):

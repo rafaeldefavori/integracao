@@ -19,7 +19,9 @@ BEGIN
             (p.iap_data_sincronismo AT TIME ZONE ''UTC'') AT TIME ZONE ''E. South America Standard Time''),integrador_fuso_incerto=NULL
         FROM dbo.t_pedidos_ame2 p
         WHERE EXISTS (SELECT 1 FROM dbo.IntegradorImportacaoItem i JOIN dbo.IntegradorImportacaoExecucao r
-            ON r.id=i.execucao WHERE i.item=p.id_item_pedido AND r.origem=p.id_origem_int AND i.erro IS NULL)
+            ON r.id=i.execucao WHERE i.item=p.id_item_pedido AND r.origem=p.id_origem_int AND i.erro IS NULL
+            AND p.iap_data_sincronismo>=DATEADD(millisecond,-4,r.inicio)
+            AND (r.fim IS NULL OR p.iap_data_sincronismo<=DATEADD(millisecond,4,r.fim)))
             AND p.iap_data_sincronismo IS NOT NULL;');
 END;
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.t_pedidos_ame2')
