@@ -1,5 +1,7 @@
 from xml.etree.ElementTree import Element, SubElement, tostring
 
+from fastapi import HTTPException
+
 from .db import conflict, event, lock_source, one, unit_ok
 
 
@@ -13,10 +15,11 @@ def reserve(c, origin, items, unit, kind, user):
     placeholders = ",".join("?" for _ in items)
     query = f"""SELECT id_item_pedido,NULLIF(LTRIM(RTRIM(iap_id_exame)),'')
         FROM dbo.t_pedidos_ame2 WITH (UPDLOCK,HOLDLOCK)
-        WHERE id_origem_int=? AND id_item_pedido IN ({placeholders})"""
+        WHERE id_origem_int=? AND id_item_pedido IN ({placeholders})
+          AND (iap_status IS NULL OR iap_status<>N'CANCELADO')"""
     previous = dict(c.execute(query, origin, *items).fetchall())
     if len(previous) != len(items):
-        conflict("Um pedido não pertence mais à origem selecionada.")
+        conflict("Um pedido foi cancelado ou não pertence à origem selecionada.")
     root = Element("itens")
     for item in items:
         SubElement(root, "id").text = str(item)
@@ -194,3 +197,44 @@ def unlink(c, origin, item, exam, reason, user):
     c.execute("""UPDATE dbo.IntegradorEtiqueta SET cancelada=SYSUTCDATETIME() WHERE origem=? AND item=?
         AND exame=? AND confirmada IS NULL AND cancelada IS NULL""", origin,item,exam)
     event(c, origin, item, exam, "DESASSOCIACAO", None, user, reason)
+
+
+def cancel_orders(c, origin, expected, reason, user):
+    lock_source(c, origin)
+    slots = ",".join("?" for _ in expected)
+    rows = c.execute(f"""SELECT p.id_item_pedido,NULLIF(LTRIM(RTRIM(p.iap_id_exame)),'') AS exame,
+            p.iap_status,p.iap_entregue,p.iap_data_entrega,
+            CASE WHEN EXISTS (SELECT 1 FROM dbo.IntegradorEnvioSalutem l
+                WHERE l.origem=p.id_origem_int AND l.item=p.id_item_pedido
+                AND l.estado IN ('ENVIADO','A_CONFIRMAR')) THEN 1 ELSE 0 END AS entrega
+        FROM dbo.t_pedidos_ame2 p WITH (UPDLOCK,HOLDLOCK)
+        WHERE p.id_origem_int=? AND p.id_item_pedido IN ({slots})
+        ORDER BY p.id_item_pedido""", origin, *expected).fetchall()
+    if len(rows) != len(expected):
+        conflict("Um pedido não foi localizado na origem selecionada. Atualize a lista.")
+    pending = []
+    for item, exam, status, sent, delivered_at, delivery in rows:
+        if (status or "").strip().upper() == "CANCELADO":
+            continue
+        if status is not None or sent or delivered_at or delivery:
+            conflict(f"Pedido {item} com envio em andamento, a confirmar ou já entregue.")
+        if expected[item] != exam:
+            conflict(f"O vínculo do pedido {item} mudou. Atualize a lista.")
+        pending.append((item, exam))
+    if not pending:
+        return 0
+    for item, exam in pending:
+        if exam:
+            try:
+                unlink(c, origin, item, exam, reason, user)
+            except HTTPException as exc:
+                if exc.status_code != 409:
+                    raise
+                conflict(f"Pedido {item}, exame {exam}. {exc.detail}")
+    slots = ",".join("?" for _ in pending)
+    c.execute(f"""UPDATE dbo.t_pedidos_ame2 SET iap_status=N'CANCELADO',iap_conferido=0,
+        iap_data_conf=NULL,iap_resp_conferencia=NULL WHERE id_origem_int=? AND id_item_pedido IN ({slots})""",
+        origin, *(item for item, _ in pending))
+    c.executemany("""INSERT dbo.IntegradorPedidoCancelado(origem,item,exame,usuario,motivo)
+        VALUES(?,?,?,?,?)""", [(origin,item,exam,user,reason) for item,exam in pending])
+    return len(pending)

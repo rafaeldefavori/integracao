@@ -47,7 +47,7 @@ def run():
     data={'items':[dict(item=str(i),exame='B26'+f'{i:05}',estado='FALHA' if i%2 else 'ENVIADO',
                detalhe='Recusa simulada (HTTP 422).' if i%2 else 'Aceite simulado (HTTP 200).')
                for i in range(start+1,min(start+50,113)+1)],'proxima':start+50<113}
-   elif path=='/api/integracoes/salutem/pedidos': data={'items':[{'id_item_pedido':'31','nm_paciente':'Paciente Fictício','dt_pedido':'2026-12-05','exame':'Biópsia'}]}
+   elif path=='/api/integracoes/salutem/pedidos': data={'items':[{'id_item_pedido':'31','nm_paciente':'Paciente Fictício','dt_pedido':'11/18/2026 00:00:00','exame':'Biópsia'}]}
    elif path=='/api/integracoes/salutem/importar': session['issued']=True;data={'importados':1}
    elif path=='/api/pacientes':
     assert q['item']==['31'] and q['origem']==['7']
@@ -60,7 +60,12 @@ def run():
    elif path=='/api/integracoes/salutem/pacientes/associar': session['identified']=True;data={'noPaciente':1}
    elif path=='/api/pedidos':
     list_reads.append(q.get('item'))
-    rows=[{'item':'31','paciente':'Paciente Fictício','nascimento':'2000-02-01','cpf':'00000000009','celular':'19000000002','sexo':'M','data':'2026-12-05','procedimento':'Biópsia','conferido':session['confirmed'],'exame':session['exam'],'enviado':session.get('sent',False),'laudoDisponivel':session.get('released',False),'statusEnvio':None,'envioEstado':session.get('result'),'envioSimulado':bool(session.get('result')),'noPaciente':1 if session.get('identified') else None,'correspondencias':1 if session.get('identified') else 0,'entrada':session['entrada'],'execucao':session['execucao'],'reserva':1 if session['exam'] else None,'clinica':'Material de teste'}] if session['issued'] else []
+    rows=[{'item':'31','paciente':'Paciente Fictício','nascimento':'2000-02-01','cpf':'00000000009','celular':'19000000002','sexo':'M','data':'2026-11-18','importadoEm':'2026-12-05T23:58:00','procedimento':'Biópsia','conferido':session['confirmed'],'exame':session['exam'],'enviado':session.get('sent',False),'laudoDisponivel':session.get('released',False),'statusEnvio':None,'envioEstado':session.get('result'),'envioSimulado':bool(session.get('result')),'noPaciente':1 if session.get('identified') else None,'correspondencias':1 if session.get('identified') else 0,'entrada':session['entrada'],'execucao':session['execucao'],'reserva':1 if session['exam'] else None,'clinica':'Material de teste'}] if session['issued'] else []
+    session['date_filter']=q.get('dataPor')
+    if session.get('cancel_demo'):
+     rows=[dict(item=k,paciente='Teste',statusEnvio='CANCELADO' if session.get('canceled') else None,
+          motivoCancelamento=session.get('canceled'),canceladoPor='teste') for k in ['301','302']
+          if bool(session.get('canceled'))==(q.get('status')==['cancelados'])]
     if q.get('status')==['prontos']:
      rows=[row for row in rows if row['laudoDisponivel'] and not row['enviado']]
     data={'items':rows,'proxima':False}
@@ -78,6 +83,9 @@ def run():
     session['sent']=body['cenario']=='positivo'
     session['result']='ENVIADO' if session['sent'] else 'FALHA'
     data={'simulado':True,'estado':session['result'],'mensagem':'Aceite simulado.' if session['sent'] else 'Recusa simulada.'}
+   elif path=='/api/pedidos/cancelar':
+    assert body=={'origem':7,'pedidos':[{'item':'301','exame':None},{'item':'302','exame':None}],'motivo':'Material não coletado'}
+    session['canceled']=body['motivo'];data={'cancelados':2,'jaCancelados':0}
    elif path=='/api/desassociar':
     assert body['exame']=='B2600031' and body['motivo']=='Erro de vínculo';session['exam']=None;session['confirmed']=False;data={}
    else: return r.continue_()
@@ -118,6 +126,15 @@ def run():
   page.get_by_role('checkbox',name='Selecionar pedido 31').check()
   page.locator('#lote').click();page.get_by_role('button',name='Confirmar importação').click()
   row=page.locator('#linhas tr').first
+  expect(row).to_contain_text('Data do pedido: 18/11/2026')
+  expect(row).to_contain_text('Importação: 05/12/2026 às 23:58')
+  expect(page.locator('#data-por')).to_have_value('importacao')
+  page.select_option('#data-por','pedido')
+  expect(row).to_contain_text('Paciente Fictício')
+  assert session['date_filter']==['pedido']
+  row.get_by_role('button',name='Abrir').click()
+  expect(page.get_by_role('dialog')).to_contain_text('05/12/2026 às 23:58')
+  page.locator('#fechar').click()
   expect(row).to_contain_text('Nascimento 01/02/2000')
   expect(row).to_contain_text('Material de teste')
   expect(row.get_by_role('button',name='Confirmar conferência')).to_be_disabled()
@@ -285,6 +302,23 @@ def run():
   expect(dialog.get_by_role('table')).to_contain_text('08:00, 15:00')
   dialog.get_by_role('button',name='Executar agora').click()
   expect(dialog).to_contain_text('Busca solicitada para Clínica Limeira')
+  page.locator('#fechar').click()
+  session['cancel_demo']=True
+  page.select_option('#status','abertos')
+  row.get_by_role('button',name='Cancelar pedido').click()
+  expect(dialog).to_contain_text('Cancelar pedido 301')
+  page.locator('#fechar').click()
+  page.locator('#todos').check()
+  page.get_by_role('button',name='Cancelar selecionados').click()
+  dialog.get_by_role('button',name='Confirmar cancelamento').click()
+  expect(page.locator('#erro-dialogo')).to_contain_text('motivo')
+  dialog.get_by_label('Motivo do cancelamento').fill('Material não coletado')
+  dialog.get_by_role('button',name='Confirmar cancelamento').click()
+  expect(page.locator('#mensagem')).to_contain_text('2 pedido(s) cancelado(s)')
+  page.select_option('#status','cancelados')
+  expect(row).to_contain_text('Cancelado')
+  row.get_by_role('button',name='Abrir').click()
+  expect(dialog).to_contain_text('Material não coletado')
   assert not errs,errs
   browser.close();http.shutdown();http.server_close()
   print('OK · navegação em Chromium, sessão, importação, conferência, reserva, unidade, configurador de etiquetas e desassociação com motivo.')

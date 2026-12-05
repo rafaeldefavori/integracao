@@ -240,7 +240,7 @@ dialog.agenda-list[open] {
 .agenda-table button, .agenda-pager button, .agenda-toolbar button { min-height: 30px; }
 .agenda-table button { white-space: nowrap; font-size: 12px; padding: 3px 8px; }
 .agenda-table .tag { white-space: nowrap; }
-.agenda-list .tag.fail { color: var(--ui-error); background: var(--ui-error-soft); }
+.tag.fail { color: var(--ui-error); background: var(--ui-error-soft); }
 .agenda-failure { color: var(--ui-error); font-weight: 650; }
 .agenda-runs :is(th,td):nth-child(n+4):nth-child(-n+7) { text-align: right; }
 .agenda-table td[data-label="Ações"] { text-align: right; }

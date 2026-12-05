@@ -1,7 +1,7 @@
 import logging
 import os
 import re
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
@@ -104,13 +104,18 @@ def context(user: User):
 
 
 @app.get("/api/pedidos")
-def orders(user: User, origem: Positive, status: Literal["abertos","reservados","pendentes","prontos","enviados","desassociados","falhas","todos"]="abertos",
+def orders(user: User, origem: Positive, status: Literal["abertos","reservados","pendentes","prontos","enviados","desassociados","falhas","cancelados","todos"]="abertos",
            busca: str=Query("", max_length=80), pagina: int=Query(1, ge=1, le=100000),
-           inicio: date | None=None, fim: date | None=None, item: Item | None=None):
+           inicio: date | None=None, fim: date | None=None, item: Item | None=None,
+           dataPor: Literal["pedido","importacao"]="pedido"):
     if inicio and fim and inicio > fim:
         raise HTTPException(400,"Intervalo de datas inválido.")
     where = ["p.id_origem_int=?"]
     params = [origem]
+    if status == "cancelados":
+        where.append("p.iap_status=N'CANCELADO'")
+    elif status != "todos":
+        where.append("(p.iap_status IS NULL OR p.iap_status<>N'CANCELADO')")
     if item is not None:
         where.append("p.id_item_pedido=?")
         params.append(item)
@@ -133,33 +138,41 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
         where.append(sent)
     if status in ("reservados","pendentes"):
         where.append(reserved + (" IS NULL" if status == "pendentes" else " IS NOT NULL"))
+    column = "p.integrador_recebido_em" if dataPor == "importacao" else "p.dt_pedido"
+    ordering = ("p.integrador_recebido_em DESC," if dataPor == "importacao" else "") + "p.dt_pedido DESC,p.id_item_pedido DESC"
     if inicio:
-        where.append("p.dt_pedido>=?")
+        where.append(column + ">=?")
         params.append(inicio)
     if fim:
-        where.append("p.dt_pedido<=?")
-        params.append(fim)
+        if fim == date.max:
+            where.append(column + " IS NOT NULL")
+        else:
+            where.append(column + "<?")
+            params.append(fim + timedelta(days=1))
     if busca.strip():
         like = busca.strip().replace("[","[[]").replace("%","[%]").replace("_","[_]") + "%"
         where.append("(p.nm_paciente LIKE ? OR p.iap_id_exame LIKE ? OR CONVERT(varchar(20),p.id_item_pedido)=?)")
         params.extend([like, like, busca.strip()])
-    sql = """WITH pedidos AS (
-      SELECT TOP (?) p.id_origem_int,p.id_item_pedido,ROW_NUMBER() OVER(ORDER BY p.dt_pedido DESC,p.id_item_pedido DESC) AS linha
-      FROM dbo.t_pedidos_ame2 p """ + filter_joins + " WHERE " + " AND ".join(where) + """
-      ORDER BY p.dt_pedido DESC,p.id_item_pedido DESC), pagina AS (
+    sql = f"""WITH pedidos AS (
+      SELECT TOP (?) p.id_origem_int,p.id_item_pedido,ROW_NUMBER() OVER(ORDER BY {ordering}) AS linha
+      FROM dbo.t_pedidos_ame2 p """ + filter_joins + " WHERE " + " AND ".join(where) + f"""
+      ORDER BY {ordering}), pagina AS (
       SELECT * FROM pedidos WHERE linha BETWEEN ? AND ?)
       SELECT CONVERT(varchar(20),p.id_item_pedido) AS item,p.nm_paciente AS paciente,p.dt_nascimento AS nascimento,
         p.cpf,p.celular,p.sexo,p.nm_medico AS medico,p.exame AS procedimento,p.dt_pedido AS data,p.iap_conferido AS conferido,
+        p.integrador_recebido_em AS importadoEm,p.integrador_fuso_incerto AS fusoIncerto,
         CONVERT(nvarchar(max),p.observacao_pedido) AS clinica,NULLIF(LTRIM(RTRIM(p.iap_id_exame)),'') AS exame,
         COALESCE(v.NoPaciente,CASE WHEN ident.total=1 THEN ident.NoPaciente END) AS noPaciente,
         CASE WHEN v.NoPaciente IS NOT NULL THEN 1 ELSE ident.total END AS correspondencias,
         CASE WHEN p.iap_entregue=1 OR p.iap_data_entrega IS NOT NULL THEN 1 ELSE 0 END AS enviado,
+        cancelado.motivo AS motivoCancelamento,cancelado.usuario AS canceladoPor,cancelado.em_utc AS canceladoEmUtc,
         p.iap_status AS statusEnvio, l.estado AS envioEstado,l.simulado AS envioSimulado,l.id AS tentativaEnvio,
         CASE WHEN p.prontuario>0 AND """+laudos.READY+""" THEN 1 ELSE 0 END AS laudoDisponivel,
         COALESCE(e.unidade_reserva,a.unidade_reserva) AS reserva,COALESCE(e.unidade_entrada,a.unidade_entrada) AS entrada,
         COALESCE(e.unidade_execucao,a.unidade_execucao) AS execucao
       FROM pagina k JOIN dbo.t_pedidos_ame2 p ON p.id_origem_int=k.id_origem_int AND p.id_item_pedido=k.id_item_pedido
       """+laudos.EXAM_AND_PATIENT_JOINS+"""
+      LEFT JOIN dbo.IntegradorPedidoCancelado cancelado ON cancelado.origem=k.id_origem_int AND cancelado.item=k.id_item_pedido
       OUTER APPLY (SELECT TOP (1) id,estado,simulado FROM dbo.IntegradorEnvioSalutem WHERE origem=p.id_origem_int
         AND item=p.id_item_pedido AND exame=p.iap_id_exame ORDER BY id DESC) l ORDER BY k.linha"""
     start = (pagina-1)*40+1
@@ -246,6 +259,40 @@ def unlink(body: Unlink, user: User):
     return {"gravado":True}
 
 
+class PedidoParaCancelar(BaseModel, extra="forbid"):
+    item: Item
+    exame: Exam | None
+
+
+class Cancelamento(BaseModel, extra="forbid"):
+    origem: Positive
+    pedidos: list[PedidoParaCancelar] = Field(min_length=1,max_length=500)
+    motivo: str = Field(min_length=1,max_length=300)
+
+    @field_validator("pedidos")
+    @classmethod
+    def distintos(cls, rows):
+        if len({r.item for r in rows}) != len(rows):
+            raise ValueError("Há pedidos repetidos.")
+        return rows
+
+    @field_validator("motivo")
+    @classmethod
+    def validar_motivo(cls, value):
+        if not value.strip():
+            raise ValueError("Informe o motivo do cancelamento.")
+        return value.strip()
+
+
+@app.post("/api/pedidos/cancelar")
+def cancel_orders(body: Cancelamento, user: User):
+    with transaction() as c:
+        access(c,user,"cancelar")
+        origin_ok(c,body.origem)
+        total = operations.cancel_orders(c,body.origem,{r.item:r.exame for r in body.pedidos},body.motivo,user)
+    return {"cancelados":total, "jaCancelados":len(body.pedidos)-total}
+
+
 @app.get("/api/historico")
 def history(user: User, origem: Positive, item: Item):
     with transaction() as c:
@@ -253,6 +300,8 @@ def history(user: User, origem: Positive, item: Item):
         origin_ok(c,origem,consulta=True)
         return records(c.execute("""SELECT operacao,exame,unidade,usuario,motivo,em_utc AS data
             FROM dbo.IntegradorEvento WHERE origem=? AND item=?
+            UNION ALL SELECT N'CANCELAMENTO DO PEDIDO',exame,NULL,usuario,motivo,em_utc
+            FROM dbo.IntegradorPedidoCancelado WHERE origem=? AND item=?
             UNION ALL SELECT 'ETIQUETA SOLICITADA',exame,NULL,usuario,NULL,solicitada
             FROM dbo.IntegradorEtiqueta WHERE origem=? AND item=?
             UNION ALL SELECT 'ETIQUETA CONFIRMADA',exame,NULL,usuario,NULL,confirmada
@@ -262,7 +311,7 @@ def history(user: User, origem: Positive, item: Item):
             FROM dbo.IntegradorEnvioSalutem WHERE origem=? AND item=?
             UNION ALL SELECT 'CONFERÊNCIA DE ENTREGA',exame,NULL,revisado_por,revisao,revisado_em
             FROM dbo.IntegradorEnvioSalutem WHERE origem=? AND item=? AND revisado_em IS NOT NULL
-            ORDER BY data DESC""",origem,item,origem,item,origem,item,origem,item,origem,item))
+            ORDER BY data DESC""",origem,item,origem,item,origem,item,origem,item,origem,item,origem,item))
 
 
 
@@ -397,7 +446,9 @@ def import_now(origem: Positive,user: User):
 def import_items(run: Item,user: User,depois: int=Query(0,ge=0)):
     with transaction() as c:
         access(c,user)
-        rows=records(c.execute("""SELECT TOP(51) CONVERT(varchar(20),item) AS item,erro
-            FROM dbo.IntegradorImportacaoItem WHERE execucao=? AND item>?
-            ORDER BY IntegradorImportacaoItem.item""",run,depois))
+        rows=records(c.execute("""SELECT TOP(51) CONVERT(varchar(20),i.item) AS item,i.erro,p.dt_pedido AS data,
+            p.integrador_recebido_em AS importadoEm,p.integrador_fuso_incerto AS fusoIncerto
+            FROM dbo.IntegradorImportacaoItem i JOIN dbo.IntegradorImportacaoExecucao e ON e.id=i.execucao
+            LEFT JOIN dbo.t_pedidos_ame2 p ON p.id_origem_int=e.origem AND p.id_item_pedido=i.item AND i.erro IS NULL
+            WHERE i.execucao=? AND i.item>? ORDER BY i.item""",run,depois))
         return {"items":rows[:50],"proxima":len(rows)>50}

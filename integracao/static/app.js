@@ -12,7 +12,18 @@ function say(message = '', error = false) {
   box.textContent = message;
   box.classList.toggle('erro', error);
 }
-const day = value => value ? String(value).slice(0, 10).split('-').reverse().join('/') : '—';
+function day(value) {
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(value || '');
+  if (iso) return iso[3]+'/'+iso[2]+'/'+iso[1];
+  // A consulta direta do IAP Web serializa datas PostgreSQL com a cultura invariável.
+  const sourceDate = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s|$)/.exec(value || '');
+  return sourceDate ? sourceDate[2].padStart(2,'0')+'/'+sourceDate[1].padStart(2,'0')+'/'+sourceDate[3] : '—';
+}
+function received(r, remote=false) {
+  if (remote) return 'Ainda não importado';
+  if (!r.importadoEm) return 'Não registrada';
+  return day(r.importadoEm)+' às '+r.importadoEm.slice(11,16)+(r.fusoIncerto?' (fuso não registrado)':'');
+}
 const source = () => Number($('origem').value);
 const unit = () => Number($('unidade').value);
 const originState = () => state.context?.origens.find(o => o.id === source())?.situacao;
@@ -117,7 +128,7 @@ async function action(fn) {
   if (state.saving) return;
   state.saving = true;
   const current = document.activeElement;
-  const blocking = ['unidade','origem','local','externo','buscar','status','inicio','fim','lote','anterior','proxima','fechar'];
+  const blocking = ['unidade','origem','local','externo','buscar','status','data-por','inicio','fim','lote','anterior','proxima','fechar'];
   for (const id of blocking) $(id).disabled = true;
   try { say(); await fn(); }
   catch (e) { say(e.message, true); }
@@ -137,15 +148,22 @@ function controls() {
   const chosen=state.rows.filter(r=>state.selected.has(r.item));
   $('conferir-lote').hidden = state.remote || !permission('operar');
   $('conferir-lote').disabled = !chosen.some(r => canConfirm(r) && !r.conferido);
+  $('cancelar-lote').hidden = state.remote || !permission('cancelar');
+  $('cancelar-lote').disabled = !count || chosen.some(r=>!canCancel(r));
   $('etiquetas').hidden=state.remote;
   $('etiquetas').disabled=!permission('operar') || !count || chosen.some(r=>!r.exame);
-  $('lote').disabled = !permission('operar') || !count || (!state.remote && (!$('tipo').value || chosen.some(r=>r.exame || !r.conferido)));
+  $('lote').disabled = !permission('operar') || !count || (!state.remote && (!$('tipo').value || chosen.some(r=>r.exame || !r.conferido || !canConfirm(r))));
   $('anterior').disabled = state.page <= 1;
   $('proxima').disabled = !state.next;
   const eligible = [...$('linhas').querySelectorAll('input:enabled')];
   $('todos').disabled = !eligible.length;
   $('todos').checked = eligible.length > 0 && eligible.every(x => x.checked);
   $('todos').indeterminate = count > 0 && !$('todos').checked;
+}
+function localFilters(p) {
+  p.set('origem',source()); p.set('status',$('status').value); p.set('dataPor',$('data-por').value);
+  for (const id of ['inicio','fim']) if ($(id).value) p.set(id,$(id).value);
+  return p;
 }
 async function load(page = 1) {
   if (originState() !== 'salutem') state.remote = false;
@@ -174,8 +192,7 @@ async function load(page = 1) {
   if (state.remote) {
     p.set('integracaoId',source()); p.set('somenteNovos','true'); url = service+'pedidos';
   } else {
-    p.set('origem',source()); p.set('status',$('status').value);
-    for (const id of ['inicio','fim']) if ($(id).value) p.set(id,$(id).value);
+    localFilters(p);
     url = 'api/pedidos';
   }
   let data;
@@ -196,6 +213,10 @@ async function load(page = 1) {
   $('vazio').hidden = Boolean(state.rows.length);
   renderRows(); controls();
 }
+function canCancel(r) {
+  return !state.remote && permission('cancelar') && !r.enviado && !r.laudoDisponivel && r.statusEnvio == null &&
+    !['ENVIADO','A_CONFIRMAR'].includes(r.envioEstado);
+}
 function canIdentify(r) {
   return !state.remote && permission('operar') && !r.exame && !r.enviado && r.statusEnvio == null;
 }
@@ -212,20 +233,20 @@ function orderRow(r) {
   const tr = dom('tr'), check = dom('input'); check.type='checkbox';
   check.setAttribute('aria-label','Selecionar pedido '+r.item);
   tr.dataset.item = r.item;
-  check.disabled = !permission('operar') || !r.item || (!state.remote && !r.exame && !canConfirm(r));
+  check.disabled = !r.item || !(canCancel(r) || (permission('operar') && (state.remote || r.exame || canConfirm(r))));
   if (check.disabled) state.selected.delete(r.item);
   check.checked = state.selected.has(r.item);
   check.onchange = () => {if (check.checked) state.selected.add(r.item); else state.selected.delete(r.item); controls();};
   const td = dom('td'); td.append(check);
   const who = dom('td');
-  who.append(dom('strong',r.paciente || 'Sem identificação',identified(r) ? 'identified-name' : ''),dom('small','Nascimento '+day(r.nascimento)),dom('small','Pedido '+r.item+' · '+day(r.data)));
+  who.append(dom('strong',r.paciente || 'Sem identificação',identified(r) ? 'identified-name' : ''),dom('small','Nascimento '+day(r.nascimento)),dom('small','Pedido '+r.item+' · Data do pedido: '+day(r.data)),dom('small','Importação: '+received(r,state.remote)));
   const procedure = dom('td',r.procedimento || '—');
   if (r.medico) procedure.append(dom('small',r.medico));
   const status = dom('td');
   const simulatedDelivery = r.envioSimulado && r.envioEstado==='ENVIADO';
   const delivery = {FALHA:r.envioSimulado?'Falha na simulação':'Falha no envio',A_CONFIRMAR:'Entrega a confirmar'}[r.envioEstado];
-  const badge = state.remote ? 'Na origem' : r.enviado ? (simulatedDelivery ? 'Entrega simulada' : 'Enviado') : delivery || r.statusEnvio || (r.laudoDisponivel ? 'Laudo liberado' : '') || (r.exame ? 'Reservado' : r.conferido ? 'Conferido' : 'A conferir');
-  status.append(dom('span',badge,'tag '+(r.conferido || r.exame ? 'ok' : 'warn')));
+  const badge = state.remote ? 'Na origem' : r.enviado ? (simulatedDelivery ? 'Entrega simulada' : 'Enviado') : delivery || (r.statusEnvio==='CANCELADO'?'Cancelado':r.statusEnvio) || (r.laudoDisponivel ? 'Laudo liberado' : '') || (r.exame ? 'Reservado' : r.conferido ? 'Conferido' : 'A conferir');
+  status.append(dom('span',badge,'tag '+(r.statusEnvio==='CANCELADO'?'fail':r.conferido || r.exame?'ok':'warn')));
   if (!state.remote) status.append(dom('small',identified(r) ? 'Paciente IAP #'+r.noPaciente : Number(r.correspondencias)>1 ? 'Possíveis cadastros' : 'Paciente a identificar'));
   if (r.exame) status.append(dom('strong',r.exame));
   const last = dom('td'), actions = dom('div',null,'row-actions');
@@ -246,6 +267,7 @@ function orderRow(r) {
       actions.append(button(r.envioEstado==='FALHA'?'Repetir simulação':'Simular envio',()=>deliveryDialog(r),'primary'));
     }
   }
+  if (canCancel(r)) actions.append(button('Cancelar pedido',()=>orderCancelDialog([r])));
   actions.append(button('Abrir',()=>details(r))); last.append(actions);
   tr.append(td,who,procedure,dom('td',r.clinica || '—','row-clinical'),status,last);
   return tr;
@@ -259,7 +281,7 @@ function replaceRow(r) {
 async function refreshItem(r, msg) {
   if ($('dialogo').open) $('dialogo').close();
   try {
-    const params = new URLSearchParams({origem:source(),item:r.item,status:$('status').value});
+    const params = localFilters(new URLSearchParams({item:r.item,busca:$('busca').value.trim()}));
     const data = await api('api/pedidos?'+params);
     if (data.items.length === 1 && data.items[0].item === r.item) replaceRow(data.items[0]);
     else await load(state.page);
@@ -320,9 +342,11 @@ async function finish(msg) { if ($('dialogo').open) $('dialogo').close(); await 
 
 async function details(r) {
   const out=show(r.paciente || 'Pedido', 'Pedido '+r.item+' · '+$('origem').selectedOptions[0].text);
-  out.append(fields([['Procedimento',r.procedimento],['Nascimento',day(r.nascimento)],['Médico',r.medico],['Nº do exame',r.exame]]));
+  out.append(fields([['Data do pedido no Salutem',day(r.data)],['Importação no IAP',received(r,state.remote)],['Procedimento',r.procedimento],['Nascimento',day(r.nascimento)],['Médico',r.medico],['Nº do exame',r.exame]]));
   if (r.clinica) out.append(dom('h3','Dados clínicos'),dom('p',r.clinica,'notes'));
   if (state.remote) return;
+  if (r.motivoCancelamento) out.append(dom('h3','Cancelamento do pedido'),
+    fields([['Motivo',r.motivoCancelamento],['Responsável',r.canceladoPor],['Cancelado em',importTime(r.canceladoEmUtc)]]));
   if (canIdentify(r)) {
     const a=dom('div',null,'actions');
     a.append(button('Identificar paciente',()=>patient(r)));
@@ -352,7 +376,7 @@ async function details(r) {
     for(const ev of rows) {
       const block=dom('div',null,'section');
       const when=new Date(ev.data.replace(/Z$/,'')+'Z').toLocaleString('pt-BR');
-      block.append(dom('strong',ev.operacao+' · '+ev.exame),dom('small',when+' · '+ev.usuario,'muted'));
+      block.append(dom('strong',ev.operacao+(ev.exame?' · '+ev.exame:'')),dom('small',when+' · '+ev.usuario,'muted'));
       if(ev.unidade!=null) block.append(dom('div',unitName(ev.unidade)));
       if(ev.motivo) block.append(dom('p',ev.motivo));list.append(block);
     }
@@ -395,6 +419,23 @@ function deliveryReview(r) {
     }));
   }
   out.append(actions);
+}
+function orderCancelDialog(rows) {
+  if (!rows.length || !rows.every(canCancel)) return;
+  const out=show(rows.length===1?'Cancelar pedido '+rows[0].item:'Cancelar '+rows.length+' pedidos',$('origem').selectedOptions[0].text);
+  out.append(dom('p','Os pedidos sairão da fila do IAP. O motivo ficará no histórico de cada pedido.'),
+    dom('p','Pedidos: '+rows.map(r=>r.item).join(', ')));
+  const exams=rows.filter(r=>r.exame).map(r=>r.exame);
+  if (exams.length) out.append(dom('p','As reservas '+exams.join(', ')+' serão desassociadas. As fichas voltarão ao paciente e ao médico Reservado, com os dados clínicos limpos.'));
+  const label=dom('label','Motivo do cancelamento'), reason=dom('textarea');
+  reason.rows=3; reason.maxLength=300; reason.required=true; label.append(reason);
+  out.append(label,button('Confirmar cancelamento',async()=>{
+    if (!reason.value.trim()) throw new Error('Informe o motivo do cancelamento.');
+    const result=await api('api/pedidos/cancelar','POST',{origem:source(),
+      pedidos:rows.map(r=>({item:r.item,exame:r.exame||null})),motivo:reason.value.trim()});
+    await finish(result.cancelados+' pedido(s) cancelado(s).'+(result.jaCancelados?' Já cancelados: '+result.jaCancelados+'.':''));
+  },'danger'));
+  reason.focus();
 }
 function cancelDialog(r) {
   const out=show('Desassociar exame '+r.exame,'Pedido '+r.item);
@@ -552,11 +593,12 @@ $('unidade').onchange=()=>action(async()=>{sessionStorage.setItem('integracao-un
 $('origem').onchange=()=>action(async()=>{sessionStorage.setItem('integracao-origem',$('origem').value);await load();});
 $('buscar').onclick=()=>action(()=>load());
 $('busca').onkeydown=e=>{if(e.key==='Enter')$('buscar').click();};
-for (const id of ['status','inicio','fim']) $(id).onchange=()=>action(()=>load());
+for (const id of ['status','data-por','inicio','fim']) $(id).onchange=()=>action(()=>load());
 for (const [id,remote] of [['local',false],['externo',true]]) $(id).onclick=()=>action(async()=>{state.remote=remote;await load();});
 $('tipo').onchange=controls;
 $('todos').onchange=()=>{const checked=$('todos').checked;for(const c of $('linhas').querySelectorAll('input:enabled')) {c.checked=checked;c.onchange();}};
 $('conferir-lote').onclick=()=>action(confirmSelected);
+$('cancelar-lote').onclick=()=>action(()=>orderCancelDialog(state.rows.filter(r=>state.selected.has(r.item))));
 $('lote').onclick=()=>action(batch);
 $('anterior').onclick=()=>action(()=>load(state.page-1));
 $('proxima').onclick=()=>action(()=>load(state.page+1));
@@ -867,8 +909,8 @@ async function showImportItems(run,back,cursors=['0']) {
   const page=await api('api/importacoes/execucoes/'+run.id+'/itens?depois='+cursors.at(-1));
   const out=agendaList('Itens da importação',scheduleOrigin(run.origem)+' · '+plannedTime(run.prevista));
   const bar=dom('div',null,'agenda-toolbar');bar.append(button('Voltar à agenda',back));out.append(bar);
-  out.append(agendaTable('Itens da importação','import-table',['Pedido','Resultado','Detalhe'],
-    page.items.map(r=>[r.item,r.erro?'Erro':'Importado',r.erro||'—'])),
+  out.append(agendaTable('Itens da importação','import-table',['Pedido','Data do pedido','Importação no IAP','Resultado','Detalhe'],
+    page.items.map(r=>[r.item,day(r.data),r.erro?'—':received(r),r.erro?'Erro':'Importado',r.erro||'—'])),
     agendaPager('Página '+cursors.length,cursors.length>1?()=>showImportItems(run,back,cursors.slice(0,-1)):null,
       page.proxima?()=>showImportItems(run,back,[...cursors,page.items.at(-1).item]):null));
 }

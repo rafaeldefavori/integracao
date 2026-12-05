@@ -104,6 +104,15 @@ class SQLTests(unittest.TestCase):
         cur.execute("""CREATE VIEW dbo.exames_geral_internet AS
             SELECT id_exame,data_saida,laudo_liberado,oculta_paciente,auditoria,auditoria_baixa FROM dbo.T_Exames
             UNION ALL SELECT id_exame,data_saida,laudo_liberado,oculta_paciente,auditoria,auditoria_baixa FROM dbo.T_Arq_Exames""")
+        # Acervo que já existia antes da migração da data de recebimento.
+        from pathlib import Path
+        cur.execute((Path(__file__).resolve().parents[1]/"sql/008_agenda_importacao.sql").read_text())
+        cur.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,dt_pedido,iap_data_sincronismo)
+            VALUES(46,501,'20261107','2026-12-06T02:59:00'),(46,502,'20261205','2026-12-05T00:00:00'),
+                  (46,503,'20261205',NULL),(46,504,'20261107','2026-12-06T03:00:00');
+            INSERT IntegradorImportacaoExecucao(origem,motivo,prevista) VALUES(46,'CICLO','20261205');
+            DECLARE @run bigint=SCOPE_IDENTITY();
+            INSERT IntegradorImportacaoItem(execucao,item) VALUES(@run,501),(@run,504);""")
         cur.execute(RESERVE_PROC);con.close()
         cls.env=patch.dict(os.environ,INTEGRACAO_ODBC=base+";Database=EXAMES2026");cls.env.start()
         schema.main();schema.main()
@@ -228,6 +237,64 @@ class SQLTests(unittest.TestCase):
                     origin_ok(c,i)
             with self.assertRaises(HTTPException):
                 origin_ok(c,25,consulta=True)
+
+    def test_import_and_order_date_filters_old_and_new(self):
+        from datetime import date, datetime
+        today=date(2026,12,5)
+        def rows(basis, start=None, end=None):
+            return main.orders("operador",46,"todos","",1,start,end,dataPor=basis)["items"]
+        selected=rows("importacao",today,today)
+        self.assertEqual([r["item"] for r in selected],["501","502"])
+        self.assertEqual(selected[0]["importadoEm"],datetime(2026,12,5,23,59))
+        self.assertEqual(selected[0]["data"],date(2026,11,7))
+        self.assertTrue(selected[1]["fusoIncerto"])
+        self.assertEqual([r["item"] for r in rows("pedido",today,today)],["503","502"])
+        self.assertEqual([r["item"] for r in rows("importacao")],["504","501","502","503"])
+        self.assertIsNone(rows("importacao")[-1]["importadoEm"])
+        with transaction() as c:
+            c.execute("INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,dt_pedido) VALUES(46,505,'20261107')")
+            self.assertLessEqual(abs(c.execute("""SELECT DATEDIFF(second,integrador_recebido_em,
+                CONVERT(datetime2,(SYSUTCDATETIME() AT TIME ZONE 'UTC') AT TIME ZONE 'E. South America Standard Time'))
+                FROM t_pedidos_ame2 WHERE id_origem_int=46 AND id_item_pedido=505""").fetchone()[0]),5)
+
+    def test_cancel_batch_is_atomic_audited_and_retry_safe(self):
+        exam=self.prepare(91)
+        with transaction() as c:
+            c.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,iap_entregue)
+                VALUES(7,92,0),(7,93,1),(7,94,0),(8,92,0)""")
+        def cancel(ids, reason="Material não coletado", user="operador"):
+            request=main.Cancelamento(origem=7,pedidos=[dict(item=k,exame=v) for k,v in ids.items()],motivo=reason)
+            return main.cancel_orders(request,user)
+        with self.assertRaises(HTTPException):
+            cancel({92:None,91:None})
+        with self.assertRaises(HTTPException):
+            cancel({92:None,91:exam,93:None})
+        with transaction() as c:
+            c.execute("INSERT T_Blocos VALUES(?)",exam)
+        with self.assertRaises(HTTPException):
+            cancel({92:None,91:exam})
+        with transaction() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM IntegradorPedidoCancelado WHERE item IN (91,92)").fetchone()[0],0)
+            self.assertEqual(c.execute("SELECT iap_id_exame FROM t_pedidos_ame2 WHERE id_origem_int=7 AND id_item_pedido=91").fetchone()[0],exam)
+            c.execute("DELETE FROM T_Blocos WHERE ID_EXAME=?",exam)
+        with self.assertRaises(HTTPException) as denied:
+            cancel({92:None},user="sem_permissao")
+        self.assertEqual(denied.exception.status_code,403)
+        self.assertEqual(cancel({92:None,91:exam}),{"cancelados":2,"jaCancelados":0})
+        self.assertEqual(cancel({92:None,91:exam},"Repetição"),{"cancelados":0,"jaCancelados":2})
+        self.assertEqual(cancel({94:None}),{"cancelados":1,"jaCancelados":0})
+        for status in ("abertos","reservados","pendentes","prontos","enviados","falhas","desassociados"):
+            self.assertFalse(main.orders("operador",7,status,"",1,None,None,91)["items"])
+        for item in (91,92,94):
+            row=main.orders("operador",7,"cancelados","",1,None,None,item)["items"][0]
+            self.assertEqual((row["statusEnvio"],row["exame"],row["canceladoPor"]),("CANCELADO",None,"operador"))
+            events=[e for e in main.history("operador",7,item) if e["operacao"]=="CANCELAMENTO DO PEDIDO"]
+            self.assertEqual([(e["motivo"],e["usuario"]) for e in events],[("Material não coletado","operador")])
+        with transaction() as c:
+            self.assertEqual(tuple(c.execute("SELECT No_Paciente,No_Medico FROM T_Exames WHERE Id_Exame=?",exam).fetchone()),(0,0))
+            self.assertIsNone(c.execute("SELECT iap_status FROM t_pedidos_ame2 WHERE id_origem_int=8 AND id_item_pedido=92").fetchone()[0])
+        with self.assertRaises(HTTPException),transaction() as c:
+            op.reserve(c,7,[92],1,3,"operador")
 
     def test_page_then_identify_only_the_requested_row(self):
         with transaction() as c:
