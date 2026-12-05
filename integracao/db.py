@@ -96,7 +96,7 @@ def access(c, user, mode="ler"):
 
 # O Delphi identificava a origem pela chave. Cadastros antigos podem ter apenas
 # o nome da clínica. Os pedidos importados também identificam sua origem AME.
-ORIGENS = """
+ORIGENS_CADASTRADAS = """
     SELECT c.id_origem_int AS id,
         COALESCE(NULLIF(LTRIM(RTRIM(c.NOME_INTEGRACAO)),N''),N'Origem #'+CONVERT(nvarchar(12),c.id_origem_int)) AS nome,
         CASE
@@ -116,6 +116,9 @@ ORIGENS = """
     CROSS APPLY (SELECT ISNULL(LTRIM(RTRIM(c.NOME_SISTEMA)),N'') COLLATE Latin1_General_CI_AI AS sistema,
         ISNULL(LTRIM(RTRIM(c.NOME_INTEGRACAO)),N'') COLLATE Latin1_General_CI_AI AS nome) s
     WHERE c.id_origem_int>0
+"""
+
+ORIGENS = ORIGENS_CADASTRADAS + """
     UNION ALL
     SELECT DISTINCT p.id_origem_int, N'Origem #'+CONVERT(nvarchar(12),p.id_origem_int), 'historica'
     FROM dbo.t_pedidos_ame2 p
@@ -125,12 +128,16 @@ ORIGENS = """
 
 
 def origin_ok(c, origin, *, consulta=False):
-    row = c.execute("SELECT situacao FROM (" + ORIGENS + ") o WHERE id=?", origin).fetchone()
+    row = c.execute(ORIGENS_CADASTRADAS + " AND c.id_origem_int=?", origin).fetchone()
     if not row:
+        if c.execute("SELECT TOP (1) 1 FROM dbo.t_pedidos_ame2 WHERE id_origem_int=?", origin).fetchone():
+            if consulta:
+                return
+            raise HTTPException(409, "Esta origem histórica está disponível apenas para consulta.")
         raise HTTPException(404, "Origem não localizada no cadastro ou nos pedidos AME.")
-    if row[0] == "outro":
+    if row.situacao == "outro":
         raise HTTPException(409, "Esta origem utiliza outra integração.")
-    if not consulta and row[0] != "salutem":
+    if not consulta and row.situacao != "salutem":
         raise HTTPException(409, "A origem está disponível apenas para consultar os pedidos já importados.")
 
 

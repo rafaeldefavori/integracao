@@ -12,6 +12,7 @@ def run():
   page=browser.new_page(viewport={'width':1360,'height':850}, locale="pt-BR")
   errs=[];page.on('pageerror',lambda e:errs.append(str(e)))
   session={'logged':False,'exam':None,'confirmed':False,'entrada':None,'execucao':None,'events':[],'issued':False}
+  list_reads=[]
   def mock(r):
    req=r.request
    from urllib.parse import urlparse,parse_qs
@@ -22,13 +23,20 @@ def run():
    elif path=='/api/contexto': data={'usuario':'teste','unidades':[{'id':1,'nome':'Unidade A'},{'id':2,'nome':'Unidade B'}],'origens':[{'id':7,'nome':'Clínica Limeira','situacao':'salutem'},{'id':8,'nome':'Unidade histórica','situacao':'inativa'},{'id':9,'nome':'Outro sistema','situacao':'outro'}],'tipos':[{'id':3,'nome':'Anatomopatológico'}],'permissoes':{'operar':True,'cancelar':True,'ler':True}}
    elif path=='/api/integracoes/salutem/pedidos': data={'items':[{'id_item_pedido':'31','nm_paciente':'Paciente Fictício','dt_pedido':'2026-12-05','exame':'Biópsia'}]}
    elif path=='/api/integracoes/salutem/importar': session['issued']=True;data={'importados':1}
+   elif path=='/api/integracoes/salutem/pacientes': data={'candidatos':[{'noPaciente':1,'nome':'Paciente Fictício','nascimento':'2000-02-01','classificacao':'OK'}]}
+   elif path=='/api/integracoes/salutem/pacientes/associar': session['identified']=True;data={'noPaciente':1}
    elif path=='/api/pedidos':
-    rows=[{'item':'31','paciente':'Paciente Fictício','data':'2026-12-05','procedimento':'Biópsia','conferido':session['confirmed'],'exame':session['exam'],'enviado':False,'statusEnvio':None,'noPaciente':1,'correspondencias':1,'entrada':session['entrada'],'execucao':session['execucao'],'reserva':1 if session['exam'] else None,'clinica':'Material de teste'}] if session['issued'] else []
+    list_reads.append(q.get('item'))
+    rows=[{'item':'31','paciente':'Paciente Fictício','nascimento':'2000-02-01','data':'2026-12-05','procedimento':'Biópsia','conferido':session['confirmed'],'exame':session['exam'],'enviado':False,'statusEnvio':None,'noPaciente':1 if session.get('identified') else None,'correspondencias':1 if session.get('identified') else 0,'entrada':session['entrada'],'execucao':session['execucao'],'reserva':1 if session['exam'] else None,'clinica':'Material de teste'}] if session['issued'] else []
     data={'items':rows,'proxima':False}
    elif path=='/api/integracoes/salutem/conferir': session['confirmed']=body['conferido'];data={}
    elif path=='/api/reservas': assert body['unidade']==1;session['exam']='B2600031';data=[{'exame':'B2600031','item':'31'}]
    elif path=='/api/unidade':
     assert body['anterior'] is None;session[body['etapa']]=body['unidade'];data={}
+   elif path=='/api/etiquetas':
+    assert body['layout']['rotacao_zebra']==270
+    return r.fulfill(body=b'%PDF-mock',headers={'X-Lote':'synthetic','Content-Type':'application/pdf'})
+   elif path=='/api/etiquetas/confirmar': data={'confirmado':True}
    elif path=='/api/desassociar':
     assert body['exame']=='B2600031' and body['motivo']=='Erro de vínculo';session['exam']=None;session['confirmed']=False;data={}
    else: return r.continue_()
@@ -68,16 +76,54 @@ def run():
   page.get_by_role('button',name='Buscar no Salutem').click()
   page.get_by_role('checkbox',name='Selecionar pedido 31').check()
   page.locator('#lote').click();page.get_by_role('button',name='Confirmar importação').click()
-  page.get_by_role('button',name='Abrir').click();page.get_by_role('button',name='Confirmar conferência').click()
+  row=page.locator('#linhas tr').first
+  expect(row).to_contain_text('Nascimento 01/02/2000')
+  expect(row).to_contain_text('Material de teste')
+  expect(row.get_by_role('button',name='Confirmar conferência')).to_be_disabled()
+  page.set_viewport_size({'width':1920,'height':960})
+  assert page.locator('.workspace').bounding_box()['width'] > 1800
+  page.set_viewport_size({'width':1360,'height':850})
+  reads=len(list_reads)
+  row.get_by_role('button',name='Identificar paciente').click()
+  page.get_by_role('button',name='Selecionar cadastro').click()
+  page.get_by_role('button',name='Confirmar paciente').click()
+  expect(row.get_by_role('button',name='Confirmar conferência')).to_be_enabled()
+  assert list_reads[reads:]==[['31']]
+  reads=len(list_reads)
+  row.get_by_role('button',name='Confirmar conferência').click()
+  expect(row).to_contain_text('Conferido')
+  row.get_by_role('button',name='Retirar conferência').click()
+  row.get_by_role('checkbox').check()
+  expect(page.locator('#lote')).to_be_disabled()
+  page.get_by_role('button',name='Conferir selecionados').click()
+  page.get_by_role('button',name='Confirmar pedidos selecionados').click()
+  expect(row).to_contain_text('Conferido')
+  expect(row.get_by_role('checkbox')).to_be_checked()
+  assert len(list_reads)==reads
   page.get_by_role('checkbox',name='Selecionar pedido 31').check()
   page.locator('#lote').click();page.get_by_role('button',name='Confirmar reserva').click()
   expect(page.locator('#mensagem')).to_contain_text('B2600031')
+  reads=len(list_reads)
   page.select_option('#unidade','2');page.get_by_role('button',name='Abrir').click()
+  assert len(list_reads)==reads
   page.get_by_role('button',name='Registrar entrada em Unidade B').click()
   assert session['entrada']==2
   page.get_by_role('button',name='Abrir').click()
   page.get_by_role('button',name='Emitir etiqueta').click()
-  expect(page.get_by_text('Impressora / modelo')).to_be_visible()
+  model=page.get_by_label('Impressora / modelo')
+  orientation=page.get_by_label('Orientação do conteúdo na Zebra')
+  expect(orientation).to_be_hidden()
+  model.select_option('zebra')
+  expect(orientation).to_have_value('90')
+  expect(page.locator('#conteudo')).to_contain_text('103 × 19 mm')
+  orientation.select_option('270')
+  page.get_by_role('button',name='Gerar PDF').click()
+  page.get_by_role('button',name='Confirmar impressão').click()
+  page.get_by_role('button',name='Abrir').click()
+  page.get_by_role('button',name='Emitir etiqueta').click()
+  expect(orientation).to_have_value('270')
+  model.select_option('0925')
+  expect(orientation).to_be_hidden()
   page.locator('#fechar').click()
   page.get_by_role('button',name='Abrir').click()
   page.get_by_role('button',name='Desassociar exame').click()

@@ -106,11 +106,14 @@ def context(user: User):
 @app.get("/api/pedidos")
 def orders(user: User, origem: Positive, status: Literal["abertos","reservados","pendentes","enviados","desassociados","todos"]="abertos",
            busca: str=Query("", max_length=80), pagina: int=Query(1, ge=1, le=100000),
-           inicio: date | None=None, fim: date | None=None):
+           inicio: date | None=None, fim: date | None=None, item: Item | None=None):
     if inicio and fim and inicio > fim:
         raise HTTPException(400,"Intervalo de datas inválido.")
     where = ["p.id_origem_int=?"]
     params = [origem]
+    if item is not None:
+        where.append("p.id_item_pedido=?")
+        params.append(item)
     sent = "(ISNULL(p.iap_entregue,0)=1 OR p.iap_data_entrega IS NOT NULL)"
     reserved = "NULLIF(LTRIM(RTRIM(p.iap_id_exame)),'')"
     if status in ("abertos","reservados","pendentes"):
@@ -133,30 +136,32 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
         where.append("(p.nm_paciente LIKE ? OR p.iap_id_exame LIKE ? OR CONVERT(varchar(20),p.id_item_pedido)=?)")
         params.extend([like, like, busca.strip()])
     sql = """WITH pedidos AS (
-      SELECT p.*,ROW_NUMBER() OVER(ORDER BY p.dt_pedido DESC,p.id_item_pedido DESC) AS linha
-      FROM dbo.t_pedidos_ame2 p WHERE """ + " AND ".join(where) + """), pagina AS (
+      SELECT TOP (?) p.id_origem_int,p.id_item_pedido,ROW_NUMBER() OVER(ORDER BY p.dt_pedido DESC,p.id_item_pedido DESC) AS linha
+      FROM dbo.t_pedidos_ame2 p WHERE """ + " AND ".join(where) + """
+      ORDER BY p.dt_pedido DESC,p.id_item_pedido DESC), pagina AS (
       SELECT * FROM pedidos WHERE linha BETWEEN ? AND ?)
       SELECT CONVERT(varchar(20),p.id_item_pedido) AS item,p.nm_paciente AS paciente,p.dt_nascimento AS nascimento,
         p.cpf,p.celular,p.nm_medico AS medico,p.exame AS procedimento,p.dt_pedido AS data,p.iap_conferido AS conferido,
         CONVERT(nvarchar(max),p.observacao_pedido) AS clinica,NULLIF(LTRIM(RTRIM(p.iap_id_exame)),'') AS exame,
-        COALESCE(v.NoPaciente,ident.NoPaciente) AS noPaciente,
+        COALESCE(v.NoPaciente,CASE WHEN ident.total=1 THEN ident.NoPaciente END) AS noPaciente,
         CASE WHEN v.NoPaciente IS NOT NULL THEN 1 ELSE ident.total END AS correspondencias,
         CASE WHEN p.iap_entregue=1 OR p.iap_data_entrega IS NOT NULL THEN 1 ELSE 0 END AS enviado,
         p.iap_status AS statusEnvio,
         COALESCE(e.unidade_reserva,a.unidade_reserva) AS reserva,COALESCE(e.unidade_entrada,a.unidade_entrada) AS entrada,
         COALESCE(e.unidade_execucao,a.unidade_execucao) AS execucao
-      FROM pagina p LEFT JOIN dbo.Web_Salutem_PacienteVinculo v ON v.IntegracaoId=p.id_origem_int AND v.IdItemPedido=p.id_item_pedido
+      FROM pagina k JOIN dbo.t_pedidos_ame2 p ON p.id_origem_int=k.id_origem_int AND p.id_item_pedido=k.id_item_pedido
+      LEFT JOIN dbo.Web_Salutem_PacienteVinculo v ON v.IntegracaoId=p.id_origem_int AND v.IdItemPedido=p.id_item_pedido
       OUTER APPLY (SELECT COUNT_BIG(*) AS total,MAX(No_Paciente) AS NoPaciente FROM dbo.T_Pacientes
-        WHERE Nome_Paciente COLLATE Latin1_General_CI_AI=p.nm_paciente COLLATE Latin1_General_CI_AI
+        WHERE v.NoPaciente IS NULL AND Nome_Paciente COLLATE Latin1_General_CI_AI=p.nm_paciente COLLATE Latin1_General_CI_AI
         AND Data_Nascimento>=p.dt_nascimento AND Data_Nascimento<DATEADD(day,1,p.dt_nascimento)
         AND No_Paciente<>0) ident
       LEFT JOIN dbo.T_Exames e ON e.Id_Exame=p.iap_id_exame
-      LEFT JOIN dbo.T_Arq_Exames a ON a.Id_Exame=p.iap_id_exame ORDER BY p.linha"""
+      LEFT JOIN dbo.T_Arq_Exames a ON a.Id_Exame=p.iap_id_exame ORDER BY k.linha"""
     start = (pagina-1)*40+1
     with transaction() as c:
         access(c, user)
         origin_ok(c, origem, consulta=True)
-        rows = records(c.execute(sql, *params, start, start+40))
+        rows = records(c.execute(sql, start+40, *params, start, start+40))
     return {"items": rows[:40], "proxima": len(rows)>40}
 
 
@@ -263,13 +268,15 @@ def label_run(body: LabelRun, user: User):
         access(c,user,"operar")
         origin_ok(c,body.origem)
         lock_source(c,body.origem)
-        for item,exam in expected.items():
-            row=c.execute("""SELECT iap_id_exame FROM dbo.t_pedidos_ame2 WITH (UPDLOCK,HOLDLOCK)
-                WHERE id_origem_int=? AND id_item_pedido=?""",body.origem,item).fetchone()
-            if not row or (row[0] or "").strip()!=exam:
-                conflict("O vínculo para impressão mudou. Atualize a lista.")
-            c.execute("""INSERT dbo.IntegradorEtiqueta(lote,origem,item,exame,usuario)
-                VALUES(?,?,?,?,?)""",run_id,body.origem,item,exam,user)
+        slots = ",".join("?" for _ in expected)
+        orders = f"FROM dbo.t_pedidos_ame2 WITH (UPDLOCK,HOLDLOCK) WHERE id_origem_int=? AND id_item_pedido IN ({slots})"
+        actual = c.execute("SELECT id_item_pedido,LTRIM(RTRIM(iap_id_exame)) " + orders,
+                           body.origem, *expected).fetchall()
+        if dict(actual) != expected:
+            conflict("O vínculo para impressão mudou. Atualize a lista.")
+        c.execute("""INSERT dbo.IntegradorEtiqueta(lote,origem,item,exame,usuario)
+                     SELECT ?,id_origem_int,id_item_pedido,LTRIM(RTRIM(iap_id_exame)),? """ + orders,
+                  run_id, user, body.origem, *expected)
     return Response(contents,media_type="application/pdf",
                     headers={"X-Lote":run_id,"Content-Disposition":"attachment; filename=etiquetas.pdf"})
 

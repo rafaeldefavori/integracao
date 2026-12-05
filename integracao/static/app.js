@@ -39,7 +39,9 @@ preferenceMedia.addEventListener('change',applyAppearance);
 window.addEventListener('storage',applyAppearance);
 applyAppearance();
 
+let csrfToken;
 function loginScreen() {
+  csrfToken = undefined;
   if ($('dialogo').open) $('dialogo').close();
   state.generation++;
   state.context = null;
@@ -57,13 +59,17 @@ async function api(url, method = 'GET', payload, official = false) {
   const headers = {};
   if (method !== 'GET') {
     headers['Content-Type'] = 'application/json';
-    if (official) headers['X-CSRF-TOKEN'] = (await api('/api/auth/csrf')).token;
+    if (official) {
+      csrfToken ??= (await api('/api/auth/csrf')).token;
+      headers['X-CSRF-TOKEN'] = csrfToken;
+    }
   }
   const r = await fetch(url, {method, headers, credentials: 'same-origin', cache: 'no-store',
     body: payload == null ? undefined : JSON.stringify(payload)});
   const data = await r.json().catch(() => ({}));
   if (r.status === 401) loginScreen();
   if (!r.ok) {
+    if (official && (r.status === 400 || r.status === 403)) csrfToken = undefined;
     const detail = data.message || data.detail || data.title;
     throw new Error(typeof detail === 'string' ? detail : r.status === 401 ? 'Confira seu login e sua senha.' : 'Não foi possível concluir a operação (' + r.status + ').');
   }
@@ -74,6 +80,7 @@ function options(el, list, placeholder, chosen) {
   if (chosen != null && list.some(o => String(o.id) === String(chosen))) el.value = String(chosen);
 }
 async function start() {
+  csrfToken = undefined;
   const me = await api('/api/auth/me');
   if (!me.authenticated || me.mustChangePassword) {
     loginScreen();
@@ -128,9 +135,11 @@ function controls() {
   const count = state.selected.size;
   $('selecao').textContent = count ? count + (count === 1 ? ' pedido selecionado' : ' pedidos selecionados') : 'Nenhum pedido selecionado';
   const chosen=state.rows.filter(r=>state.selected.has(r.item));
+  $('conferir-lote').hidden = state.remote || !permission('operar');
+  $('conferir-lote').disabled = !chosen.some(r => canConfirm(r) && !r.conferido);
   $('etiquetas').hidden=state.remote;
   $('etiquetas').disabled=!permission('operar') || !count || chosen.some(r=>!r.exame);
-  $('lote').disabled = !permission('operar') || !count || (!state.remote && (!$('tipo').value || chosen.some(r=>r.exame)));
+  $('lote').disabled = !permission('operar') || !count || (!state.remote && (!$('tipo').value || chosen.some(r=>r.exame || !r.conferido)));
   $('anterior').disabled = state.page <= 1;
   $('proxima').disabled = !state.next;
   const eligible = [...$('linhas').querySelectorAll('input:enabled')];
@@ -187,23 +196,94 @@ async function load(page = 1) {
   $('vazio').hidden = Boolean(state.rows.length);
   renderRows(); controls();
 }
+function canIdentify(r) {
+  return !state.remote && permission('operar') && !r.exame && !r.enviado && r.statusEnvio == null;
+}
+function canConfirm(r) {
+  return canIdentify(r) && Number(r.correspondencias) === 1 && Number(r.noPaciente) > 0;
+}
 function renderRows() {
-  $('linhas').replaceChildren();
-  for (const r of state.rows) {
-    const tr = dom('tr'), check = dom('input'); check.type='checkbox';
-    check.setAttribute('aria-label','Selecionar pedido '+r.item);
-    check.disabled = !permission('operar') || !r.item || (!state.remote && !r.exame && (!r.conferido || r.enviado || r.statusEnvio != null || Number(r.correspondencias)!==1));
-    check.onchange = () => {if (check.checked) state.selected.add(r.item); else state.selected.delete(r.item); controls();};
-    const td = dom('td'); td.append(check);
-    const who = dom('td'); who.append(dom('strong',r.paciente || 'Sem identificação'),dom('small','Pedido '+r.item+' · '+day(r.data)));
-    const status = dom('td');
-    const badge = state.remote ? 'Na origem' : r.enviado ? 'Enviado' : r.statusEnvio || (r.exame ? 'Reservado' : r.conferido ? 'Conferido' : 'A conferir');
-    status.append(dom('span',badge,'tag '+(r.conferido || r.exame ? 'ok' : 'warn')));
-    if (!state.remote) status.append(dom('small',Number(r.correspondencias)===1 ? 'Paciente IAP #'+r.noPaciente : Number(r.correspondencias)>1 ? 'Possíveis cadastros' : 'Paciente a identificar'));
-    const last=dom('td'); last.append(button('Abrir',()=>details(r)));
-    tr.append(td,who,dom('td',r.procedimento || '—'),status,dom('td',r.exame || '—'),last);
-    $('linhas').append(tr);
+  $('linhas').replaceChildren(...state.rows.map(orderRow));
+}
+function orderRow(r) {
+  const tr = dom('tr'), check = dom('input'); check.type='checkbox';
+  check.setAttribute('aria-label','Selecionar pedido '+r.item);
+  tr.dataset.item = r.item;
+  check.disabled = !permission('operar') || !r.item || (!state.remote && !r.exame && !canConfirm(r));
+  if (check.disabled) state.selected.delete(r.item);
+  check.checked = state.selected.has(r.item);
+  check.onchange = () => {if (check.checked) state.selected.add(r.item); else state.selected.delete(r.item); controls();};
+  const td = dom('td'); td.append(check);
+  const who = dom('td');
+  who.append(dom('strong',r.paciente || 'Sem identificação'),dom('small','Nascimento '+day(r.nascimento)),dom('small','Pedido '+r.item+' · '+day(r.data)));
+  const procedure = dom('td',r.procedimento || '—');
+  if (r.medico) procedure.append(dom('small',r.medico));
+  const status = dom('td');
+  const badge = state.remote ? 'Na origem' : r.enviado ? 'Enviado' : r.statusEnvio || (r.exame ? 'Reservado' : r.conferido ? 'Conferido' : 'A conferir');
+  status.append(dom('span',badge,'tag '+(r.conferido || r.exame ? 'ok' : 'warn')));
+  if (!state.remote) status.append(dom('small',Number(r.correspondencias)===1 ? 'Paciente IAP #'+r.noPaciente : Number(r.correspondencias)>1 ? 'Possíveis cadastros' : 'Paciente a identificar'));
+  if (r.exame) status.append(dom('strong',r.exame));
+  const last = dom('td'), actions = dom('div',null,'row-actions');
+  if (canIdentify(r)) {
+    actions.append(button('Identificar paciente',()=>patient(r)));
+    const confirm = button(r.conferido?'Retirar conferência':'Confirmar conferência',()=>confer(r),r.conferido?'':'primary');
+    confirm.disabled = !canConfirm(r);
+    actions.append(confirm);
   }
+  actions.append(button('Abrir',()=>details(r))); last.append(actions);
+  tr.append(td,who,procedure,dom('td',r.clinica || '—','row-clinical'),status,last);
+  return tr;
+}
+function replaceRow(r) {
+  const index = state.rows.findIndex(old => old.item === r.item);
+  if (index < 0) return;
+  state.rows[index] = r;
+  $('linhas').children[index].replaceWith(orderRow(r));
+}
+async function refreshItem(r, msg) {
+  if ($('dialogo').open) $('dialogo').close();
+  try {
+    const params = new URLSearchParams({origem:source(),item:r.item,status:$('status').value});
+    const data = await api('api/pedidos?'+params);
+    if (data.items.length === 1 && data.items[0].item === r.item) replaceRow(data.items[0]);
+    else await load(state.page);
+  } catch (e) {
+    if (state.context) {
+      state.selected.delete(r.item);
+      const tr = [...$('linhas').children].find(el => el.dataset.item === r.item);
+      if (tr) for (const control of tr.querySelectorAll('input, button')) control.disabled = true;
+    }
+    throw new Error(msg+' Atualize a lista para ver a situação atual. '+e.message);
+  }
+  say(msg);
+}
+async function setConference(r, checked) {
+  await api(service+'conferir','PUT',{integracaoId:source(),idItemPedido:r.item,conferido:checked},true);
+  if (!checked) state.selected.delete(r.item);
+  replaceRow({...r,conferido:checked});
+}
+async function confer(r) {
+  await setConference(r,!r.conferido);
+  if ($('dialogo').open) $('dialogo').close();
+  say('Conferência do pedido '+r.item+' atualizada.');
+}
+function confirmSelected() {
+  const rows = state.rows.filter(r=>state.selected.has(r.item) && canConfirm(r) && !r.conferido);
+  if (!rows.length) return;
+  const out = show('Conferir selecionados',rows.length+' pedido(s) · '+$('origem').selectedOptions[0].text);
+  out.append(dom('p','Confirma a conferência de '+rows.length+' pedido(s) pendente(s) com paciente identificado nesta página?'));
+  out.append(button('Confirmar pedidos selecionados',async()=>{
+    let done = 0;
+    for (const r of rows) {
+      try { await setConference(r,true); }
+      catch (e) {
+        if ($('dialogo').open) $('dialogo').close();
+        throw new Error(done+' de '+rows.length+' confirmados. Verifique o pedido '+r.item+' antes de continuar. '+e.message);
+      }
+      done++;
+    }
+    $('dialogo').close(); say(done+' pedido(s) conferido(s).');
+  },'primary'));
 }
 function show(title, subtitle) {
   $('dialog-titulo').textContent=title; $('dialog-sub').textContent=subtitle;
@@ -225,13 +305,11 @@ async function details(r) {
   out.append(fields([['Procedimento',r.procedimento],['Nascimento',day(r.nascimento)],['Médico',r.medico],['Nº do exame',r.exame]]));
   if (r.clinica) out.append(dom('h3','Dados clínicos'),dom('p',r.clinica,'notes'));
   if (state.remote) return;
-  if (!r.exame && !r.enviado && r.statusEnvio == null && permission('operar')) {
+  if (canIdentify(r)) {
     const a=dom('div',null,'actions');
     a.append(button('Identificar paciente',()=>patient(r)));
-    if (Number(r.correspondencias)===1) a.append(button(r.conferido?'Retirar conferência':'Confirmar conferência',async()=>{
-      await api(service+'conferir','PUT',{integracaoId:source(),idItemPedido:r.item,conferido:!r.conferido},true);
-      await finish('Conferência atualizada.');
-    },'primary')); out.append(a);
+    if (canConfirm(r)) a.append(button(r.conferido?'Retirar conferência':'Confirmar conferência',()=>confer(r),'primary'));
+    out.append(a);
   }
   if (r.exame) {
     out.append(dom('h3','Unidades do exame'),fields([['Reserva',unitName(r.reserva)],['Entrada',unitName(r.entrada)],['Execução',unitName(r.execucao)]]));
@@ -242,7 +320,7 @@ async function details(r) {
         if (r[stage]===unit()) continue;
         a.append(button('Registrar '+name+' em '+unitName(unit()),async()=>{
           await api('api/unidade','POST',{...binding(r),etapa:stage,unidade:unit(),anterior:r[stage]??null});
-          await finish('Unidade de '+name+' registrada.');
+          await refreshItem(r,'Unidade de '+name+' registrada.');
         }));
       }
     }
@@ -295,7 +373,7 @@ async function patient(r) {
         panel.append(button('Confirmar paciente',async()=>{
           if (x.classificacao!=='OK'&&!reason.value.trim()) throw new Error('Informe a justificativa da divergência.');
           await api(service+'pacientes/associar','POST',{integracaoId:source(),idItemPedido:r.item,noPaciente:x.noPaciente,justificativa:reason.value.trim()||null},true);
-          await finish('Paciente vinculado. Confira o pedido antes de reservar.');
+          await refreshItem(r,'Paciente vinculado. Confira o pedido antes de reservar.');
         },'primary'));
       }));results.append(row);
     }
@@ -316,7 +394,7 @@ function newPatient(r) {
     const nome=name.value.trim().toLocaleLowerCase('pt-BR').replace(/(^|[\s’-]|')\p{L}/gu,x=>x.toLocaleUpperCase('pt-BR'));
     await api(service+'pacientes/cadastrar','POST',{integracaoId:source(),idItemPedido:r.item,nome,nascimento:birth.value,
       sexo:Number(sex.value),cpf:cpf.value||null,celular:celular.value||null,justificativa:reason.value||null},true);
-    await finish('Paciente cadastrado e vinculado ao pedido.');
+    await refreshItem(r,'Paciente cadastrado e vinculado ao pedido.');
   },'primary'));
 }
 function batch() {
@@ -342,7 +420,7 @@ $('login').onsubmit=e=>{ e.preventDefault();action(async()=>{
   finally { $('senha').value=''; } await start();
 }); };
 $('sair').onclick=()=>action(async()=>{await api('/api/auth/logout','POST',{},true);loginScreen();});
-$('unidade').onchange=()=>action(async()=>{sessionStorage.setItem('integracao-unidade',$('unidade').value);await load();});
+$('unidade').onchange=()=>action(async()=>{sessionStorage.setItem('integracao-unidade',$('unidade').value);if (!$('unidade').value || !$('pagina').textContent) await load();});
 $('origem').onchange=()=>action(async()=>{sessionStorage.setItem('integracao-origem',$('origem').value);await load();});
 $('buscar').onclick=()=>action(()=>load());
 $('busca').onkeydown=e=>{if(e.key==='Enter')$('buscar').click();};
@@ -350,6 +428,7 @@ for (const id of ['status','inicio','fim']) $(id).onchange=()=>action(()=>load()
 for (const [id,remote] of [['local',false],['externo',true]]) $(id).onclick=()=>action(async()=>{state.remote=remote;await load();});
 $('tipo').onchange=controls;
 $('todos').onchange=()=>{const checked=$('todos').checked;for(const c of $('linhas').querySelectorAll('input:enabled')) {c.checked=checked;c.onchange();}};
+$('conferir-lote').onclick=()=>action(confirmSelected);
 $('lote').onclick=()=>action(batch);
 $('anterior').onclick=()=>action(()=>load(state.page-1));
 $('proxima').onclick=()=>action(()=>load(state.page+1));
@@ -366,16 +445,32 @@ function labelDialog(rows) {
   for (const [key,text] of Object.entries({esquerda:'Margem esquerda (mm)',topo:'Margem superior (mm)',intervalo_x:'Espaço entre colunas (mm)',intervalo_y:'Espaço entre linhas (mm)',posicao:'Posição inicial (1 = primeira etiqueta)'})) {
     inputs[key]=field(grid,text,'0','number'); inputs[key].step=key==='posicao'?'1':'0.1';inputs[key].min=key==='posicao'?'1':'0';
   }
+  const orientationLabel = dom('label','Orientação do conteúdo na Zebra'), orientation = dom('select');
+  for (const [value,label] of [[90,'Em pé · 90° à esquerda'],[270,'Em pé · 90° à direita'],[0,'Deitado · sem giro']]) orientation.append(new Option(label,value));
+  const storedAngle = localStorage.getItem('iap-zebra-rotacao');
+  orientation.value = ['0','90','270'].includes(storedAngle) ? storedAngle : '90';
+  orientationLabel.append(orientation); grid.append(orientationLabel);
+  const paper = dom('p',null,'muted');
+  function printHint() {
+    if (model.value !== 'zebra') { paper.textContent = 'Imprima em papel A4, em tamanho real (100%).'; return; }
+    const width = 99 + Number(inputs.esquerda.value) + 2*Number(inputs.intervalo_x.value);
+    const height = 19 + Number(inputs.topo.value) + Number(inputs.intervalo_y.value);
+    const mm = n => n.toLocaleString('pt-BR',{maximumFractionDigits:1});
+    paper.textContent = 'Papel no driver Zebra: '+mm(width)+' × '+mm(height)+' mm (largura × avanço). Use tamanho real (100%) e desative a rotação automática do leitor de PDF.';
+  }
+  for (const input of Object.values(inputs)) input.addEventListener('input',printHint);
   const defaults={'0718':[7,5,2,1],'0925':[7,5,1.5,1],zebra:[0,0,2,0]};
   function restore(){
     const saved=JSON.parse(localStorage.getItem('iap-etiquetas-'+model.value)||'null') || defaults[model.value];
     ['esquerda','topo','intervalo_x','intervalo_y'].forEach((k,i)=>inputs[k].value=saved[i]);
     inputs.posicao.value=1;
+    orientationLabel.hidden = model.value !== 'zebra'; printHint();
   }
   model.onchange=restore; model.value=localStorage.getItem('iap-modelo-etiqueta')||'0718'; restore();
-  out.append(dom('p','Imprima em tamanho real (100%). Na Zebra, selecione no driver o papel de três colunas.','muted'));
+  out.append(paper);
   out.append(button('Gerar PDF',async()=>{
     const layout={modelo:model.value};
+    if (model.value === 'zebra') layout.rotacao_zebra = Number(orientation.value);
     for (const [k,input] of Object.entries(inputs)) {
       if(input.value===''||!input.checkValidity()) throw new Error('Confira as medidas e a posição inicial.');
       layout[k]=Number(input.value);
@@ -392,9 +487,10 @@ function labelDialog(rows) {
     confirmation.append(dom('p','Após verificar as etiquetas na impressora, confirme o lote.'),a);
     a.click(); $('dialogo').addEventListener('close',()=>URL.revokeObjectURL(url),{once:true});
     localStorage.setItem('iap-modelo-etiqueta',model.value);
+    if (model.value === 'zebra') localStorage.setItem('iap-zebra-rotacao',orientation.value);
     localStorage.setItem('iap-etiquetas-'+model.value,JSON.stringify([layout.esquerda,layout.topo,layout.intervalo_x,layout.intervalo_y]));
     confirmation.append(button('Confirmar impressão',async()=>{
-      await api('api/etiquetas/confirmar','POST',{origem:source(),lote:id});await finish('Impressão confirmada.');
+      await api('api/etiquetas/confirmar','POST',{origem:source(),lote:id});$('dialogo').close(); say('Impressão confirmada.');
     },'primary'));
   },'primary'));
 }

@@ -130,6 +130,37 @@ class SQLTests(unittest.TestCase):
             with self.assertRaises(HTTPException):
                 origin_ok(c,25,consulta=True)
 
+    def test_page_then_identify_only_the_requested_row(self):
+        with transaction() as c:
+            c.execute("INSERT t_config_integracoes VALUES(44,'Fila teste','Salutem',1,5432)")
+            c.execute("INSERT T_Pacientes VALUES(88,N'Paciente Único','20010101'),(89,N'Paciente Unico','20010101')")
+            for item in range(2001,2044):
+                c.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,dt_nascimento,
+                    dt_pedido,observacao_pedido) VALUES(44,?,N'Paciente Unico','20010101','20261205',N'Dados da fila')""",item)
+            c.execute("INSERT Web_Salutem_PacienteVinculo VALUES(44,2042,88)")
+        def page(number=1, item=None):
+            return main.orders("operador",44,"abertos","",number,None,None,item)
+        first, second = page(), page(2)
+        self.assertTrue(first["proxima"])
+        self.assertFalse(second["proxima"])
+        self.assertEqual([int(r["item"]) for r in first["items"] + second["items"]], list(range(2043,2000,-1)))
+        ambiguous = first["items"][0]
+        self.assertEqual(ambiguous["correspondencias"],2)
+        self.assertIsNone(ambiguous["noPaciente"])
+        linked = page(item=2042)["items"]
+        self.assertEqual(len(linked),1)
+        self.assertEqual((linked[0]["noPaciente"],linked[0]["correspondencias"],linked[0]["clinica"]),(88,1,"Dados da fila"))
+
+    def test_batch_reservation_mixed_with_already_reserved(self):
+        self.prepare(70)
+        with transaction() as c:
+            c.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,dt_nascimento,dt_pedido,iap_conferido)
+                 VALUES(7,71,N'Paciente Teste','20000101','20261205',1),(7,72,N'Paciente Teste','20000101','20261205',1)""")
+            rows=op.reserve(c,7,[72,70,71],2,3,"operador")
+            self.assertEqual([r["item"] for r in rows],["72","70","71"])
+            self.assertEqual(list(map(tuple,c.execute("""SELECT item,unidade FROM IntegradorEvento
+                WHERE operacao='RESERVA' AND item IN (70,71,72) ORDER BY item"""))),[(70,1),(71,2),(72,2)])
+
     def test_stages_are_independent(self):
         exam=self.prepare(31)
         with transaction() as c:
