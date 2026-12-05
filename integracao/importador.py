@@ -117,9 +117,9 @@ def record_batch(run,ids,cols,source,forced_error=None):
 
 
 def import_unimed(run,cfg):
-    marker=unimed.legacy_source(cfg,run.origem)
     after=run.ultimo_item
     with unimed.mysql_reader(cfg) as cur:
+        marker=unimed.legacy_source(cfg,run.origem)
         cur.execute("SELECT MAX(id) FROM receipts")
         ceiling=cur.fetchone()[0] or 0
         while after<ceiling:
@@ -129,32 +129,44 @@ def import_unimed(run,cfg):
                 break
             slots=",".join("?" for _ in ids)
             with transaction() as c:
+                unimed.check_origin(c,run.origem,write=True)
                 present={r[0] for r in c.execute(f"SELECT pedido FROM dbo.IntegradorPedido WHERE origem=? AND pedido IN ({slots})",
                                                  run.origem,*ids)}
             missing=[key for key in ids if key not in present]
+            payloads={}
             if missing:
                 params=",".join("%s" for _ in missing)
-                cur.execute(f"SELECT id,received_at,CAST(payload AS CHAR CHARACTER SET utf8mb4) FROM receipts WHERE id IN ({params}) ORDER BY id",missing)
-                for key,received,raw in cur.fetchall():
-                    try:
-                        with transaction() as c:
-                            unimed.check_origin(c,run.origem,write=True)
-                            result=unimed.persist(c,run.origem,key,run.solicitante or "SISTEMA",marker,received,raw)
-                            if result["novo"]:
-                                c.execute("INSERT dbo.IntegradorImportacaoItem(execucao,item) VALUES(?,?)",run.id,key)
-                            c.execute("""UPDATE dbo.IntegradorImportacaoExecucao SET novos=novos+?,existentes=existentes+?,
-                                      ultimo_item=? WHERE id=?""",int(result["novo"]),int(not result["novo"]),key,run.id)
-                    except HTTPException as error:
-                        if error.status_code!=409:
-                            raise
-                        with transaction() as c:
-                            unimed.check_origin(c,run.origem,write=True)
-                            c.execute("INSERT dbo.IntegradorImportacaoItem(execucao,item,erro) VALUES(?,?,?)",run.id,key,error.detail[:200])
-                            c.execute("UPDATE dbo.IntegradorImportacaoExecucao SET rejeitados=rejeitados+1,ultimo_item=? WHERE id=?",key,run.id)
-            with transaction() as c:
-                c.execute("UPDATE dbo.IntegradorImportacaoExecucao SET existentes=existentes+?,ultimo_item=? WHERE id=?",
-                          len(present),ids[-1],run.id)
+                cur.execute(f"SELECT id,received_at,CAST(payload AS CHAR CHARACTER SET utf8mb4) FROM receipts WHERE id IN ({params})",missing)
+                payloads={key:(received,raw) for key,received,raw in cur.fetchall()}
+            skipped=0
+            for key in ids:
+                if key in present:
+                    skipped+=1
+                    continue
+                try:
+                    with transaction() as c:
+                        unimed.check_origin(c,run.origem,write=True)
+                        if key not in payloads:
+                            raise HTTPException(409,"Recebimento removido da origem durante a importação.")
+                        result=unimed.persist(c,run.origem,key,run.solicitante or "SISTEMA",marker,*payloads[key])
+                        if result["novo"]:
+                            c.execute("INSERT dbo.IntegradorImportacaoItem(execucao,item) VALUES(?,?)",run.id,key)
+                        c.execute("""UPDATE dbo.IntegradorImportacaoExecucao SET novos=novos+?,existentes=existentes+?,
+                                  ultimo_item=? WHERE id=?""",int(result["novo"]),skipped+int(not result["novo"]),key,run.id)
+                except HTTPException as error:
+                    if error.status_code!=409:
+                        raise
+                    with transaction() as c:
+                        unimed.check_origin(c,run.origem,write=True)
+                        c.execute("INSERT dbo.IntegradorImportacaoItem(execucao,item,erro) VALUES(?,?,?)",run.id,key,error.detail[:240])
+                        c.execute("""UPDATE dbo.IntegradorImportacaoExecucao SET rejeitados=rejeitados+1,existentes=existentes+?,
+                                  ultimo_item=? WHERE id=?""",skipped,key,run.id)
+                skipped=0
             after=ids[-1]
+            if skipped:
+                with transaction() as c:
+                    c.execute("UPDATE dbo.IntegradorImportacaoExecucao SET existentes=existentes+?,ultimo_item=? WHERE id=?",
+                              skipped,after,run.id)
 
 
 def import_orders(run):

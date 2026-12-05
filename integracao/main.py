@@ -344,6 +344,18 @@ def history(user: User, origem: Positive, item: Item):
         conference = """ UNION ALL SELECT COALESCE(ev.acao,N'CONFERÊNCIA'),NULL,NULL,ev.usuario,ev.justificativa,ev.em_utc
             FROM dbo.IntegradorPedidoConferencia ev JOIN dbo.IntegradorPedidoItem i ON i.origem=ev.origem AND i.pedido=ev.pedido
             WHERE i.origem=? AND i.item_legado=? AND (ev.item IS NULL OR ev.item=i.item_legado)""" if mv else ""
+        extra_args=[origem,item] if mv else []
+        if mv:
+            conference += """ UNION ALL SELECT N'IMPORTAÇÃO',NULL,NULL,p.importado_por,NULL,p.importado_utc
+                FROM dbo.IntegradorPedido p JOIN dbo.IntegradorPedidoItem i ON i.origem=p.origem AND i.pedido=p.pedido
+                WHERE i.origem=? AND i.item_legado=?"""
+            extra_args.extend([origem,item])
+            if c.execute("SELECT OBJECT_ID(N'dbo.T_Unimed_Laudos_Envios',N'U')").fetchval() is not None:
+                conference += """ UNION ALL SELECT N'ENVIO LEGADO UNIMED',NULL,NULL,l.Usuario,
+                    CONCAT(l.Estado,' · HTTP ',l.HttpStatus),COALESCE(l.FinalizadoEmUtc,l.IniciadoEmUtc)
+                    FROM dbo.IntegradorPedidoItem i JOIN dbo.T_Unimed_Laudos_Envios l ON l.IdItem=i.item_legado
+                    WHERE i.origem=? AND i.item_legado=?"""
+                extra_args.extend([origem,item])
         return records(c.execute("""SELECT operacao,exame,unidade,usuario,motivo,em_utc AS data
             FROM dbo.IntegradorEvento WHERE origem=? AND item=?
             UNION ALL SELECT N'CANCELAMENTO DO PEDIDO',exame,NULL,usuario,motivo,em_utc
@@ -359,7 +371,7 @@ def history(user: User, origem: Positive, item: Item):
             FROM dbo.IntegradorEnvioSalutem WHERE origem=? AND item=?
             UNION ALL SELECT 'CONFERÊNCIA DE ENTREGA',exame,NULL,revisado_por,revisao,revisado_em
             FROM dbo.IntegradorEnvioSalutem WHERE origem=? AND item=? AND revisado_em IS NOT NULL
-            """+conference+" ORDER BY data DESC",*([origem,item]*(7 if mv else 6))))
+            """+conference+" ORDER BY data DESC",*([origem,item]*6+extra_args)))
 
 
 
@@ -518,8 +530,11 @@ def save_schedule(body: agenda.Schedule, user: User):
 def scheduled_items(run: Item, user: User, depois: int=Query(0,ge=0)):
     with transaction() as c:
         access(c,user)
-        rows=records(c.execute("""SELECT TOP(51) CONVERT(varchar(20),item) AS item,exame,estado,detalhe
-            FROM dbo.IntegradorAgendaItem WHERE execucao=? AND item>? ORDER BY IntegradorAgendaItem.item""",run,depois))
+        rows=records(c.execute("""SELECT TOP(51) CONVERT(varchar(20),a.item) AS item,a.exame,a.estado,a.detalhe,
+            CONVERT(varchar(20),i.pedido) AS pedido,CONVERT(varchar(20),i.codigo_pai) AS codigoPai,CONVERT(varchar(20),i.codigo) AS codigo
+            FROM dbo.IntegradorAgendaItem a JOIN dbo.IntegradorAgendaExecucao e ON e.id=a.execucao
+            LEFT JOIN dbo.IntegradorPedidoItem i ON i.origem=e.origem AND i.item_legado=a.item
+            WHERE a.execucao=? AND a.item>? ORDER BY a.item""",run,depois))
         return {"items":rows[:50],"proxima":len(rows)>50}
 
 @app.get("/api/importacoes/agenda")

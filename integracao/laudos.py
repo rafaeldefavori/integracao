@@ -239,8 +239,9 @@ def simulate(body,user,*,run=None):
                               body.origem,body.item,body.exame).fetchone()
                 if not key:
                     conflict("O vínculo da Unimed mudou.")
-                c.execute("""UPDATE dbo.IntegradorEnvioSalutem SET estado=?,http_status=?,detalhe=? WHERE id=?""",
-                          state,code,f"{message} Item {key[0]}/{key[1]}.",attempt_id)
+                # O PDF já está arquivado na tentativa. Guarde os dois identificadores do contrato MV.
+                c.execute("""UPDATE dbo.IntegradorEnvioSalutem SET estado=?,http_status=?,detalhe=?,codigo_pai=?,codigo=? WHERE id=?""",
+                          state,code,f"{message} Item {key[0]}/{key[1]}.",key[0],key[1],attempt_id)
                 if state=="ENVIADO":
                     record_delivery(c,body,user,"Entrega simulada via Unimed Piracicaba")
             else:

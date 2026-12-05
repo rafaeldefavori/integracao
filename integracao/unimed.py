@@ -197,7 +197,7 @@ def search_patient(c, origin, receipt, query):
 
 
 def confirm(c, origin, receipt, previous, patient, reason, user, item=None):
-    current,raw,confirmed = order(c,origin,receipt,lock=True)
+    current,raw,_ = order(c,origin,receipt,lock=True)
     if (current or 0) != previous:
         conflict('O vínculo foi alterado por outro operador. Atualize o pedido.')
     data = json.loads(raw)
@@ -207,12 +207,11 @@ def confirm(c, origin, receipt, previous, patient, reason, user, item=None):
                   'Selecione um paciente IAP cadastrado.')
     scope = "origem=? AND pedido=?" + (" AND item_legado=?" if item is not None else "")
     args = (origin,receipt,item) if item is not None else (origin,receipt)
-    rows=c.execute(f"""SELECT i.paciente_conferido,f.iap_status,f.iap_id_exame FROM dbo.IntegradorPedidoItem i
-        JOIN dbo.IntegradorFilaUnimed f ON f.id_origem_int=i.origem AND f.id_item_pedido=i.item_legado
-        WHERE {scope.replace("pedido=?","i.pedido=?")}""",*args).fetchall()
-    if not rows or all(r[1] is not None for r in rows):
+    rows=c.execute("""SELECT f.iap_conferido,f.iap_status FROM dbo.IntegradorFilaUnimed f
+        WHERE f.id_origem_int=? AND f.pedido=?""" + (" AND f.id_item_pedido=?" if item is not None else ""),*args).fetchall()
+    if not rows or all(r.iap_status is not None for r in rows):
         conflict("O item está cancelado, em entrega ou indisponível.")
-    if current == patient and all(r[0]==patient for r in rows):
+    if current == patient and all(r.iap_conferido for r in rows):
         return
     if not matched[0] and not reason and current!=patient:
         conflict('Informe a justificativa da divergência de nome ou nascimento.')

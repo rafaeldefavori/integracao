@@ -903,7 +903,7 @@ class SQLTests(unittest.TestCase):
         self.assertEqual(queue('enviados')[0]['exame'],b.exame)
         self.assertEqual(main.sent_report('operador',85,b.item,b.exame).body,b'%PDF-ci')
         with pymysql.connect(**db,autocommit=True) as cn,cn.cursor() as cur:
-            new=dict(payload,paciente='NOVO PACIENTE UNIMED',itens=[dict(codigo=1,codigoPai=9921,descricao='Material novo')])
+            new=dict(payload,paciente='NOVO PACIENTE UNIMED',itens=[dict(codigo=n,codigoPai=9921,descricao='Material novo') for n in (1,2)])
             cur.execute("INSERT receipts VALUES(545,'NOVO PACIENTE UNIMED',141,NOW(),%s,NULL)",json.dumps(new))
         with transaction() as c:
             agenda_importacao.save(c,agenda_importacao.Settings(origem=85,versao=0,ativo=True,intervalo=7,horarios=['15:05']),'operador')
@@ -913,7 +913,8 @@ class SQLTests(unittest.TestCase):
         with transaction() as c:
             counts=c.execute('SELECT novos,existentes,rejeitados FROM IntegradorImportacaoExecucao WHERE id=?',run.id).fetchone()
             self.assertEqual(tuple(counts),(1,1,2))
-        newrow=queue('pendentes','545')[0]
+        newrow,sibling=queue('pendentes','545')
+        self.assertEqual(newrow['pedido'],sibling['pedido'])
         newbody=main.NewPatient(nome='NOVO PACIENTE UNIMED',nascimento='2000-01-01',sexo=1)
         pat=main.unimed_create_patient(85,int(newrow['item']),newbody,'operador')['noPaciente']
         with self.assertRaises(HTTPException):
@@ -925,6 +926,12 @@ class SQLTests(unittest.TestCase):
         main.unimed_item_conference(85,int(newrow['item']),main.UnimedConference(anterior=pat,paciente=pat),'operador')
         batch=main.UnimedBatch(itens=[{'item':newrow['item'],'paciente':pat}],unidade=1,tipo=3)
         self.assertEqual(main.unimed_batch(85,batch,'operador'),main.unimed_batch(85,batch,'operador'))
+        pending=queue('pendentes','545')
+        self.assertEqual(len(pending),1)
+        self.assertEqual((pending[0]['item'],pending[0]['conferido'],pending[0]['exame']),(sibling['item'],0,None))
+        with transaction() as c:
+            audit=c.execute("SELECT codigo_pai,codigo FROM IntegradorEnvioSalutem WHERE origem=85 AND estado='ENVIADO'").fetchone()
+            self.assertEqual(tuple(audit),(90,1))
         with transaction() as c:
             c.execute('UPDATE t_config_integracoes SET ativo=0 WHERE id_origem_int=85')
         with self.assertRaises(HTTPException): main.unimed_import(85,541,'operador')

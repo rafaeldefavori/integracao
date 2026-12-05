@@ -13,6 +13,8 @@ BEGIN
 END;
 IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.IntegradorPedidoItem') AND name='UX_IntegradorPedidoItem_id')
     CREATE UNIQUE INDEX UX_IntegradorPedidoItem_id ON dbo.IntegradorPedidoItem(origem,item_legado);
+IF COL_LENGTH('dbo.IntegradorEnvioSalutem','codigo_pai') IS NULL
+    ALTER TABLE dbo.IntegradorEnvioSalutem ADD codigo_pai bigint NULL,codigo bigint NULL;
 IF COL_LENGTH('dbo.IntegradorPedidoConferencia','item') IS NULL
     ALTER TABLE dbo.IntegradorPedidoConferencia ADD item bigint NULL, acao nvarchar(40) NULL;
 COMMIT;
@@ -34,6 +36,8 @@ SELECT i.origem AS id_origem_int,i.item_legado AS id_item_pedido,i.pedido,i.codi
     CASE WHEN enviado.id IS NOT NULL OR legado.estado=''ENVIADO'' THEN 1 ELSE 0 END AS iap_entregue,enviado.criado AS iap_data_entrega
 FROM dbo.IntegradorPedidoItem i
 JOIN dbo.IntegradorPedido p ON p.origem=i.origem AND p.pedido=i.pedido
+JOIN dbo.T_Unimed_Itens leg ON leg.IdItem=i.item_legado AND leg.IdRecebimento=i.pedido
+    AND leg.CodigoPai=i.codigo_pai AND leg.Codigo=i.codigo
 JOIN dbo.T_Unimed_Recebimentos r ON r.IdRecebimento=i.pedido
 OUTER APPLY(SELECT COUNT_BIG(*) AS total,MAX(IdExame) AS exame FROM dbo.T_Unimed_Exames_Vinculo WHERE IdItem=i.item_legado) v
 LEFT JOIN dbo.IntegradorPedidoCancelado cancelado ON cancelado.origem=i.origem AND cancelado.item=i.item_legado

@@ -313,7 +313,8 @@ function canCancel(r) {
     !['ENVIADO','A_CONFIRMAR'].includes(r.envioEstado);
 }
 function canIdentify(r) {
-  return !state.remote && permission('operar') && !r.exame && !r.enviado && r.statusEnvio == null;
+  const pendingLegacy=isUnimed() && r.vinculo>0 && !r.conferido;
+  return !state.remote && permission('operar') && (!r.exame || pendingLegacy) && !r.enviado && r.statusEnvio == null;
 }
 function identified(r) {
   return Number(r.correspondencias) === 1 && Number(r.noPaciente) > 0;
@@ -418,7 +419,8 @@ async function refreshItem(r, msg) {
 }
 async function setConference(r, checked) {
   if(isUnimed()) {
-    await api(unimedItem(r)+'/conferencia','PUT',{paciente:r.noPaciente,anterior:r.vinculo||0,conferido:checked});
+    const current=state.rows.find(row=>row.item===r.item) || r;
+    await api(unimedItem(r)+'/conferencia','PUT',{paciente:r.noPaciente,anterior:current.vinculo||0,conferido:checked});
     for(const sibling of state.rows.filter(x=>x.pedido===r.pedido)) replaceRow({...sibling,vinculo:r.noPaciente,noPaciente:r.noPaciente,
       correspondencias:1,conferido:sibling.item===r.item?checked:sibling.conferido});
     return;
@@ -984,7 +986,7 @@ function editSchedule(slot,view) {
   scenario.value=slot?.cenario||'positivo';resultLabel.append(scenario);grid.append(resultLabel);
   const activeLabel=dom('label','Horário ativo','schedule-check'),active=dom('input');active.type='checkbox';
   active.checked=slot?.ativo??true;activeLabel.prepend(active);grid.append(activeLabel);
-  out.append(grid,dom('p','Cada pedido AME gera um PDF no Delphi e uma resposta local. O aceite dá baixa na homologação. A recusa mantém o laudo na fila.'));
+  out.append(grid,dom('p','O Delphi gera um PDF por exame e o integrador simula a resposta. O aceite dá baixa na homologação. A recusa mantém o laudo na fila.'));
   const actions=dom('div',null,'actions');
   actions.append(button('Voltar',()=>showSchedule(view)),button('Salvar horário',async()=>{
     const selected=choices.filter(c=>c.checked).map(c=>Number(c.value));
@@ -1006,7 +1008,7 @@ async function showRunItems(run,view,cursors=['0']) {
     const rows=page.items.map(row=>{
       const status={ENVIADO:'Aceite simulado',FALHA:'Falha',IGNORADO:'Ignorado'}[row.estado]||'Na fila';
       const tone={ENVIADO:'ok',FALHA:'fail'}[row.estado]||'';
-      return [dom('strong',row.exame),row.item,scheduleBadge(status,tone),row.detalhe||'—'];
+      return [dom('strong',row.exame),orderName(row),scheduleBadge(status,tone),row.detalhe||'—'];
     });
     out.append(agendaTable('Pedidos da execução','agenda-items',['Exame','Pedido','Situação','Detalhe'],rows));
   }
