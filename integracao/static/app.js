@@ -441,7 +441,9 @@ async function tasyDetail(r) {
 function tasyReserveDialog(selected) {
   const out=show('Reservar exames do Tasy','Unidade '+unitName(unit())),grid=dom('div',null,'dialog-fields');
   const sequences=[...new Map(selected.map(r=>[r.sequenciaId,r])).values()];
-  const kind=field(grid,'Tipo de exame',$('tipo').selectedOptions[0]?.text);kind.readOnly=true;
+  const label=dom('label','Tipo de exame'),kind=dom('select');
+  options(kind,state.context.tiposTasy||state.context.tipos,'Selecione o tipo',$('tipo').value||3);
+  label.append(kind);grid.append(label);
   const items=sequences.map(r=>{
     const total=field(grid,'Total para prescrição '+r.pedido+' · sequência '+r.codigo,Math.max(1,r.totalExames||0),'number');
     total.min=Math.max(1,r.totalExames||0);total.max=100;total.step=1;
@@ -449,8 +451,9 @@ function tasyReserveDialog(selected) {
   });
   out.append(grid,dom('p','O total inclui os exames já vinculados. Somente os números que faltam serão gerados.'));
   out.append(dialogFooter(button('Confirmar reserva',async()=>{
+    if (!kind.value) throw new Error('Selecione o tipo de exame.');
     if (items.some(({total})=>!total.value || !total.checkValidity())) throw new Error('Confira a quantidade de cada sequência.');
-    const result=await api('api/tasy/'+source()+'/reservas','POST',{unidade:unit(),tipo:Number($('tipo').value),
+    const result=await api('api/tasy/'+source()+'/reservas','POST',{unidade:unit(),tipo:Number(kind.value),
       itens:items.map(({r,total})=>({sequencia:r.sequenciaId,paciente:r.noPaciente,quantidade:Number(total.value)}))});
     $('status').value='reservados';state.page=1;await finish('Exames vinculados: '+result.map(x=>x.exame).join(', '));
   },'primary')));

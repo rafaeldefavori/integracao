@@ -145,26 +145,32 @@ def reserve(c,origin,key,patient,unit,kind,total,user):
         WHERE No_Medico>0 AND Nome_Medico COLLATE Latin1_General_CI_AI=?""",r.medico).fetchval()
     if not doctor and cfg[2]:
         doctor=c.execute('SELECT No_Medico FROM dbo.T_Medicos WHERE No_Medico=?',cfg[2]).fetchval()
-    remaining=total-len(existing)
-    start,end=c.execute("""DECLARE @a int,@b int; EXEC dbo.Web_Integracao_AlocarFaixa @Prefixo=?,@Ano=?,@Quantidade=?,
-        @Inicio=@a OUTPUT,@Fim=@b OUTPUT; SELECT @a,@b""",prefix,yr,remaining).fetchone()
-    if not start or not end or end-start+1!=remaining or end>999999:
-        conflict("Faixa de numeração do IAP inválida.")
     try:
         payment=int(cfg[0] or 0)
     except (TypeError,ValueError):
         conflict("Confira a origem de pagamento do Sepaco.")
-    for n in range(start,end+1):
-        exam=f'{prefix}{yr%100:02}{n:0{6 if yr>=2027 else 5}d}'
-        if c.execute("SELECT 1 FROM dbo.T_Arq_Exames WITH(HOLDLOCK) WHERE Id_Exame=?",exam).fetchone():
-            conflict("A faixa alocada contém um exame arquivado.")
-        c.execute("""INSERT dbo.T_Exames(Id_Exame,No_Paciente,Data_Exame,No_Tipo_Exame,No_Medico,Tipo_Convenio,
-            Procedencia,Local_Entrega,unidade_reserva,Laudo_Pronto,Laudo_Liberado)
-            VALUES(?,?,COALESCE(?,GETDATE()),?,?,?,?,'Internet',?,0,0)""",exam,patient,r.dt_pedido,kind,doctor or 0,payment,cfg[1],unit)
-        c.execute("INSERT dbo.T_Exames_Anato(Id_Exame,Dados_Clinicos,Id_Relatorio) VALUES(?,?,9)",exam,r.clinica or '')
-        item=link(c,r,exam,user)
-        event(c,origin,item,exam,'RESERVA',unit,user)
-        existing.append(exam)
+    previous_end=0
+    while len(existing)<total:
+        remaining=total-len(existing)
+        start,end=c.execute("""DECLARE @a int,@b int; EXEC dbo.Web_Integracao_AlocarFaixa @Prefixo=?,@Ano=?,@Quantidade=?,
+            @Inicio=@a OUTPUT,@Fim=@b OUTPUT; SELECT @a,@b""",prefix,yr,remaining).fetchone()
+        if not start or not end or end-start+1!=remaining or end>999999:
+            conflict("Faixa de numeração do IAP inválida.")
+        if start<=previous_end:
+            conflict("O alocador de numeração retornou uma faixa repetida. Confira o contador do IAP.")
+        previous_end=end
+        for n in range(start,end+1):
+            exam=f'{prefix}{yr%100:02}{n:0{6 if yr>=2027 else 5}d}'
+            if c.execute("""SELECT 1 FROM dbo.T_Exames WITH(UPDLOCK,HOLDLOCK) WHERE Id_Exame=?
+                UNION ALL SELECT 1 FROM dbo.T_Arq_Exames WITH(UPDLOCK,HOLDLOCK) WHERE Id_Exame=?""",exam,exam).fetchone():
+                continue
+            c.execute("""INSERT dbo.T_Exames(Id_Exame,No_Paciente,Data_Exame,No_Tipo_Exame,No_Medico,Tipo_Convenio,
+                Procedencia,Local_Entrega,unidade_reserva,Laudo_Pronto,Laudo_Liberado)
+                VALUES(?,?,COALESCE(?,GETDATE()),?,?,?,?,'Internet',?,0,0)""",exam,patient,r.dt_pedido,kind,doctor or 0,payment,cfg[1],unit)
+            c.execute("INSERT dbo.T_Exames_Anato(Id_Exame,Dados_Clinicos,Id_Relatorio) VALUES(?,?,9)",exam,r.clinica or '')
+            item=link(c,r,exam,user)
+            event(c,origin,item,exam,'RESERVA',unit,user)
+            existing.append(exam)
     return sorted(existing)
 
 
