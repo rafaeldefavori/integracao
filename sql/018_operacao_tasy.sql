@@ -27,7 +27,12 @@ SELECT c.id_origem_int,slot.item AS id_item_pedido,p.ID AS sequencia_id,p.NR_PRE
     CONCAT(p.DS_MATERIAL_EXAME,CHAR(10),p.DS_DADO_CLINICO,CHAR(10),p.DS_OBSERVACAO) AS observacao_pedido,
     p.DT_PRESCRICAO AS dt_pedido,p.DT_RECEBIMENTO AS integrador_recebido_em,0 AS integrador_fuso_incerto,
     COALESCE(h.tasy_paciente,ident.paciente) AS vinculo,
-    CASE WHEN h.paciente_conferido>0 THEN 1 ELSE 0 END AS iap_conferido,slot.exame AS iap_id_exame,
+    CASE WHEN h.paciente_conferido>0 AND NOT EXISTS(
+        SELECT 1 FROM dbo.T_Tasy_Prescricoes sibling WHERE sibling.NR_PRESCRICAO=p.NR_PRESCRICAO
+            AND (ISNULL(LTRIM(RTRIM(sibling.NM_PACIENTE)),N'''') COLLATE Latin1_General_CI_AI
+                     <>ISNULL(LTRIM(RTRIM(p.NM_PACIENTE)),N'''') COLLATE Latin1_General_CI_AI
+              OR ISNULL(CONVERT(char(8),sibling.DT_NASCIMENTO,112),'''')<>ISNULL(CONVERT(char(8),p.DT_NASCIMENTO,112),'''')))
+        THEN 1 ELSE 0 END AS iap_conferido,slot.exame AS iap_id_exame,
     CASE WHEN LEN(p.NR_PRONTUARIO) BETWEEN 1 AND 18 AND p.NR_PRONTUARIO NOT LIKE ''%[^0-9]%''
         THEN CONVERT(bigint,p.NR_PRONTUARIO) END AS prontuario,
     CASE WHEN p.CANCELADO=1 THEN ''CANCELADO'' WHEN l.id IS NOT NULL THEN ''OK''

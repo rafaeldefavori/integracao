@@ -833,6 +833,10 @@ async function orderCancelDialog(rows,whole=false) {
     if (!reason.value.trim()) throw new Error('Informe o motivo do cancelamento.');
     const result=await api('api/pedidos/cancelar','POST',{origem:source(),
       pedidos:rows.map(r=>({item:r.item,exame:r.exame||null})),motivo:reason.value.trim()});
+    if (isTasy()) {
+      await finish(new Set(rows.map(r=>r.sequenciaId)).size+' sequência(s) cancelada(s).');
+      return;
+    }
     await finish(result.cancelados+(isUnimed()?' item(ns) cancelado(s).':' pedido(s) cancelado(s).')+(result.jaCancelados?' Já cancelados: '+result.jaCancelados+'.':''));
   },'danger');
   out.append(label,dialogFooter(confirm));

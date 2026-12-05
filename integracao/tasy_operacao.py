@@ -1,6 +1,4 @@
 """Operações locais nas prescrições do Sepaco. Cada vínculo do Delphi representa um exame."""
-from datetime import date
-
 from . import operations, paciente_importacao, pacientes
 from .db import conflict, event, lock_source, one, records, unit_ok
 
@@ -22,6 +20,11 @@ def header(c,origin,pedido,user):
 
 def auto_patient(c,origin,pedido,user,policy):
     if not any(policy) or c.execute("SELECT 1 FROM dbo.IntegradorPacienteImportacao WHERE origem=? AND pedido=?",origin,pedido).fetchone():
+        return
+    if c.execute("""SELECT 1 FROM dbo.T_Tasy_Prescricoes WHERE NR_PRESCRICAO=? GROUP BY NR_PRESCRICAO
+            HAVING COUNT(DISTINCT ISNULL(LTRIM(RTRIM(NM_PACIENTE)),N'') COLLATE Latin1_General_CI_AI)>1
+                OR COUNT(DISTINCT ISNULL(CONVERT(char(8),DT_NASCIMENTO,112),''))>1""",pedido).fetchone():
+        paciente_importacao.record(c,origin,pedido,None,False,False,"As sequências têm identificações divergentes. Confira a prescrição no Tasy.",user)
         return
     r=header(c,origin,pedido,user)
     if c.execute("SELECT tasy_paciente FROM dbo.IntegradorPedido WHERE origem=? AND pedido=?",origin,pedido).fetchval():
@@ -165,8 +168,8 @@ def reserve(c,origin,key,patient,unit,kind,total,user):
                 UNION ALL SELECT 1 FROM dbo.T_Arq_Exames WITH(UPDLOCK,HOLDLOCK) WHERE Id_Exame=?""",exam,exam).fetchone():
                 continue
             c.execute("""INSERT dbo.T_Exames(Id_Exame,No_Paciente,Data_Exame,No_Tipo_Exame,No_Medico,Tipo_Convenio,
-                Procedencia,Local_Entrega,unidade_reserva,Laudo_Pronto,Laudo_Liberado)
-                VALUES(?,?,COALESCE(?,GETDATE()),?,?,?,?,'Internet',?,0,0)""",exam,patient,r.dt_pedido,kind,doctor or 0,payment,cfg[1],unit)
+                Procedencia,Local_Entrega,unidade_reserva,Data_Entrada,Laudo_Pronto,Laudo_Liberado)
+                VALUES(?,?,COALESCE(?,GETDATE()),?,?,?,?,'Internet',?,NULL,0,0)""",exam,patient,r.dt_pedido,kind,doctor or 0,payment,cfg[1],unit)
             c.execute("INSERT dbo.T_Exames_Anato(Id_Exame,Dados_Clinicos,Id_Relatorio) VALUES(?,?,9)",exam,r.clinica or '')
             item=link(c,r,exam,user)
             event(c,origin,item,exam,'RESERVA',unit,user)
