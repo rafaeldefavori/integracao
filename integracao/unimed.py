@@ -143,16 +143,19 @@ def persist(c,origin,receipt,user,marker,received,raw):
         check,create=paciente_importacao.policy(c,origin)
         if check or create:
             current=order(c,origin,receipt)[0] or 0
-            # Um recebimento adotado do Delphi pode ter vínculo ou exame previamente trabalhado.
-            worked=old and (current or c.execute("""SELECT TOP(1) 1 FROM dbo.IntegradorFilaUnimed
+            # Um vínculo anterior só pode ser conferido se a mesma pessoa for identificada.
+            worked=old and c.execute("""SELECT TOP(1) 1 FROM dbo.IntegradorFilaUnimed
                 WHERE id_origem_int=? AND pedido=? AND (iap_status IS NOT NULL OR iap_id_exame IS NOT NULL)""",
-                origin,receipt).fetchone())
+                origin,receipt).fetchone()
             if not worked:
                 patient,new,reason=paciente_importacao.identify(c,dict(nm_paciente=data["paciente"],dt_nascimento=birth,
-                    cpf=data.get("nrCpf"),sexo=data.get("sexo"),celular=data.get("telefone")),create,user)
+                    cpf=data.get("nrCpf"),sexo=data.get("sexo"),celular=data.get("telefone")),create and not current,user)
+                if current and patient!=current:
+                    patient=None
+                    reason="Confira a identificação do paciente já vinculado no integrador legado."
                 checked=bool(check and patient)
                 if checked:
-                    confirm(c,origin,receipt,0,patient,reason,user)
+                    confirm(c,origin,receipt,current,patient,reason,user)
                 elif new:
                     c.execute("EXEC dbo.Unimed_VincularPaciente @Id=?,@Anterior=0,@Paciente=?,@Usuario=?",receipt,patient,user)
                 paciente_importacao.record(c,origin,receipt,patient,new,checked,reason,user)

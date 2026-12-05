@@ -393,6 +393,7 @@ function orderRow(r) {
   const badge = state.remote ? 'Na origem' : r.enviado ? (simulatedDelivery ? 'Entrega simulada' : 'Enviado') : delivery || (r.statusEnvio==='CANCELADO'?'Cancelado':r.statusEnvio) || (r.laudoDisponivel ? 'Laudo liberado' : '') || (r.exame ? 'Reservado' : r.conferido ? 'Conferido' : 'A conferir');
   status.append(dom('span',badge,'tag '+(r.statusEnvio==='CANCELADO'?'fail':r.conferido || r.exame?'ok':'warn')));
   if (!state.remote) status.append(dom('small',identified(r) ? 'Paciente IAP #'+r.noPaciente : Number(r.correspondencias)>1 ? 'Possíveis cadastros' : 'Paciente a identificar'));
+  if (r.revisaoPaciente) status.append(dom('small',r.revisaoPaciente));
   if (r.exame) status.append(dom('strong',r.exame),dom('small',r.etiquetaImpressaEm?'Etiqueta impressa':
     r.etiquetaLotePendente?'Etiqueta a confirmar':'Etiqueta a imprimir'));
   const last = dom('td'), actions = dom('div',null,'row-actions');
@@ -500,6 +501,7 @@ async function details(r) {
   const out=show(r.paciente || 'Pedido', 'Pedido '+orderName(r)+' · '+$('origem').selectedOptions[0].text);
   out.append(fields([[isUnimed()?'Recebimento na FastAPI':'Data do pedido no Salutem',day(r.data)],['Importação no IAP',received(r,state.remote)],['Procedimento',r.procedimento],['Nascimento',day(r.nascimento)],['Médico',r.medico],['Nº do exame',r.exame]]));
   if (r.pacienteNovo) out.append(dom('span','Novo · cadastrado na importação','tag ok'));
+  if (r.revisaoPaciente) out.append(dom('p',r.revisaoPaciente));
   if (r.clinica) out.append(dom('h3','Dados clínicos'),dom('p',r.clinica,'notes'));
   if (state.remote) return;
   if (r.motivoCancelamento) out.append(dom('h3','Cancelamento do pedido'),

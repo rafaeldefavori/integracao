@@ -255,6 +255,10 @@ class SQLTests(unittest.TestCase):
         with transaction() as c:
             c.execute("""INSERT t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo)
                 VALUES(141,'AME CI A','Salutem',1),(142,'AME CI B','Salutem',1),(143,'Unimed Piracicaba','MV',1)""")
+        def deactivate_fixtures():
+            with transaction() as c:
+                c.execute('UPDATE t_config_integracoes SET ativo=0 WHERE id_origem_int IN (141,142,143)')
+        self.addCleanup(deactivate_fixtures)
         cfg=main.settings('operador')
         self.assertFalse(next(o for o in cfg['origens'] if o['id']==141)['cadastrar'])
         with self.assertRaises(HTTPException):
@@ -295,7 +299,9 @@ class SQLTests(unittest.TestCase):
         add(141,30005,'Ágata Hortênsias','')
         self.assertFalse(row(141,30005)['pacienteNovo'])
         add(142,30006,doc='98712365401')
-        self.assertFalse(row(142,30006)['conferido'])
+        review=row(142,30006)
+        self.assertFalse(review['conferido'])
+        self.assertIn('divergentes',review['revisaoPaciente'])
         policy(141,True,True)
         add(141,key)
         self.assertFalse(row(141,key)['conferido'])

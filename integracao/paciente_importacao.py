@@ -85,6 +85,10 @@ def identify(c, data, create, user):
         return None,False,"Confira os dados para o cadastro do paciente."
     number=insert_if_absent(c,name,birth,gender,cpf,phone,user)
     if number is None:
+        # Outra importação pode ter criado a pessoa enquanto aguardávamos a trava.
+        patient,_,reason=identify(c,data,False,user)
+        if patient:
+            return patient,False,reason
         return None,False,"Já existe um cadastro com esses dados. Confira a identificação."
     return number,True,"Novo paciente cadastrado na importação."
 

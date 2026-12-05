@@ -255,7 +255,9 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor):
         CONVERT(nvarchar(max),p.observacao_pedido) AS clinica,NULLIF(LTRIM(RTRIM(p.iap_id_exame)),'') AS exame,
         COALESCE(v.NoPaciente,CASE WHEN ident.total=1 THEN ident.NoPaciente END) AS noPaciente,
         CASE WHEN v.NoPaciente IS NOT NULL THEN 1 ELSE ident.total END AS correspondencias,
-        CASE WHEN auto.novo=1 AND auto.paciente=v.NoPaciente THEN 1 ELSE 0 END AS pacienteNovo,
+        CASE WHEN pi.novo=1 AND pi.paciente=v.NoPaciente THEN 1 ELSE 0 END AS pacienteNovo,
+        CASE WHEN pi.paciente IS NULL AND v.NoPaciente IS NULL AND ISNULL(p.iap_conferido,0)=0
+             THEN pi.detalhe END AS revisaoPaciente,
         CASE WHEN p.iap_entregue=1 OR p.iap_data_entrega IS NOT NULL THEN 1 ELSE 0 END AS enviado,
         ultima.solicitada AS etiquetaSolicitadaEm,ultima.usuario AS etiquetaSolicitadaPor,
         ultima.reimpressao AS etiquetaReimpressao,ultima.motivo_reimpressao AS etiquetaMotivo,
@@ -272,8 +274,8 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor):
           FROM dbo.IntegradorEtiqueta et
           WHERE {label_match} ORDER BY et.solicitada DESC,et.lote DESC) ultima
       {printed_join}
-      LEFT JOIN dbo.IntegradorPacienteImportacao auto ON auto.origem=k.id_origem_int
-          AND auto.pedido={("p.pedido" if mv else "p.id_item_pedido")}
+      LEFT JOIN dbo.IntegradorPacienteImportacao pi ON pi.origem=k.id_origem_int
+          AND pi.pedido={("p.pedido" if mv else "p.id_item_pedido")}
       LEFT JOIN dbo.IntegradorPedidoCancelado cancelado ON cancelado.origem=k.id_origem_int AND cancelado.item=k.id_item_pedido
       OUTER APPLY (SELECT TOP (1) id,estado,simulado FROM dbo.IntegradorEnvioSalutem WHERE origem=p.id_origem_int
         AND item=p.id_item_pedido AND exame=p.iap_id_exame ORDER BY id DESC) l ORDER BY k.linha"""
