@@ -342,14 +342,15 @@ class SQLTests(unittest.TestCase):
             for i in range(4):
                 c.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,dt_nascimento,
                     iap_conferido,nm_medico,observacao_pedido) VALUES(7,?,'Paciente Teste','20000101',1,N'Médico Teste',N'Clínica do pedido')""",28101+i)
-            for n,pat in [(1,13),(2,0),(3,13),(4,13),(5,13),(6,13)]:
+            for n,pat in [(1,13),(2,0),(3,13),(4,13),(5,13),(6,13),(7,0)]:
                 c.execute("""INSERT T_Exames(Id_Exame,No_Paciente,No_Medico,Tipo_Convenio,Data_Exame,No_Tipo_Exame,
                           unidade_reserva,Procedencia) VALUES(?,?,0,17,'20261201',3,1,'Prévia')""",'B268810'+str(n),pat)
             c.execute("UPDATE T_Exames SET Id_Exame=N'B2688101 ',No_Medico=23 WHERE Id_Exame='B2688101'")
             c.execute("INSERT T_Arq_Exames(Id_Exame,No_Paciente) VALUES('B2688199',13),('B2688198',0)")
-            c.execute("UPDATE T_Exames SET Data_Saida=GETDATE() WHERE Id_Exame='B2688103'")
+            c.execute("""UPDATE T_Exames SET Data_Saida='20261203',Laudo_Liberado=1
+                WHERE Id_Exame IN ('B2688101','B2688103','B2688104','B2688107')""")
             c.execute("INSERT T_Tasy_Exames_Vinculo(ID_EXAME) VALUES('B2688104')")
-            c.execute("INSERT T_Exames_Anato(Id_Exame,Dados_Clinicos) VALUES('B2688101',N'Ficha existente')")
+            c.execute("INSERT T_Exames_Anato(Id_Exame,Dados_Clinicos,Diagnostico) VALUES('B2688101',N'Ficha existente',N'Laudo de teste')")
             c.execute("INSERT T_Blocos(ID_EXAME) VALUES('B2688101')")
             data=dict(atendimento=18,paciente='Paciente Teste',dtNascimento='2000-01-01',
                       naturezaMaterial='Material clínico',itens=[dict(codigoPai=880001,codigo=i,descricao='Material '+str(i))
@@ -375,15 +376,19 @@ class SQLTests(unittest.TestCase):
         self.assertIn('B2688101',search(7,28101,'B26881'))
         self.assertNotIn('B2688102',search(7,28101,'B26881'))
         self.assertEqual(search(7,28101,'b2688102'),{'B2688102'})
-        self.assertFalse(search(7,28101,'B2688103') or search(7,28101,'B2688104'))
+        result=main.existing_exams(7,28101,13,'operador','B2688103')
+        self.assertEqual([(r['exame'],r['dataSaida'].isoformat()) for r in result['items']],[('B2688103','2026-12-03')])
+        self.assertFalse(search(7,28101,'B2688104'))
         self.assertIn('B2688101',search(185,items[0]))
         self.assertEqual(search(185,items[0],'2688101'),{'B2688101'})
         self.assertFalse(search(185,items[0],'2688102'))  # Ficha 0 requer a letra e o número completo.
-        for number,reason in [('B2688103','saída'),('2688104','Tasy'),('2688199','arquivado')]:
+        for number,reason in [('B2688107','reservada'),('2688104','Tasy'),('2688199','arquivado')]:
             result=main.existing_exams(185,items[0],13,'operador',number)
             self.assertEqual(result['items'],[])
             self.assertIn(reason,result['indisponiveis'][0]['motivo'])
         self.assertEqual(main.existing_exams(185,items[0],13,'operador','B2688198')['indisponiveis'],[])
+        with self.assertRaises(HTTPException):
+            main.associate_exam(body(185,items[0],'B2688107',True),'operador')
         own=body(7,28101,'B2688101')
         with self.assertRaises(HTTPException):
             main.associate_exam(own.model_copy(update={'paciente':14}),'operador')
@@ -393,9 +398,10 @@ class SQLTests(unittest.TestCase):
             main.associate_exam(body(185,items[0],own.exame),'operador')
         detach(own)
         with transaction() as c:
-            self.assertEqual(tuple(c.execute("""SELECT No_Paciente,unidade_reserva,CONVERT(nvarchar(100),Dados_Clinicos)
+            self.assertEqual(tuple(c.execute("""SELECT No_Paciente,unidade_reserva,CONVERT(nvarchar(100),Dados_Clinicos),
+                CONVERT(char(10),Data_Saida,23),Laudo_Liberado,CONVERT(nvarchar(100),Diagnostico)
                 FROM T_Exames e JOIN T_Exames_Anato a ON a.Id_Exame=e.Id_Exame WHERE e.Id_Exame=?""",own.exame).fetchone()),
-                             (13,1,'Ficha existente'))
+                             (13,1,'Ficha existente','2026-12-03',True,'Laudo de teste'))
         mv_own=body(185,items[2],own.exame)
         main.associate_exam(mv_own,'operador')
         with transaction() as c:

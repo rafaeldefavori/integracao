@@ -568,7 +568,7 @@ async function existingExamDialog(r) {
   search.maxLength=9;
   const submit=dom('button','Pesquisar'); submit.type='submit'; form.append(submit);
   const results=dom('div'); results.setAttribute('aria-live','polite');
-  out.append(form,dom('p','Os exames em aberto deste paciente aparecem abaixo. Pesquise com ou sem a letra inicial. Para uma ficha do paciente 0 (Reservado), informe o código completo com a letra.','muted'),results);
+  out.append(form,dom('p','Pesquise com ou sem a letra inicial. Para uma ficha do paciente 0 (Reservado), informe o código completo com a letra.','muted'),results);
   async function list(before) {
     const value=search.value.trim().toUpperCase();
     if (!/^[A-Z0-9]{0,9}$/.test(value)) throw new Error('Confira o número do exame.');
@@ -579,11 +579,12 @@ async function existingExamDialog(r) {
     for (const exam of data.items) {
       const line=dom('div',null,'section');
       line.append(dom('strong',exam.exame+(exam.reservado?' · Reservado':'')),
-        dom('small',[day(exam.data),exam.tipo,exam.medico].filter(Boolean).join(' · '),'muted'));
+        dom('small',[day(exam.data),exam.tipo,exam.medico,exam.dataSaida?'Saída em '+day(exam.dataSaida):null].filter(Boolean).join(' · '),'muted'));
       line.append(button('Selecionar '+exam.exame,()=>{
         const panel=show('Confirmar associação','Pedido '+orderName(r));
         panel.append(fields([['Exame',exam.exame],['Paciente',r.paciente],['Cadastro IAP',r.noPaciente],
-          ['Material',r.procedimento],['Unidade de trabalho',unitName(workUnit)]]));
+          ['Material',r.procedimento],['Unidade de trabalho',unitName(workUnit)],
+          ...(exam.dataSaida?[['Data de saída',day(exam.dataSaida)]]:[])]));
         panel.append(dom('p',exam.reservado?'A ficha do paciente 0 (Reservado) será preenchida com o paciente conferido e os dados deste pedido.':
           'O exame já pertence a este paciente. Será criado o vínculo com este item.'));
         panel.append(dialogFooter(button('Voltar',()=>existingExamDialog(r)),button('Confirmar associação',async()=>{
@@ -598,7 +599,7 @@ async function existingExamDialog(r) {
     }
     if (!data.items.length && !data.indisponiveis?.length) {
       results.append(dom('p',value?'Nenhum exame disponível com esse número para o cadastro IAP #'+r.noPaciente+'.':
-        'Nenhum exame em aberto disponível para o cadastro IAP #'+r.noPaciente+'.'));
+        'Nenhum exame disponível para o cadastro IAP #'+r.noPaciente+'.'));
     }
     if (data.proxima) results.append(button('Próximos exames',()=>list(data.items.at(-1).exame)));
   }
