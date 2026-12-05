@@ -103,6 +103,8 @@ ORIGENS_CADASTRADAS = """
         CASE
           WHEN s.nome=N'UNIMED PIRACICABA' AND s.sistema IN (N'MV',N'MYSQL',N'')
             THEN CASE WHEN c.ativo=1 THEN 'unimed' ELSE 'unimed_inativa' END
+          WHEN s.nome LIKE N'%SEPACO%' AND (s.sistema LIKE N'%TASY%' OR s.sistema=N'')
+            THEN CASE WHEN c.ativo=1 THEN 'tasy' ELSE 'tasy_inativa' END
           WHEN s.sistema LIKE N'%TASY%' OR s.sistema LIKE N'MV%' OR s.sistema LIKE N'%MYSQL%'
             OR s.sistema LIKE N'%MANUAL%' OR s.nome LIKE N'%UNIMED PIRACICABA%'
             OR s.nome LIKE N'%ALBERT SABIN%' OR s.nome LIKE N'%SEPACO%' OR s.nome LIKE N'%TASY%'
@@ -130,7 +132,7 @@ ORIGENS = ORIGENS_CADASTRADAS + """
 """
 
 
-def origin_ok(c, origin, *, consulta=False, unimed=False):
+def origin_ok(c, origin, *, consulta=False, unimed=False, tasy=False):
     row = c.execute(ORIGENS_CADASTRADAS + " AND c.id_origem_int=?", origin).fetchone()
     if not row:
         if c.execute("SELECT TOP (1) 1 FROM dbo.t_pedidos_ame2 WHERE id_origem_int=?", origin).fetchone():
@@ -140,7 +142,9 @@ def origin_ok(c, origin, *, consulta=False, unimed=False):
         raise HTTPException(404, "Origem não localizada no cadastro ou nos pedidos AME.")
     if unimed and (row.situacao == "unimed" or (consulta and row.situacao == "unimed_inativa")):
         return row.situacao
-    if row.situacao in ("outro", "unimed", "unimed_inativa"):
+    if tasy and (row.situacao == "tasy" or (consulta and row.situacao == "tasy_inativa")):
+        return row.situacao
+    if row.situacao in ("outro", "unimed", "unimed_inativa", "tasy", "tasy_inativa"):
         raise HTTPException(409, "Esta origem utiliza outra integração.")
     if not consulta and row.situacao != "salutem":
         raise HTTPException(409, "A origem está disponível apenas para consultar os pedidos já importados.")

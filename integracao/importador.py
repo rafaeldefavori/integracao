@@ -8,7 +8,7 @@ from threading import Event
 
 from fastapi import HTTPException
 
-from . import agenda, agenda_importacao, paciente_importacao, unimed
+from . import agenda, agenda_importacao, paciente_importacao, unimed, tasy
 from .db import origin_ok, transaction
 
 # Mesmas colunas do SalutemWorkflowRepository.ImportAsync do IAP Web.
@@ -235,9 +235,11 @@ def manual_import(c,origin,ids,user):
 
 def import_orders(run):
     with transaction() as c:
-        mv=origin_ok(c,run.origem,unimed=True)=="unimed"
-        cfg=unimed.config(c,run.origem) if mv else None
-    if mv:
+        system=origin_ok(c,run.origem,unimed=True,tasy=True)
+        cfg=unimed.config(c,run.origem) if system=="unimed" else None
+    if system=="tasy":
+        return tasy.import_run(run)
+    if system=="unimed":
         return import_unimed(run,cfg)
     with salutem_source(run.origem) as (pg,cols):
         # Cada consulta percorre os itens pendentes independentemente da data do pedido.
@@ -277,7 +279,7 @@ def tick(now=None):
             logging.error("Falha na importação %s, origem %s (%s)",run.id,run.origem,type(exc).__name__)
             error="Falha ao consultar a origem ou gravar na homologação. Confira a conexão e o esquema da origem."
         with transaction() as c:
-            c.execute("UPDATE dbo.IntegradorImportacaoExecucao SET fim=SYSUTCDATETIME(),erro=? WHERE id=?",error,run.id)
+            c.execute("UPDATE dbo.IntegradorImportacaoExecucao SET fim=COALESCE(fim,SYSUTCDATETIME()),erro=? WHERE id=?",error,run.id)
         return True
 
 

@@ -2,6 +2,21 @@
 
 Aplicação web de entrada de material em `/integracao/`. Na fila Salutem o operador escolhe a unidade IAP e a origem, consulta os pedidos externos, importa, identifica o paciente, confere, reserva exames em lote, registra a entrada física e a execução, imprime etiquetas e consulta o histórico.
 
+## Tasy do Hospital Sepaco
+
+Selecione a unidade de trabalho e a origem **Hospital Sepaco**. A fila lê as prescrições já importadas pelo Delphi em `dbo.T_Tasy_Prescricoes` e os números de exame em `dbo.T_Tasy_Exames_Vinculo`. A pesquisa aceita o início do nome, o número da prescrição, o atendimento ou o número do exame. Os filtros selecionam prescrições que tenham pelo menos um item na situação escolhida e mostram todas as sequências da prescrição.
+
+Em `EXAMES2026.dbo.t_config_integracoes`, use um cadastro com `NOME_INTEGRACAO` contendo **Sepaco**, `NOME_SISTEMA` igual a **Tasy** e `ativo=1`. As duas tabelas legadas do Delphi são compartilhadas com a aplicação e precisam existir na homologação.
+
+| Campo do cadastro | Valor usado na consulta |
+|---|---|
+| `ENDPOINT_LISTAGEM` | Endereço HTTPS do serviço SOAP usado pelo Delphi |
+| `ENDPOINT_LOGIN` | Usuário do serviço (`nmUsuario`) |
+| `ENDPOINT_SENHA` | Senha do serviço (`dsSenha`) |
+| `BANCO_USER` | Usuário Tasy informado como `nmUsuarioBanco` |
+
+**Executar agora** coloca uma consulta `obterListaExamesPendentes` na fila de importação. Veja o resultado em **Agendador de importação → Últimas execuções**. Cada par de prescrição e sequência é gravado uma única vez. Nas consultas seguintes, os itens existentes recebem a data da última consulta. Para ativar a rotina, abra **Programação → Hospital Sepaco → Configurar** e escolha intervalo, horários fixos ou ambos, no fuso de São Paulo.
+
 ## Instalação no host do IAP Web
 
 O IAP Web de homologação precisa estar funcionando em HTTPS, com as rotas `/api/auth/` e `/api/integracoes/salutem/` e suas operações habilitadas. O serviço usa o cookie oficial `__Host-iap-session`. O formulário envia o login diretamente ao IAP Web com o token antifalsificação. O serviço revalida a sessão em cada chamada. O frontend e o IAP Web devem compartilhar a mesma origem HTTPS.

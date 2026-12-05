@@ -12,8 +12,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import labels, operations, pacientes, laudos, agenda, agenda_importacao, unimed, importador
-from .db import ORIGENS, access, conflict, lock_source, origin_ok, queue_table, records, transaction
+from . import labels, operations, pacientes, laudos, agenda, agenda_importacao, unimed, importador, tasy
+from .db import ORIGENS, ORIGENS_CADASTRADAS, access, conflict, lock_source, origin_ok, queue_table, records, transaction
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 assets = Path(__file__).with_name("static")
@@ -704,6 +704,16 @@ def import_now(origem: Positive,user: User):
 def import_items(run: Item,user: User,depois: int=Query(0,ge=0)):
     with transaction() as c:
         access(c,user)
+        sepaco=c.execute("SELECT e.origem FROM dbo.IntegradorImportacaoExecucao e JOIN ("+ORIGENS_CADASTRADAS+
+                         ") o ON o.id=e.origem WHERE e.id=? AND o.situacao IN ('tasy','tasy_inativa')",run).fetchone()
+        if sepaco:
+            tasy.check_origin(c,sepaco.origem)
+            rows=records(c.execute("""SELECT TOP(51) CONVERT(varchar(20),i.item) AS item,i.erro,
+                CONVERT(varchar(20),p.NR_PRESCRICAO) AS prescricao,p.NR_SEQUENCIA AS sequencia,
+                p.DT_PRESCRICAO AS data,p.DT_RECEBIMENTO AS importadoEm
+                FROM dbo.IntegradorImportacaoItem i LEFT JOIN dbo.T_Tasy_Prescricoes p ON p.ID=i.item
+                WHERE i.execucao=? AND i.item>? ORDER BY i.item""",run,depois))
+            return {"items":rows[:50],"proxima":len(rows)>50}
         rows=records(c.execute("""SELECT TOP(51) CONVERT(varchar(20),i.item) AS item,i.erro,COALESCE(p.dt_pedido,CONVERT(date,(mv.recebido_utc AT TIME ZONE 'UTC') AT TIME ZONE 'E. South America Standard Time')) AS data,
             COALESCE(p.integrador_recebido_em,CONVERT(datetime2,(mv.importado_utc AT TIME ZONE 'UTC') AT TIME ZONE 'E. South America Standard Time')) AS importadoEm,p.integrador_fuso_incerto AS fusoIncerto
             FROM dbo.IntegradorImportacaoItem i JOIN dbo.IntegradorImportacaoExecucao e ON e.id=i.execucao
@@ -711,6 +721,14 @@ def import_items(run: Item,user: User,depois: int=Query(0,ge=0)):
             LEFT JOIN dbo.IntegradorPedido mv ON mv.origem=e.origem AND mv.pedido=i.item
             WHERE i.execucao=? AND i.item>? ORDER BY i.item""",run,depois))
         return {"items":rows[:50],"proxima":len(rows)>50}
+
+
+@app.get('/api/tasy/{origem}/prescricoes')
+def tasy_orders(origem: Positive, user: User, antes: Item | None=None, busca: str=Query('',max_length=80),
+                status: Literal['todos','pendentes','reservados','cancelados']='todos'):
+    with transaction() as c:
+        access(c,user)
+        return tasy.list_orders(c,origem,busca.strip(),antes,status)
 
 
 class UnimedPatient(BaseModel, extra='forbid'):

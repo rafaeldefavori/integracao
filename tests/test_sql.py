@@ -1217,3 +1217,55 @@ class SQLTests(unittest.TestCase):
             c.execute('UPDATE t_config_integracoes SET ativo=0 WHERE id_origem_int=85')
         with self.assertRaises(HTTPException): main.unimed_import(85,541,'operador')
         self.assertEqual(len(main.unimed_orders(85,'operador',None,'','todos')['items']),2)
+
+    def test_z_tasy_sepaco_importacao_e_vinculos(self):
+        from integracao import tasy, agenda_importacao, importador
+        from test_tasy import fixture, soap
+        with transaction() as c:
+            cols=[]
+            for name in tasy.FIELDS:
+                kind='bigint' if name in tasy.NUMBERS else 'datetime2' if name.startswith('DT_') else 'nvarchar(200)'
+                cols.append(name+' '+kind)
+            c.execute(f"""CREATE TABLE dbo.T_Tasy_Prescricoes(ID bigint IDENTITY PRIMARY KEY,
+                {','.join(cols)}, ID_EXAME nvarchar(9), XML_REGISTRO nvarchar(max) NOT NULL,
+                DT_RECEBIMENTO datetime2 DEFAULT SYSDATETIME(),USUARIO_RECEBIMENTO varchar(100),
+                CANCELADO bit DEFAULT 0, DT_ULTIMA_CONSULTA datetime2, UNIQUE(NR_PRESCRICAO,NR_SEQUENCIA))""")
+            c.execute("""ALTER TABLE dbo.T_Tasy_Exames_Vinculo ADD ID_TASY_PRESCRICAO bigint,
+                NR_PRESCRICAO bigint,NR_SEQUENCIA int,STATUS_ENVIO varchar(20)""")
+            c.execute("""INSERT t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo,
+                ENDPOINT_LISTAGEM,ENDPOINT_LOGIN,ENDPOINT_SENHA,BANCO_USER)
+                VALUES(96,'Hospital Sepaco','Tasy',1,'https://sepaco.invalid','ci','teste','leitor')""")
+            old=c.execute("""INSERT T_Tasy_Prescricoes (NR_PRESCRICAO,NR_SEQUENCIA,ID_EXAME,NM_PACIENTE,XML_REGISTRO)
+                OUTPUT inserted.ID VALUES(5500,1,'B2688881',N'Paciente Fictício','<EXAME/>')""").fetchval()
+            c.execute("""INSERT T_Tasy_Exames_Vinculo (ID_EXAME,ID_TASY_PRESCRICAO,NR_PRESCRICAO,NR_SEQUENCIA,STATUS_ENVIO)
+                VALUES ('B2688881',?,5500,1,'ENVIADO'),('B2688882',NULL,5500,1,'PENDENTE')""",old)
+            agenda_importacao.save(c,agenda_importacao.Settings(origem=96,versao=0,ativo=True,intervalo=7,horarios=['16:15']),'operador')
+        def listing(search='',status='todos'):
+            return main.tasy_orders(96,'operador',None,search,status)['items']
+        def execute():
+            with transaction() as c:
+                runid=agenda_importacao.run_now(c,96,'operador')['id']
+                self.assertFalse(agenda_importacao.run_now(c,96,'operador')['nova'])
+                run=c.execute('SELECT id,origem,solicitante FROM IntegradorImportacaoExecucao WHERE id=?',runid).fetchone()
+            with patch.object(tasy,'read_pending',return_value=tasy.parse_response(soap(fixture()))) as remote:
+                importador.import_orders(run)
+                remote.assert_called_once_with(('https://sepaco.invalid','ci','teste','leitor'))
+            with transaction() as c:
+                counts=c.execute('SELECT novos,existentes FROM IntegradorImportacaoExecucao WHERE id=? AND fim IS NOT NULL',runid).fetchone()
+                return runid,tuple(counts)
+        self.assertEqual(len(listing('B2688882')[0]['itens'][0]['exames']),2)
+        run,first=execute()
+        self.assertEqual((first,execute()[1]),((1,1),(0,2)))
+        audit=main.import_items(run,'operador',0)['items'][0]
+        self.assertEqual((audit['prescricao'],audit['sequencia']),('5500',2))
+        for status in ('todos','pendentes','reservados'):
+            group=listing('5500',status)[0]
+            self.assertEqual([r['sequencia'] for r in group['itens']],[1,2])
+            self.assertEqual(group['itens'][0]['exames'],[dict(numero='B2688881',status='ENVIADO'),dict(numero='B2688882',status='PENDENTE')])
+        self.assertFalse(listing(status='cancelados'))
+        with transaction() as c:
+            self.assertEqual(c.execute('SELECT XML_REGISTRO FROM T_Tasy_Prescricoes WHERE ID=?',old).fetchval(),'<EXAME/>')
+            c.execute('UPDATE t_config_integracoes SET ativo=0 WHERE id_origem_int=96')
+        self.assertEqual(len(listing()),1)
+        with self.assertRaises(HTTPException): main.import_now(96,'operador')
+        with self.assertRaises(HTTPException): main.tasy_orders(7,'operador',None,'','todos')

@@ -60,7 +60,7 @@ def store_settings(c,body,user,now):
 
 def save(c,body,user):
     access(c,user,"agendar")
-    origin_ok(c,body.origem,consulta=not body.ativo,unimed=True)
+    origin_ok(c,body.origem,consulta=not body.ativo,unimed=True,tasy=True)
     queue_lock(c)
     store_settings(c,body,user,agenda.local_now())
 
@@ -92,7 +92,7 @@ def run_now(c,origin,user):
     rights=access(c,user)
     if not rights["agendar"]:
         access(c,user,"operar")
-    origin_ok(c,origin,unimed=True)
+    origin_ok(c,origin,unimed=True,tasy=True)
     queue_lock(c)
     return enqueue(c,origin,"AGORA",user,agenda.local_now())
 

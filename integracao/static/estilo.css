@@ -302,6 +302,8 @@ dialog.agenda-list[open] {
 
 .receipt-head th { padding: 6px 10px; border-top: 2px solid var(--ui-border-strong); background: var(--ui-sunken); text-transform: none; letter-spacing: normal; font-weight: 400; }
 .receipt-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; color: var(--ui-text); }
+.tasy-table { min-width: 740px; }
+.tasy-table .receipt-head th { position: static; white-space: normal; text-align: left; }
 .receipt-title strong { font-size: 14px; }
 .receipt-actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: 4px; }
 .receipt-head small, .receipt-clinical { display: block; color: var(--ui-muted); font-size: 12px; }
