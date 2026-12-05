@@ -130,13 +130,25 @@ def link(c,r,exam,user):
         OUTPUT inserted.ID VALUES(?,?,?,?,?,'PENDENTE')""",r.sequencia_id,r.pedido,r.codigo,exam,user).fetchval()*2+1
 
 
+def linked_exams(c,seq):
+    rows=c.execute("""SELECT v.ID_EXAME FROM dbo.T_Tasy_Exames_Vinculo v WITH(UPDLOCK,HOLDLOCK)
+        WHERE v.ID_TASY_PRESCRICAO=? OR (ISNULL(v.ID_TASY_PRESCRICAO,0)=0 AND v.NR_PRESCRICAO=? AND v.NR_SEQUENCIA=?)""",
+        seq.sequencia_id,seq.pedido,seq.codigo).fetchall()
+    exams=[x[0].strip() for x in rows]
+    if len(set(exams))!=len(exams):
+        conflict("Há números repetidos nos vínculos do Delphi.")
+    direct=c.execute("SELECT ID_EXAME FROM dbo.T_Tasy_Prescricoes WHERE ID=?",seq.sequencia_id).fetchval()
+    if direct and direct.strip() not in exams:
+        exams.append(direct.strip())
+    return sorted(exams)
+
+
 def reserve(c,origin,key,patient,unit,kind,total,user):
     r=sequence(c,origin,key,patient)
     unit_ok(c,unit)
     prefix=one(c.execute("""SELECT Prefixo_Codigo FROM dbo.T_Tipos_Exame WHERE No_Tipo_Exame=? AND Prefixo_Codigo LIKE '[A-Z]'""",kind),
                "Selecione o tipo de exame.")[0].strip()
-    existing=[v[0] for v in c.execute("""SELECT iap_id_exame FROM dbo.IntegradorFilaTasy WITH(HOLDLOCK)
-        WHERE id_origem_int=? AND sequencia_id=? AND iap_id_exame IS NOT NULL ORDER BY iap_id_exame""",origin,key)]
+    existing=linked_exams(c,r)
     if len(existing)>total:
         conflict("O total solicitado é menor que a quantidade já vinculada.")
     if len(existing)==total:
@@ -174,7 +186,10 @@ def reserve(c,origin,key,patient,unit,kind,total,user):
             item=link(c,r,exam,user)
             event(c,origin,item,exam,'RESERVA',unit,user)
             existing.append(exam)
-    return sorted(existing)
+    current=linked_exams(c,r)
+    if current!=sorted(existing) or len(current)!=total:
+        conflict("Os vínculos gravados no Delphi diferem da quantidade solicitada. A reserva foi revertida.")
+    return current
 
 
 def associate(c,origin,key,exam,patient,reserved,unit,user):
@@ -270,9 +285,9 @@ def cancel(c,origin,expected,reason,user):
         sequences.setdefault(row[0],set()).add(item)
     detached=0
     for key,items in sorted(sequences.items()):
-        sequence(c,origin,key)
+        seq=sequence(c,origin,key)
         current=c.execute("SELECT id_item_pedido,iap_id_exame FROM dbo.IntegradorFilaTasy WHERE id_origem_int=? AND sequencia_id=?",origin,key).fetchall()
-        if {r[0] for r in current}!=items:
+        if {r[0] for r in current}!=items or sorted(r[1].strip() for r in current if r[1])!=linked_exams(c,seq):
             conflict("Para cancelar a sequência, selecione todos os exames vinculados a ela.")
         for item,exam in current:
             if exam:

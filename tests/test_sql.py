@@ -1371,7 +1371,11 @@ class SQLTests(unittest.TestCase):
         other=main.ExistingExam(origem=96,item=keys[0],exame='B2699904',paciente=number,unidade=1,reservado=False)
         self.assertEqual(main.existing_exams(96,keys[0],number,user,'B2699904',None)['items'][0]['exame'],other.exame)
         main.associate_exam(other,user)
-        main.tasy_reserve(96,main.TasyBatch(itens=[dict(sequencia=keys[1],paciente=number,quantidade=2)],unidade=1,tipo=3),user)
+        batch=main.tasy_reserve(96,main.TasyBatch(itens=[dict(sequencia=keys[1],paciente=number,quantidade=2)],unidade=1,tipo=3),user)
+        with transaction() as c:
+            actual={row[0] for row in c.execute('SELECT ID_EXAME FROM T_Tasy_Exames_Vinculo WHERE ID_TASY_PRESCRICAO=?',keys[1])}
+            self.assertEqual(actual,{row['exame'] for row in batch})
+            self.assertEqual(len(actual),2,batch)
         selection=main.tasy_cancel_items(96,main.TasySelection(sequencias=keys),user)
         self.assertEqual(len({x['exame'] for x in selection}),3,selection)
         request=main.Cancelamento(origem=96,pedidos=[dict(item=x['item'],exame=x['exame']) for x in selection],motivo='Lote de teste')

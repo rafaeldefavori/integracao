@@ -19,6 +19,19 @@ IF COL_LENGTH('dbo.IntegradorAgendaAlteracao','tasy_modo') IS NULL
 -- O identificador ímpar representa um vínculo individual, inclusive os criados pelo Delphi.
 IF OBJECT_ID('dbo.T_Tasy_Prescricoes','U') IS NULL OR COL_LENGTH('dbo.T_Tasy_Exames_Vinculo','ID') IS NULL RETURN;
 EXEC(N'CREATE OR ALTER VIEW dbo.IntegradorFilaTasy AS
+WITH vinculos AS (
+    SELECT COALESCE(NULLIF(v.ID_TASY_PRESCRICAO,0),old.ID) AS sequencia_id,
+        v.ID*2+1 AS item,v.ID_EXAME AS exame,v.STATUS_ENVIO AS status,
+        v.DT_ETIQUETA_SOLICITADA AS solicitada,v.DT_ETIQUETA_IMPRESSA AS impresso,v.USUARIO_CONFIRMACAO_ETIQUETA AS operador
+    FROM dbo.T_Tasy_Exames_Vinculo v LEFT JOIN dbo.T_Tasy_Prescricoes old ON ISNULL(v.ID_TASY_PRESCRICAO,0)=0
+        AND old.NR_PRESCRICAO=v.NR_PRESCRICAO AND old.NR_SEQUENCIA=v.NR_SEQUENCIA
+), slots AS (
+    SELECT sequencia_id,item,exame,status,solicitada,impresso,operador FROM vinculos
+    UNION ALL
+    SELECT p.ID,p.ID*2,NULLIF(RTRIM(p.ID_EXAME),''''),NULL,NULL,NULL,NULL
+    FROM dbo.T_Tasy_Prescricoes p WHERE NOT EXISTS (SELECT 1 FROM vinculos v
+        WHERE v.sequencia_id=p.ID AND (NULLIF(RTRIM(p.ID_EXAME),'''') IS NULL OR v.exame=p.ID_EXAME))
+)
 SELECT c.id_origem_int,slot.item AS id_item_pedido,p.ID AS sequencia_id,p.NR_PRESCRICAO AS pedido,
     p.NR_SEQUENCIA AS codigo,p.ID AS codigo_pai,p.NR_ATENDIMENTO AS atendimento,
     p.NM_PACIENTE AS nm_paciente,p.DT_NASCIMENTO AS dt_nascimento,p.NR_CPF AS cpf,
@@ -42,17 +55,7 @@ SELECT c.id_origem_int,slot.item AS id_item_pedido,p.ID AS sequencia_id,p.NR_PRE
     slot.operador AS operador_impressao,p.MOTIVO_CANCELAMENTO AS motivo_legado
 FROM dbo.T_Tasy_Prescricoes p
 CROSS JOIN dbo.t_config_integracoes c
-CROSS APPLY (
-    SELECT v.ID*2+1 AS item,v.ID_EXAME AS exame,v.STATUS_ENVIO AS status,
-        v.DT_ETIQUETA_SOLICITADA AS solicitada,v.DT_ETIQUETA_IMPRESSA AS impresso,v.USUARIO_CONFIRMACAO_ETIQUETA AS operador
-    FROM dbo.T_Tasy_Exames_Vinculo v WHERE v.ID_TASY_PRESCRICAO=p.ID OR
-      (ISNULL(v.ID_TASY_PRESCRICAO,0)=0 AND v.NR_PRESCRICAO=p.NR_PRESCRICAO AND v.NR_SEQUENCIA=p.NR_SEQUENCIA)
-    UNION ALL
-    SELECT p.ID*2,NULLIF(RTRIM(p.ID_EXAME),''''),NULL,NULL,NULL,NULL
-    WHERE NOT EXISTS(SELECT 1 FROM dbo.T_Tasy_Exames_Vinculo v WHERE
-       (v.ID_TASY_PRESCRICAO=p.ID OR (ISNULL(v.ID_TASY_PRESCRICAO,0)=0 AND v.NR_PRESCRICAO=p.NR_PRESCRICAO
-           AND v.NR_SEQUENCIA=p.NR_SEQUENCIA)) AND (NULLIF(RTRIM(p.ID_EXAME),'''') IS NULL OR v.ID_EXAME=p.ID_EXAME))
-) slot
+JOIN slots slot ON slot.sequencia_id=p.ID
 LEFT JOIN dbo.IntegradorPedido h ON h.origem=c.id_origem_int AND h.pedido=p.NR_PRESCRICAO
 LEFT JOIN dbo.IntegradorPacienteImportacao ident ON ident.origem=c.id_origem_int AND ident.pedido=p.NR_PRESCRICAO
 OUTER APPLY (SELECT TOP(1) id,criado FROM dbo.IntegradorEnvioSalutem
