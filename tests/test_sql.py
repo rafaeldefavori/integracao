@@ -1373,9 +1373,11 @@ class SQLTests(unittest.TestCase):
         main.associate_exam(other,user)
         main.tasy_reserve(96,main.TasyBatch(itens=[dict(sequencia=keys[1],paciente=number,quantidade=2)],unidade=1,tipo=3),user)
         selection=main.tasy_cancel_items(96,main.TasySelection(sequencias=keys),user)
+        self.assertEqual(len({x['exame'] for x in selection}),3,selection)
         request=main.Cancelamento(origem=96,pedidos=[dict(item=x['item'],exame=x['exame']) for x in selection],motivo='Lote de teste')
-        self.assertEqual(main.cancel_orders(request,user)['cancelados'],3)
-        self.assertEqual(main.cancel_orders(request,user)['jaCancelados'],3)
+        result=main.cancel_orders(request,user)
+        self.assertEqual(result,dict(cancelados=2,jaCancelados=0,examesDesassociados=3))
+        self.assertEqual(main.cancel_orders(request,user)['jaCancelados'],2)
         self.assertEqual(len(main.orders(user,96,'cancelados','5502',1,None,None,None,'pedido',True)['items']),2)
         with transaction() as c:
             self.assertEqual(c.execute('SELECT No_Paciente FROM T_Exames WHERE Id_Exame=?',other.exame).fetchval(),number)

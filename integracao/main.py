@@ -501,7 +501,7 @@ def cancel_orders(body: Cancelamento, user: User):
         situation=origin_ok(c,body.origem,unimed=True,tasy=True)
         expected={r.item:r.exame for r in body.pedidos}
         if situation=="tasy":
-            total=tasy_operacao.cancel(c,body.origem,expected,body.motivo,user)
+            return tasy_operacao.cancel(c,body.origem,expected,body.motivo,user)
         else:
             total=operations.cancel_orders(c,body.origem,expected,body.motivo,user,mv=situation=="unimed")
     return {"cancelados":total, "jaCancelados":len(body.pedidos)-total}

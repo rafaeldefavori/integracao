@@ -252,32 +252,36 @@ def unlink(c,origin,item,exam,reason,user):
 def cancel(c,origin,expected,reason,user):
     lock_source(c,origin)
     sequences={}
+    canceled=set()
     for item,exam in expected.items():
         row=c.execute("SELECT sequencia_id,iap_id_exame,iap_status FROM dbo.IntegradorFilaTasy WHERE id_origem_int=? AND id_item_pedido=?",origin,item).fetchone()
         if row and row.iap_status=="CANCELADO":
-            continue
-        if not row and c.execute("""SELECT 1 FROM dbo.IntegradorTasyItemHistorico h JOIN dbo.T_Tasy_Prescricoes p ON p.ID=h.sequencia_id
-            WHERE h.origem=? AND h.item=? AND p.CANCELADO=1""",origin,item).fetchone():
+            canceled.add(row.sequencia_id)
             continue
         if not row:
-            conflict("A seleção mudou. Atualize a fila.")
+            old=c.execute("""SELECT h.sequencia_id FROM dbo.IntegradorTasyItemHistorico h JOIN dbo.T_Tasy_Prescricoes p ON p.ID=h.sequencia_id
+                WHERE h.origem=? AND h.item=? AND p.CANCELADO=1""",origin,item).fetchone()
+            if not old:
+                conflict("A seleção mudou. Atualize a fila.")
+            canceled.add(old.sequencia_id)
+            continue
         if row[1]!=exam:
             conflict("O exame vinculado mudou.")
         sequences.setdefault(row[0],set()).add(item)
-    count=0
+    detached=0
     for key,items in sorted(sequences.items()):
-        seq=sequence(c,origin,key)
+        sequence(c,origin,key)
         current=c.execute("SELECT id_item_pedido,iap_id_exame FROM dbo.IntegradorFilaTasy WHERE id_origem_int=? AND sequencia_id=?",origin,key).fetchall()
         if {r[0] for r in current}!=items:
             conflict("Para cancelar a sequência, selecione todos os exames vinculados a ela.")
         for item,exam in current:
             if exam:
                 unlink(c,origin,item,exam,reason,user)
+                detached+=1
         c.execute("""UPDATE dbo.T_Tasy_Prescricoes SET CANCELADO=1,DT_CANCELAMENTO=SYSDATETIME(),
             USUARIO_CANCELAMENTO=?,MOTIVO_CANCELAMENTO=? WHERE ID=?""",user,reason,key)
         c.execute("INSERT dbo.IntegradorPedidoCancelado(origem,item,exame,usuario,motivo) VALUES(?,?,NULL,?,?)",origin,key*2,user,reason)
-        count+=len(items)
-    return count
+    return dict(cancelados=len(sequences),jaCancelados=len(canceled),examesDesassociados=detached)
 
 
 def history(c,origin,item):
