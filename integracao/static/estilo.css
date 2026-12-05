@@ -250,6 +250,7 @@ dialog.agenda-list[open] {
 @media (max-width: 760px) {
   dialog.agenda-list[open] { width: 98vw; max-height: 95dvh; padding: 10px; }
   .agenda-toolbar { gap: 6px; }
+  .agenda-slots, .agenda-runs, .agenda-slots tbody, .agenda-runs tbody { display: block; width: 100%; }
   .agenda-slots thead, .agenda-runs thead {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
   }
@@ -260,9 +261,9 @@ dialog.agenda-list[open] {
   .agenda-slots tr { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .agenda-runs tr { grid-template-columns: repeat(4,minmax(0,1fr)); }
   .agenda-runs td:nth-child(-n+2) { grid-column: span 2; }
-  .agenda-runs td:nth-child(3) { grid-column: span 3; }
-  .agenda-runs td:last-child { grid-column: 4; grid-row: 2; }
-  .agenda-slots tbody td, .agenda-runs tbody td { padding: 0; border: 0; }
+  .agenda-runs td:nth-child(3) { grid-column: span 2; }
+  .agenda-runs td:last-child { grid-column: 3 / span 2; grid-row: 2; }
+  .agenda-slots tbody td, .agenda-runs tbody td { min-width: 0; padding: 0; border: 0; }
   .agenda-slots td:nth-child(n+3):not([data-label="Ações"])::before,
   .agenda-runs td:nth-child(n+4):nth-child(-n+7)::before {
     content: attr(data-label); display: block; color: var(--ui-muted); font-size: 11px;
@@ -272,6 +273,7 @@ dialog.agenda-list[open] {
   .agenda-runs :is(th,td):nth-child(n+4):nth-child(-n+7) { text-align: left; }
 }
 @media (max-width: 560px) {
+  .agenda-items, .agenda-items tbody { display: block; width: 100%; }
   .agenda-items thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .agenda-items tbody tr { display: grid; grid-template-columns: 1fr auto; align-items: start; padding: 7px 9px; border-bottom: 1px solid var(--ui-border); }
   .agenda-items tbody td { border: 0; padding: 0; }
