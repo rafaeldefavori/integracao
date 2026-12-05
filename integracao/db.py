@@ -101,6 +101,8 @@ ORIGENS_CADASTRADAS = """
     SELECT c.id_origem_int AS id,
         COALESCE(NULLIF(LTRIM(RTRIM(c.NOME_INTEGRACAO)),N''),N'Origem #'+CONVERT(nvarchar(12),c.id_origem_int)) AS nome,
         CASE
+          WHEN s.nome=N'UNIMED PIRACICABA' AND s.sistema IN (N'MV',N'MYSQL',N'')
+            THEN CASE WHEN c.ativo=1 THEN 'unimed' ELSE 'unimed_inativa' END
           WHEN s.sistema LIKE N'%TASY%' OR s.sistema LIKE N'MV%' OR s.sistema LIKE N'%MYSQL%'
             OR s.sistema LIKE N'%MANUAL%' OR s.nome LIKE N'%UNIMED PIRACICABA%'
             OR s.nome LIKE N'%ALBERT SABIN%' OR s.nome LIKE N'%SEPACO%' OR s.nome LIKE N'%TASY%'
@@ -136,7 +138,7 @@ def origin_ok(c, origin, *, consulta=False):
                 return "historica"
             raise HTTPException(409, "Esta origem histórica está disponível apenas para consulta.")
         raise HTTPException(404, "Origem não localizada no cadastro ou nos pedidos AME.")
-    if row.situacao == "outro":
+    if row.situacao in ("outro", "unimed", "unimed_inativa"):
         raise HTTPException(409, "Esta origem utiliza outra integração.")
     if not consulta and row.situacao != "salutem":
         raise HTTPException(409, "A origem está disponível apenas para consultar os pedidos já importados.")

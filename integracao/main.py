@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import labels, operations, pacientes, laudos, agenda, agenda_importacao
+from . import labels, operations, pacientes, laudos, agenda, agenda_importacao, unimed
 from .db import ORIGENS, access, conflict, lock_source, origin_ok, records, transaction
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -536,3 +536,65 @@ def import_items(run: Item,user: User,depois: int=Query(0,ge=0)):
             LEFT JOIN dbo.t_pedidos_ame2 p ON p.id_origem_int=e.origem AND p.id_item_pedido=i.item AND i.erro IS NULL
             WHERE i.execucao=? AND i.item>? ORDER BY i.item""",run,depois))
         return {"items":rows[:50],"proxima":len(rows)>50}
+
+
+class UnimedPatient(BaseModel, extra='forbid'):
+    anterior: int = Field(ge=0, le=2147483647)
+    paciente: Positive
+    justificativa: str = Field(default='', max_length=300)
+
+
+class UnimedReservation(BaseModel, extra='forbid'):
+    paciente: Positive
+    unidade: int
+    tipo: Positive
+
+
+@app.get('/api/unimed/{origem}/recebimentos')
+def unimed_receipts(origem: Positive, user: User, antes: Item | None=None, busca: str=Query('',max_length=80)):
+    with transaction() as c:
+        access(c,user,'operar')
+        unimed.check_origin(c,origem,write=True)
+        return unimed.browse(c,origem,antes,busca.strip())
+
+
+@app.post('/api/unimed/{origem}/recebimentos/{pedido}/importar')
+def unimed_import(origem: Positive, pedido: Item, user: User):
+    with transaction() as c:
+        access(c,user,'operar')
+        unimed.check_origin(c,origem,write=True)
+        return unimed.import_order(c,origem,pedido,user)
+
+
+@app.get('/api/unimed/{origem}/pedidos')
+def unimed_orders(origem: Positive, user: User, antes: Item | None=None, busca: str=Query('',max_length=80),
+                  status: Literal['todos','pendentes','reservados']='todos'):
+    with transaction() as c:
+        access(c,user)
+        unimed.check_origin(c,origem)
+        return unimed.list_orders(c,origem,antes,busca.strip(),status)
+
+
+@app.get('/api/unimed/{origem}/pedidos/{pedido}/pacientes')
+def unimed_candidates(origem: Positive, pedido: Item, user: User, busca: str=Query('',max_length=80)):
+    with transaction() as c:
+        access(c,user,'operar')
+        unimed.check_origin(c,origem,write=True)
+        return unimed.search_patient(c,origem,pedido,busca)
+
+
+@app.post('/api/unimed/{origem}/pedidos/{pedido}/conferir')
+def unimed_confirm(origem: Positive, pedido: Item, body: UnimedPatient, user: User):
+    with transaction() as c:
+        access(c,user,'operar')
+        unimed.check_origin(c,origem,write=True)
+        unimed.confirm(c,origem,pedido,body.anterior,body.paciente,body.justificativa.strip(),user)
+    return {'conferido': True}
+
+
+@app.post('/api/unimed/{origem}/pedidos/{pedido}/reservar')
+def unimed_reserve(origem: Positive, pedido: Item, body: UnimedReservation, user: User):
+    with transaction() as c:
+        access(c,user,'operar')
+        unimed.check_origin(c,origem,write=True)
+        return unimed.reserve(c,origem,pedido,body.paciente,body.unidade,body.tipo,user)

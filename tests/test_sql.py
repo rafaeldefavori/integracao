@@ -97,10 +97,14 @@ class SQLTests(unittest.TestCase):
         cur=con.cursor()
         cur.execute("CREATE DATABASE EXAMES2026");cur.execute("ALTER DATABASE EXAMES2026 SET COMPATIBILITY_LEVEL=100")
         cur.execute("USE EXAMES2026");cur.execute(SCHEMA)
-        for table in ("T_Tasy_Exames_Vinculo","T_Unimed_Exames_Vinculo","T_Blocos","t_documentos","T_Exames_Cito","T_Solicitacoes"):
-            col="IdExame" if table=="T_Unimed_Exames_Vinculo" else "ID_EXAME"
-            cur.execute(f"CREATE TABLE {table}({col} nvarchar(9))")
-        cur.execute("CREATE PROCEDURE Web_Integracao_AlocarFaixa AS SELECT 1")
+        for table in ("T_Tasy_Exames_Vinculo","T_Blocos","t_documentos","T_Exames_Cito","T_Solicitacoes"):
+            cur.execute(f"CREATE TABLE {table}(ID_EXAME nvarchar(9))")
+        cur.execute("""CREATE TABLE ci_numeracao(n int NOT NULL); INSERT ci_numeracao VALUES(60000);
+            CREATE TABLE T_Origens_Pagto(Id_Origem_Pagto int PRIMARY KEY); INSERT T_Origens_Pagto VALUES(17);
+            ALTER TABLE t_config_integracoes ADD ENDPOINT_LISTAGEM nvarchar(512), ORIGEM nvarchar(100), PROCEDENCIA nvarchar(255)""")
+        cur.execute("""CREATE PROCEDURE Web_Integracao_AlocarFaixa @Prefixo char(1),@Ano smallint,@Quantidade int,
+            @Inicio int OUTPUT,@Fim int OUTPUT AS BEGIN
+            SET NOCOUNT ON; UPDATE ci_numeracao SET @Inicio=n+1,@Fim=n+@Quantidade,n=n+@Quantidade; END""")
         cur.execute("""CREATE VIEW dbo.exames_geral_internet AS
             SELECT id_exame,data_saida,laudo_liberado,oculta_paciente,auditoria,auditoria_baixa FROM dbo.T_Exames
             UNION ALL SELECT id_exame,data_saida,laudo_liberado,oculta_paciente,auditoria,auditoria_baixa FROM dbo.T_Arq_Exames""")
@@ -757,3 +761,68 @@ class SQLTests(unittest.TestCase):
         with transaction() as c:
             self.assertEqual([r[0] for r in c.execute("SELECT alteracao FROM T_log_caderno WHERE id_exame='B2600964'")],
                              ["Reimpressão de etiqueta. Motivo: Falha no avanço"])
+
+    def test_unimed_mysql_import_confirm_and_reserve_three_items_twice(self):
+        import pymysql
+        from concurrent.futures import ThreadPoolExecutor
+        password=os.environ['MYSQL_CI_PASSWORD']
+        db=dict(host='127.0.0.1',database='unimed_iap',user='origem_ci',password=password)
+        payload=dict(paciente='Paciente Teste',dtNascimento='2000-01-01',sexo='F',atendimento=141,
+                     nrCpf='',telefone='19000000000',naturezaMaterial='Material fictício',
+                     itens=[dict(codigoPai=90,codigo=n,descricao=f'Item {n}') for n in (1,2,3)])
+        for _ in range(60):
+            try:
+                cn=pymysql.connect(**db,autocommit=True)
+                break
+            except pymysql.MySQLError:
+                time.sleep(1)
+        else: self.fail('MySQL descartável indisponível.')
+        with cn,cn.cursor() as cur:
+            cur.execute("""CREATE TABLE receipts(id INT PRIMARY KEY,paciente VARCHAR(100),atendimento INT,
+                received_at DATETIME(3),payload JSON,imported_at DATETIME NULL)""")
+            for receipt,items in [(541,payload['itens']),(542,payload['itens'][:1]),(543,[payload['itens'][0]]*2)]:
+                cur.execute("""INSERT receipts VALUES(%s,'Paciente Teste',141,'2026-12-04 23:19:12.123',%s,NULL)""",
+                            (receipt,json.dumps(dict(payload,itens=items))))
+        with transaction() as c:
+            c.execute("""INSERT t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo,BANCO_IP,BANCO_PORTA,
+                BANCO_DATABASE,BANCO_USER,BANCO_SENHA,ORIGEM,PROCEDENCIA) VALUES
+                (85,'Unimed Piracicaba','MV',1,'127.0.0.1',3306,'unimed_iap','origem_ci',?,'17','Unimed')""",password)
+        self.assertEqual(main.unimed_receipts(85,'operador',None,'141')['items'][0]['item'],'543')
+        with self.assertRaises(HTTPException):
+            main.unimed_import(7,541,'operador')
+        with self.assertRaises(HTTPException):
+            main.orders('operador',85,'todos','',1,None,None)
+        with ThreadPoolExecutor(2) as pool:
+            results=list(pool.map(lambda _:main.unimed_import(85,541,'operador'),range(2)))
+        self.assertEqual(sorted(r['novo'] for r in results),[False,True])
+        self.assertEqual([r['itens'] for r in results],[3,3])
+        for receipt in (542,543):
+            with self.assertRaises(HTTPException): main.unimed_import(85,receipt,'operador')
+        res=main.UnimedReservation(paciente=13,unidade=2,tipo=3)
+        with self.assertRaises(HTTPException): main.unimed_reserve(85,541,res,'operador')
+        self.assertEqual(main.unimed_candidates(85,541,'operador','Paciente Teste')['candidatos'][0]['noPaciente'],13)
+        main.unimed_confirm(85,541,main.UnimedPatient(anterior=0,paciente=13),'operador')
+        with ThreadPoolExecutor(2) as pool:
+            first,second=pool.map(lambda _:main.unimed_reserve(85,541,res,'operador'),range(2))
+        self.assertEqual(first,second)
+        self.assertEqual(len(set(first['exames'])),3)
+        self.assertFalse(main.unimed_import(85,541,'operador')['novo'])
+        with transaction() as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM IntegradorPedido WHERE origem=85').fetchval(),1)
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM IntegradorPedidoItem WHERE origem=85').fetchval(),3)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM IntegradorEvento WHERE origem=85 AND operacao='RESERVA'").fetchval(),3)
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM T_Unimed_Recebimentos WHERE IdRecebimento IN (542,543)').fetchval(),0)
+        orders=main.unimed_orders(85,'operador',None,'141','reservados')['items']
+        self.assertEqual(len(orders),1)
+        self.assertTrue(orders[0]['conferido'])
+        self.assertEqual([i['reserva'] for i in orders[0]['itens']],[2]*3)
+        self.assertEqual([i['codigo'] for i in orders[0]['itens']],['1','2','3'])
+        self.assertEqual(main.unimed_orders(85,'operador',None,'','pendentes')['items'],[])
+        self.assertTrue(main.unimed_receipts(85,'operador',None,'541')['items'][0]['importado'])
+        with pymysql.connect(**db) as cn,cn.cursor() as cur:
+            cur.execute('SELECT COUNT(*) FROM receipts WHERE imported_at IS NOT NULL')
+            self.assertEqual(cur.fetchone()[0],0)
+        with transaction() as c:
+            c.execute('UPDATE t_config_integracoes SET ativo=0 WHERE id_origem_int=85')
+        with self.assertRaises(HTTPException): main.unimed_import(85,541,'operador')
+        self.assertEqual(len(main.unimed_orders(85,'operador',None,'','todos')['items']),1)

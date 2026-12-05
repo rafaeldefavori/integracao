@@ -58,7 +58,10 @@ def search(cursor, origin, item, query):
         WHERE p.id_origem_int=? AND p.id_item_pedido=?""", origin, item).fetchone()
     if not order:
         raise HTTPException(404, "Pedido não encontrado nesta origem.")
-    original, birth, raw_cpf, linked = order
+    return candidates(cursor, *order, query)
+
+
+def candidates(cursor, original, birth, raw_cpf, linked, query):
     name = normalize(query.strip() or original)
     if len(name) < 3:
         raise HTTPException(400, "Informe ao menos três caracteres do nome.")

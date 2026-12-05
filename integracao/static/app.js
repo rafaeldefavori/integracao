@@ -28,8 +28,12 @@ const source = () => Number($('origem').value);
 const unit = () => Number($('unidade').value);
 const originState = () => state.context?.origens.find(o => o.id === source())?.situacao;
 const permission = name => Boolean(state.context?.permissoes[name]) && originState() === 'salutem';
-const statusNames = {inativa:'inativa', outro:'outro sistema', historica:'histórico', indefinida:'sistema a identificar'};
+const isUnimed = () => ['unimed','unimed_inativa'].includes(originState());
+const unimedOperator = () => originState()==='unimed' && Boolean(state.context?.permissoes.operar);
+let unimedCursors = [null];
+const statusNames = {unimed_inativa:'inativa',inativa:'inativa', outro:'outro sistema', historica:'histórico', indefinida:'sistema a identificar'};
 const readOnlyNotes = {
+  unimed_inativa:'Origem inativa. Os pedidos importados estão disponíveis para consulta.',
   inativa: 'Origem inativa. Os pedidos já importados estão disponíveis para consulta.',
   historica: 'Esta origem tem pedidos importados, mas não tem cadastro de conexão no EXAMES2026.',
   indefinida: 'Confira o sistema desta origem em t_config_integracoes para habilitar a importação do Salutem.'
@@ -59,6 +63,7 @@ function loginScreen() {
   state.rows = [];
   state.selected.clear();
   $('linhas').replaceChildren();
+  $('lista-unimed').replaceChildren();
   $('conteudo').replaceChildren();
   $('usuario').textContent = '';
   document.body.classList.remove('signed-in');
@@ -150,7 +155,7 @@ function inLabelQueue() {
 }
 function controls() {
   $('origem').disabled = !$('unidade').value || !state.context?.origens.length;
-  $('externo').disabled = !source() || !$('unidade').value || originState() !== 'salutem';
+  $('externo').disabled = !source() || !$('unidade').value || (originState() !== 'salutem' && !unimedOperator());
   const count = state.selected.size;
   $('selecao').textContent = count ? count + (count === 1 ? ' pedido selecionado' : ' pedidos selecionados') : 'Nenhum pedido selecionado';
   const chosen=state.rows.filter(r=>state.selected.has(r.item));
@@ -174,7 +179,7 @@ function localFilters(p) {
   return p;
 }
 async function load(page = 1) {
-  if (originState() !== 'salutem') state.remote = false;
+  if (originState() !== 'salutem' && !unimedOperator()) state.remote = false;
   const catalog = state.context?.origens || [];
   const note = !catalog.length ? 'EXAMES2026 não retornou cadastros em t_config_integracoes nem origens com pedidos AME importados.'
     : catalog.every(o => o.situacao === 'outro') ? 'As origens cadastradas pertencem a outros sistemas. Confira o cadastro do Salutem em EXAMES2026.'
@@ -184,6 +189,18 @@ async function load(page = 1) {
   const generation = ++state.generation;
   state.page = page; state.rows = []; state.next = false; state.selected.clear();
   $('linhas').replaceChildren(); $('pagina').textContent = '';
+  const mv = isUnimed();
+  $('sistema-atual').textContent=mv?'MV · Unimed Piracicaba':'Salutem';
+  $('externo').textContent=mv?'Buscar no MySQL':'Buscar no Salutem';
+  $('externo').hidden=mv && !unimedOperator();
+  for (const id of ['controle-etiquetas','agenda-importacao','agenda']) $(id).hidden=mv;
+  $('fila-salutem').hidden=mv;
+  $('fila-unimed').hidden=!mv;
+  $('lista-unimed').replaceChildren();
+  if (mv) {
+    controls();
+    return loadUnimed(page,generation);
+  }
   const labels = inLabelQueue();
   const printed = labels && $('status').value==='etiquetas_impressas';
   const option = $('por-impressao');
@@ -240,6 +257,80 @@ async function load(page = 1) {
   $('vazio').hidden = Boolean(state.rows.length);
   renderRows(); controls();
 }
+const unimedPath = r => 'api/unimed/'+source()+'/pedidos/'+r.item;
+
+async function loadUnimed(page,generation) {
+  const remote=state.remote, out=$('lista-unimed');
+  if (page===1) unimedCursors=[null];
+  $('titulo-fila').textContent=remote?'Recebimentos da Unimed':'Entrada de material';
+  $('local').setAttribute('aria-pressed',String(!remote));
+  $('externo').setAttribute('aria-pressed',String(remote));
+  $('filtros-unimed').hidden=remote;
+  if (!$('unidade').value) {out.append(dom('p','Selecione a unidade de trabalho.','empty'));return;}
+  const params=new URLSearchParams({busca:$('busca').value.trim()});
+  if (!remote) params.set('status',$('status-unimed').value);
+  if (unimedCursors[page-1]) params.set('antes',unimedCursors[page-1]);
+  out.replaceChildren(dom('p','Carregando pedidos…','empty'));
+  let data;
+  try {
+    data=await api('api/unimed/'+source()+'/'+(remote?'recebimentos':'pedidos')+'?'+params);
+  } catch (e) {
+    if (generation===state.generation) {out.replaceChildren(dom('p','Consulta indisponível.','empty'));throw e;}
+    return;
+  }
+  if (generation!==state.generation) return;
+  const rows=data.items.map(r=>{
+    const who=dom('div'),actions=dom('div',null,'row-actions');
+    who.append(dom('strong',r.paciente,identified(r)?'identified-name':''),
+      dom('small','Pedido '+r.item+' · Atendimento '+r.atendimento));
+    if (remote) {
+      actions.append(button(r.importado?'Verificar importação':'Importar pedido',async()=>{
+        const result=await api('api/unimed/'+source()+'/recebimentos/'+r.item+'/importar','POST',{});
+        await load(page);
+        say((result.novo?'Pedido importado':'Pedido já importado')+' · '+result.itens+' item(ns).');
+      }));
+      return [who,importTime(r.recebidoEm),String(r.total),r.importado?'Importado':'Disponível',actions];
+    }
+    who.append(dom('small','Nascimento '+day(r.nascimento)));
+    if(r.noPaciente) who.append(dom('small','Paciente IAP #'+r.noPaciente));
+    const items=dom('div');
+    for (const i of r.itens) {
+      items.append(dom('strong',i.descricao||'Item'),dom('small',i.codigoPai+' / '+i.codigo+' · '+(i.exame||'A reservar')));
+    }
+    const clinical=dom('div');
+    for(const value of [r.procedimento,r.material,r.diagnostico,r.diagnosticoCli,r.relatorioCli].filter(Boolean))
+      clinical.append(dom('small',value));
+    if(unimedOperator()) {
+      if (!r.conferido || r.itens.every(i=>!i.exame)) actions.append(button('Conferir paciente',()=>patient(r,true)));
+      if (r.conferido && r.itens.some(i=>!i.exame)) actions.append(button('Reservar exames',()=>reserveUnimed(r),'primary'));
+    }
+    const dates=dom('div');dates.append(dom('small','Recebido '+importTime(r.recebidoEm)),dom('small','Importado '+importTime(r.importadoEm)));
+    return [who,clinical,items,dates,scheduleBadge(r.conferido?'Conferido':'A conferir',r.conferido?'ok':'warn'),actions];
+  });
+  const headers=remote?['Paciente / Pedido','Recebimento','Itens','Situação','Ações']
+    :['Paciente / Pedido','Dados clínicos','Itens / Exames','Datas','Conferência','Ações'];
+  out.replaceChildren(rows.length?agendaTable('Pedidos da Unimed','unimed-table',headers,rows)
+    :dom('p',remote?'Nenhum recebimento encontrado no MySQL.':'Nenhum pedido importado para estes filtros.','empty'));
+  out.append(agendaPager('Página '+page,page>1?()=>load(page-1):null,data.proxima?()=>{
+    unimedCursors[page]=data.items.at(-1).item; return load(page+1);
+  }:null));
+}
+
+function reserveUnimed(r) {
+  const out=show('Reservar exames da Unimed','Pedido '+r.item+' · '+r.paciente);
+  const pending=r.itens.filter(i=>!i.exame),label=dom('label','Tipo de exame'),kind=dom('select');
+  options(kind,state.context.tipos,'Selecione o tipo',3);label.append(kind);
+  out.append(dom('p','Unidade de reserva: '+unitName(unit())),label);
+  const list=dom('ul');
+  for(const i of pending) list.append(dom('li',i.codigoPai+' / '+i.codigo+' · '+i.descricao));
+  out.append(list,dialogFooter(button('Reservar '+pending.length+' exame(s)',async()=>{
+    if(!kind.value) throw new Error('Selecione o tipo de exame.');
+    const result=await api(unimedPath(r)+'/reservar','POST',{paciente:r.noPaciente,unidade:unit(),tipo:Number(kind.value)});
+    await finish('Exames do pedido: '+result.exames.join(', '));
+  },'primary')));
+}
+$('status-unimed').onchange=()=>action(()=>load());
+
 function canCancel(r) {
   return !state.remote && permission('cancelar') && !r.enviado && !r.laudoDisponivel && r.statusEnvio == null &&
     !['ENVIADO','A_CONFIRMAR'].includes(r.envioEstado);
@@ -526,7 +617,7 @@ function patientData(title, name, person, isIdentified=false) {
   card.append(facts);
   return card;
 }
-async function patient(r) {
+async function patient(r, mv=false) {
   const reference = patientData('Paciente da prescrição',r.paciente,r);
   const form = dom('form',null,'patient-search');
   const search = field(form,'Nome para pesquisa',(r.paciente || '').slice(0,80),'search');
@@ -542,17 +633,23 @@ async function patient(r) {
   }
   function selectCandidate(x) {
     const scroll = results.scrollTop;
-    const panel = show('Confirmar vínculo','Pedido '+r.item);
+    const panel = show(mv?'Conferir pedido e confirmar paciente':'Confirmar vínculo','Pedido '+r.item);
     const compare = dom('div',null,'patient-comparison');
     compare.append(patientData('Paciente da prescrição',r.paciente,r),patientData('Cadastro IAP #'+x.noPaciente,x.nome,x));
     panel.append(compare);
     const reason = field(panel,'Justificativa em caso de divergência','');
+    reason.maxLength=300;
     const actions = dom('div',null,'actions');
     actions.append(button('Voltar aos candidatos',()=>{
       showSearch();
       results.scrollTop = scroll;
     }),button('Confirmar paciente',async()=>{
       if (x.classificacao!=='OK' && !reason.value.trim()) throw new Error('Informe a justificativa da divergência.');
+      if (mv) {
+        await api(unimedPath(r)+'/conferir','POST',{anterior:r.noPaciente||0,paciente:x.noPaciente,justificativa:reason.value.trim()});
+        await finish('Pedido conferido com o paciente IAP #'+x.noPaciente+'.');
+        return;
+      }
       await api(service+'pacientes/associar','POST',{integracaoId:source(),idItemPedido:r.item,noPaciente:x.noPaciente,justificativa:reason.value.trim()||null},true);
       await refreshItem(r,'Paciente vinculado. Confira o pedido antes de reservar.');
     },'primary'));
@@ -562,7 +659,8 @@ async function patient(r) {
     results.replaceChildren(dom('p','Pesquisando cadastros…','muted'));
     results.setAttribute('aria-busy','true');
     try {
-      const data = await api('api/pacientes?'+new URLSearchParams({origem:source(),item:r.item,busca:search.value.trim()}));
+      const data = mv ? await api(unimedPath(r)+'/pacientes?'+new URLSearchParams({busca:search.value.trim()}))
+        : await api('api/pacientes?'+new URLSearchParams({origem:source(),item:r.item,busca:search.value.trim()}));
       const cards = [], dateOnly = [];
       const reasons = {
         nomeData:'Nome pesquisado e nascimento coincidem', semelhanteData:'Nome semelhante e mesmo nascimento',
@@ -597,7 +695,8 @@ async function patient(r) {
   }
   const submit = dom('button','Pesquisar','primary');
   submit.type = 'submit';
-  form.append(submit,button('Novo cadastro',()=>newPatient(r)));
+  form.append(submit);
+  if (!mv) form.append(button('Novo cadastro',()=>newPatient(r)));
   form.onsubmit = e=>{e.preventDefault();action(lookup);};
   showSearch();
   await lookup();
@@ -640,8 +739,8 @@ $('login').onsubmit=e=>{ e.preventDefault();action(async()=>{
   finally { $('senha').value=''; } await start();
 }); };
 $('sair').onclick=()=>action(async()=>{await api('/api/auth/logout','POST',{},true);loginScreen();});
-$('unidade').onchange=()=>action(async()=>{sessionStorage.setItem('integracao-unidade',$('unidade').value);if (!$('unidade').value || !$('pagina').textContent) await load();});
-$('origem').onchange=()=>action(async()=>{sessionStorage.setItem('integracao-origem',$('origem').value);await load();});
+$('unidade').onchange=()=>action(async()=>{sessionStorage.setItem('integracao-unidade',$('unidade').value);if (isUnimed() || !$('unidade').value || !$('pagina').textContent) await load();});
+$('origem').onchange=()=>action(async()=>{sessionStorage.setItem('integracao-origem',$('origem').value);state.remote=false;await load();});
 $('buscar').onclick=()=>action(()=>load());
 $('busca').onkeydown=e=>{if(e.key==='Enter')$('buscar').click();};
 for (const id of ['status','data-por','inicio','fim']) $(id).onchange=()=>action(()=>load());

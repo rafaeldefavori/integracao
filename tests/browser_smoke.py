@@ -21,7 +21,25 @@ def run():
    if path=='/api/auth/me': data=dict(authenticated=session['logged'],name='Operador de teste')
    elif path=='/api/auth/csrf': data={'token':'ficticio'}
    elif path=='/api/auth/login': session['logged']=True;data={'authenticated':True}
-   elif path=='/api/contexto': data={'usuario':'teste','unidades':[{'id':1,'nome':'Unidade A'},{'id':2,'nome':'Unidade B'}],'origens':[{'id':7,'nome':'Clínica Limeira','situacao':'salutem'},{'id':8,'nome':'Unidade histórica','situacao':'inativa'},{'id':9,'nome':'Outro sistema','situacao':'outro'}],'tipos':[{'id':3,'nome':'Anatomopatológico'}],'permissoes':{'operar':True,'cancelar':True,'agendar':True,'ler':True}}
+   elif path=='/api/contexto': data={'usuario':'teste','unidades':[{'id':1,'nome':'Unidade A'},{'id':2,'nome':'Unidade B'}],'origens':[{'id':7,'nome':'Clínica Limeira','situacao':'salutem'},{'id':8,'nome':'Unidade histórica','situacao':'inativa'},{'id':9,'nome':'Outro sistema','situacao':'outro'},{'id':85,'nome':'Unimed Piracicaba','situacao':'unimed'}],'tipos':[{'id':3,'nome':'Anatomopatológico'}],'permissoes':{'operar':True,'cancelar':True,'agendar':True,'ler':True}}
+   elif path=='/api/unimed/85/recebimentos':
+    data={'items':[dict(item='41',paciente='Paciente Unimed',atendimento='68',recebidoEm='2026-12-05T18:00:00',
+        total=3,importado=session.get('mv_import',False))],'proxima':False}
+   elif path=='/api/unimed/85/recebimentos/41/importar':
+    data={'novo':not session.get('mv_import'),'itens':3};session['mv_import']=True
+   elif path=='/api/unimed/85/pedidos':
+    n=13 if session.get('mv_confirm') else None
+    items=[dict(codigoPai='88',codigo=str(i),descricao='Material '+str(i),exame='B266000'+str(i) if session.get('mv_reserve') else None) for i in (1,2,3)]
+    data={'items':[dict(item='41',paciente='Paciente Unimed',atendimento='68',itens=items,procedimento='Biópsia',
+         noPaciente=n,correspondencias=int(bool(n)),conferido=bool(n),nascimento='2000-02-01',sexo='F')] if session.get('mv_import') else [],'proxima':False}
+   elif path=='/api/unimed/85/pedidos/41/pacientes':
+    data={'candidatos':[dict(noPaciente=13,nome='Paciente Unimed',nascimento='2000-02-01',sexo=1,classificacao='OK',criterio='nomeData')]}
+   elif path=='/api/unimed/85/pedidos/41/conferir':
+    assert body['paciente']==13 and body['anterior']==0
+    session['mv_confirm']=True;data={'conferido':True}
+   elif path=='/api/unimed/85/pedidos/41/reservar':
+    assert body['paciente']==13 and body['unidade']==2 and body['tipo']==3
+    session['mv_reserve']=True;data={'exames':['B2660001','B2660002','B2660003']}
    elif path=='/api/importacoes/agenda':
     if req.method=='POST':
      assert body=={'origem':7,'versao':0,'ativo':True,'intervalo':5,'horarios':['08:00','15:00']}
@@ -374,6 +392,26 @@ def run():
   expect(row).to_contain_text('Cancelado')
   row.get_by_role('button',name='Abrir').click()
   expect(dialog).to_contain_text('Material não coletado')
+  page.locator('#fechar').click()
+  page.select_option('#unidade','2')
+  page.select_option('#origem','85')
+  expect(page.locator('#fila-salutem')).to_be_hidden()
+  page.get_by_role('button',name='Buscar no MySQL').click()
+  page.get_by_role('button',name='Importar pedido',exact=True).click()
+  expect(page.locator('#lista-unimed')).to_contain_text('Importado')
+  page.get_by_role('button',name='Verificar importação').click()
+  expect(page.locator('#mensagem')).to_contain_text('Pedido já importado')
+  page.get_by_role('button',name='Pedidos importados').click()
+  page.get_by_role('button',name='Conferir paciente').click()
+  dialog.get_by_role('button',name='Selecionar cadastro').click()
+  dialog.get_by_role('button',name='Confirmar paciente').click()
+  expect(page.locator('#lista-unimed .identified-name')).to_have_text('Paciente Unimed')
+  page.get_by_role('button',name='Reservar exames').click()
+  dialog.get_by_role('button',name='Reservar 3 exame(s)').click()
+  expect(page.locator('#lista-unimed')).to_contain_text('B2660003')
+  expect(page.get_by_role('button',name='Reservar exames')).to_have_count(0)
+  page.select_option('#origem','7')
+  expect(page.locator('#fila-salutem')).to_be_visible()
   assert not errs,errs
   browser.close();http.shutdown();http.server_close()
   print('OK · navegação em Chromium, sessão, importação, conferência, reserva, unidade, configurador de etiquetas e desassociação com motivo.')

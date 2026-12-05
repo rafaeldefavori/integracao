@@ -1,6 +1,6 @@
 # Integrações IAP — homologação
 
-Aplicação web de entrada de material em `/integracao/`. Nesta primeira versão o operador escolhe a unidade IAP e a origem Salutem, consulta os pedidos externos, importa, identifica o paciente, confere, reserva exames em lote, registra a entrada física e a execução, imprime etiquetas e consulta o histórico.
+Aplicação web de entrada de material em `/integracao/`. Na fila Salutem o operador escolhe a unidade IAP e a origem, consulta os pedidos externos, importa, identifica o paciente, confere, reserva exames em lote, registra a entrada física e a execução, imprime etiquetas e consulta o histórico.
 
 ## Instalação no host do IAP Web
 
@@ -36,6 +36,14 @@ location /integracao/ {
 ```
 
 O instalador exige a estrutura Salutem já usada no IAP Web (alocador, reserva, índice de importação e identificação de pacientes). As migrações locais acrescentam as cinco colunas de unidades/assinatura nas tabelas ativa e arquivada, o histórico de operações e o controle de etiquetas. Podem ser reaplicadas. O instalador usa a credencial de homologação para DDL. Também é possível aplicar os arquivos em `sql/` pelo SSMS e subir o serviço com credencial operacional. Esta precisa ler os cadastros e tabelas verificadas, executar a reserva, atualizar a ficha e o vínculo AME e gravar eventos e etiquetas. Mantenha segredos no servidor.
+
+## MV da Unimed Piracicaba
+
+Na unidade de trabalho, selecione **Unimed Piracicaba**. Em **Buscar no MySQL**, localize o recebimento por paciente, pedido ou atendimento e clique em **Importar pedido**. A aplicação consulta a tabela `receipts` da FastAPI com uma transação somente leitura. A fila local usa o recebimento como pedido e identifica cada item por origem, `codigoPai` e `codigo`. Uma importação repetida reconhece os itens e seus vínculos existentes no Delphi. Se a mesma chave aparecer em outro pedido, a importação é revertida e o operador recebe a chave em conflito.
+
+Em **Pedidos importados**, confira os materiais e dados clínicos. Clique em **Conferir paciente** e confirme o cadastro IAP correspondente. Divergências de nome ou nascimento exigem justificativa. Em **Reservar exames**, escolha o tipo anatomopatológico e confirme a unidade. Cada item pendente recebe um número do alocador compartilhado com o Delphi. A consulta mostra o número ao lado da chave do item. Para testar, importe um pedido com três itens, reserve, repita a importação e confira os mesmos três números.
+
+A configuração usa a linha ativa de `t_config_integracoes` com nome **Unimed Piracicaba** e sistema **MV**. O usuário MySQL precisa de leitura de `receipts` a partir do contêiner web. A reserva usa `ORIGEM` (código de pagamento), `PROCEDENCIA` e `NO_MEDICO_PADRAO` (0 quando vazio). As migrações criam o índice local de pedidos e itens e, quando ausentes, os objetos de compatibilidade do Delphi. Os agendadores Salutem continuam específicos do AME.
 
 ## Fluxo Salutem
 
