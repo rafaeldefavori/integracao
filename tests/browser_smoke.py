@@ -539,6 +539,8 @@ def run():
   expect(page.locator('#fila-salutem')).to_be_visible()
   page.select_option('#origem','96')
   grid=page.get_by_role('table',name='Prescrições importadas do Sepaco')
+  expect(page.locator('#titulo-fila')).to_have_text('Prescrições do Tasy')
+  expect(grid).to_be_visible()
   expect(grid.get_by_text('Paciente Tasy Fictício',exact=True)).to_have_count(1)
   expect(grid).to_contain_text('B2688881 · ENVIADO')
   expect(grid).to_contain_text('B2688882')

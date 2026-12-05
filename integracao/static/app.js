@@ -143,7 +143,7 @@ async function action(fn) {
   if (state.saving) return;
   state.saving = true;
   const current = document.activeElement;
-  const blocking = ['unidade','origem','local','externo','controle-etiquetas','buscar','status','data-por','inicio','fim','lote','anterior','proxima','fechar'];
+  const blocking = ['unidade','origem','situacao-tasy','importar-tasy','local','externo','controle-etiquetas','buscar','status','data-por','inicio','fim','lote','anterior','proxima','fechar'];
   for (const id of blocking) $(id).disabled = true;
   try { say(); await fn(); }
   catch (e) { say(e.message, true); }
@@ -159,7 +159,7 @@ function inLabelQueue() {
   return !state.remote && ['etiquetas_pendentes','etiquetas_impressas'].includes($('status').value);
 }
 function controls() {
-  $('origem').disabled = !$('unidade').value || !state.context?.origens.length;
+  $('origem').disabled = state.saving || !$('unidade').value || !state.context?.origens.length;
   $('externo').disabled = !source() || !$('unidade').value || (originState() !== 'salutem' && !unimedOperator());
   const count = state.selected.size;
   const mv=isUnimed();
