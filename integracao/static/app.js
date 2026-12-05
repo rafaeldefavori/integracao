@@ -128,7 +128,7 @@ async function action(fn) {
   if (state.saving) return;
   state.saving = true;
   const current = document.activeElement;
-  const blocking = ['unidade','origem','local','externo','buscar','status','data-por','inicio','fim','lote','anterior','proxima','fechar'];
+  const blocking = ['unidade','origem','local','externo','controle-etiquetas','buscar','status','data-por','inicio','fim','lote','anterior','proxima','fechar'];
   for (const id of blocking) $(id).disabled = true;
   try { say(); await fn(); }
   catch (e) { say(e.message, true); }
@@ -140,18 +140,21 @@ async function action(fn) {
     if (current?.isConnected && !current.hidden) current.focus();
   }
 }
+function inLabelQueue() {
+  return !state.remote && ['etiquetas_pendentes','etiquetas_impressas'].includes($('status').value);
+}
 function controls() {
   $('origem').disabled = !$('unidade').value || !state.context?.origens.length;
   $('externo').disabled = !source() || !$('unidade').value || originState() !== 'salutem';
   const count = state.selected.size;
   $('selecao').textContent = count ? count + (count === 1 ? ' pedido selecionado' : ' pedidos selecionados') : 'Nenhum pedido selecionado';
   const chosen=state.rows.filter(r=>state.selected.has(r.item));
-  $('conferir-lote').hidden = state.remote || !permission('operar');
+  $('conferir-lote').hidden = state.remote || inLabelQueue() || !permission('operar');
   $('conferir-lote').disabled = !chosen.some(r => canConfirm(r) && !r.conferido);
-  $('cancelar-lote').hidden = state.remote || !permission('cancelar');
+  $('cancelar-lote').hidden = state.remote || inLabelQueue() || !permission('cancelar');
   $('cancelar-lote').disabled = !count || chosen.some(r=>!canCancel(r));
   $('etiquetas').hidden=state.remote;
-  $('etiquetas').disabled=!permission('operar') || !count || chosen.some(r=>!r.exame);
+  $('etiquetas').disabled=!permission('operar') || !count || chosen.some(r=>!r.exame || r.statusEnvio==='CANCELADO');
   $('lote').disabled = !permission('operar') || !count || (!state.remote && (!$('tipo').value || chosen.some(r=>r.exame || !r.conferido || !canConfirm(r))));
   $('anterior').disabled = state.page <= 1;
   $('proxima').disabled = !state.next;
@@ -176,10 +179,27 @@ async function load(page = 1) {
   const generation = ++state.generation;
   state.page = page; state.rows = []; state.next = false; state.selected.clear();
   $('linhas').replaceChildren(); $('pagina').textContent = '';
-  $('tipo-label').hidden = state.remote;
+  const labels = inLabelQueue();
+  const printed = labels && $('status').value==='etiquetas_impressas';
+  const option = $('por-impressao');
+  const enteringPrinted = printed && option.hidden;
+  option.hidden=option.disabled=!printed;
+  if (enteringPrinted) $('data-por').value='impressao';
+  else if (!printed && $('data-por').value==='impressao') $('data-por').value='importacao';
+  $('titulo-fila').textContent = labels ? 'Controle de etiquetas' : 'Entrada de material';
+  $('controle-etiquetas').setAttribute('aria-pressed',String(labels));
+  const headers = labels ? ['Exame / Pedido','Paciente','Último PDF gerado','Impressão','Ações']
+    : ['Paciente / Pedido','Procedimento / Médico','Dados clínicos','Conferência / Exame IAP','Ações'];
+  headers.forEach((title,i)=>{
+    const th=$('cabecalho-fila').cells[i+1];
+    th.textContent=title; th.classList.toggle('clinical-column',!labels && i===2);
+  });
+  $('tipo-label').hidden = state.remote || labels;
+  $('lote').hidden = labels;
+  $('etiquetas').textContent = labels ? ($('status').value==='etiquetas_impressas'?'Reimprimir selecionadas':'Imprimir selecionadas') : 'Etiquetas';
   $('filtros').hidden = state.remote;
   $('lote').textContent = state.remote ? 'Importar selecionados' : 'Reservar selecionados';
-  $('local').setAttribute('aria-pressed', String(!state.remote));
+  $('local').setAttribute('aria-pressed', String(!state.remote && !labels));
   $('externo').setAttribute('aria-pressed', String(state.remote));
   controls();
   $('vazio').hidden=false;
@@ -209,7 +229,9 @@ async function load(page = 1) {
   }) : data.items;
   state.next = Boolean(data.hasNext || data.proxima);
   $('pagina').textContent = 'Página '+page;
-  $('vazio').textContent = state.rows.length ? '' : 'Nenhum pedido encontrado para os filtros selecionados.';
+  $('vazio').textContent = state.rows.length ? '' : labels ? ($('status').value==='etiquetas_impressas'
+    ? 'Nenhuma etiqueta com impressão confirmada para estes filtros.' : 'Nenhuma etiqueta a imprimir para estes filtros.')
+    : 'Nenhum pedido encontrado para os filtros selecionados.';
   $('vazio').hidden = Boolean(state.rows.length);
   renderRows(); controls();
 }
@@ -238,6 +260,28 @@ function orderRow(r) {
   check.checked = state.selected.has(r.item);
   check.onchange = () => {if (check.checked) state.selected.add(r.item); else state.selected.delete(r.item); controls();};
   const td = dom('td'); td.append(check);
+  if (inLabelQueue()) {
+    check.disabled=!permission('operar');
+    const exam=dom('td'); exam.append(dom('strong',r.exame),dom('small','Pedido '+r.item));
+    const patient=dom('td'); patient.append(dom('strong',r.paciente||'Sem identificação',identified(r)?'identified-name':''));
+    const generated=dom('td',r.etiquetaSolicitadaEm ? importTime(r.etiquetaSolicitadaEm) : 'Ainda não gerado');
+    if (r.etiquetaSolicitadaPor) generated.append(dom('small',r.etiquetaSolicitadaPor));
+    const print=dom('td');
+    print.append(dom('span',r.etiquetaImpressaEm?'Impressa':r.etiquetaLotePendente?'A confirmar':'A imprimir',
+      'tag '+(r.etiquetaImpressaEm?'ok':'warn')));
+    if (r.etiquetaImpressaEm) print.append(dom('small',importTime(r.etiquetaImpressaEm)+' · '+r.etiquetaImpressaPor));
+    if (r.etiquetaImpressaEm && r.etiquetaLotePendente) print.append(dom('small','Nova via a confirmar'));
+    const last=dom('td'), actions=dom('div',null,'row-actions');
+    if (permission('operar')) {
+      if (r.etiquetaLotePendente && r.etiquetaSolicitadaPor===state.context.usuario)
+        actions.append(button('Confirmar etiqueta',()=>confirmLabelDialog(r)));
+      actions.append(button(r.etiquetaImpressaEm?'Reimprimir':r.etiquetaLotePendente?'Gerar nova via':'Imprimir',
+        ()=>labelDialog([r])));
+    }
+    actions.append(button('Abrir',()=>details(r))); last.append(actions);
+    tr.append(td,exam,patient,generated,print,last);
+    return tr;
+  }
   const who = dom('td');
   who.append(dom('strong',r.paciente || 'Sem identificação',identified(r) ? 'identified-name' : ''),dom('small','Nascimento '+day(r.nascimento)),dom('small','Pedido '+r.item+' · Data do pedido: '+day(r.data)),dom('small','Importação: '+received(r,state.remote)));
   const procedure = dom('td',r.procedimento || '—');
@@ -248,7 +292,8 @@ function orderRow(r) {
   const badge = state.remote ? 'Na origem' : r.enviado ? (simulatedDelivery ? 'Entrega simulada' : 'Enviado') : delivery || (r.statusEnvio==='CANCELADO'?'Cancelado':r.statusEnvio) || (r.laudoDisponivel ? 'Laudo liberado' : '') || (r.exame ? 'Reservado' : r.conferido ? 'Conferido' : 'A conferir');
   status.append(dom('span',badge,'tag '+(r.statusEnvio==='CANCELADO'?'fail':r.conferido || r.exame?'ok':'warn')));
   if (!state.remote) status.append(dom('small',identified(r) ? 'Paciente IAP #'+r.noPaciente : Number(r.correspondencias)>1 ? 'Possíveis cadastros' : 'Paciente a identificar'));
-  if (r.exame) status.append(dom('strong',r.exame));
+  if (r.exame) status.append(dom('strong',r.exame),dom('small',r.etiquetaImpressaEm?'Etiqueta impressa':
+    r.etiquetaLotePendente?'Etiqueta a confirmar':'Etiqueta a imprimir'));
   const last = dom('td'), actions = dom('div',null,'row-actions');
   if (canIdentify(r)) {
     actions.append(button('Identificar paciente',()=>patient(r)));
@@ -594,7 +639,13 @@ $('origem').onchange=()=>action(async()=>{sessionStorage.setItem('integracao-ori
 $('buscar').onclick=()=>action(()=>load());
 $('busca').onkeydown=e=>{if(e.key==='Enter')$('buscar').click();};
 for (const id of ['status','data-por','inicio','fim']) $(id).onchange=()=>action(()=>load());
-for (const [id,remote] of [['local',false],['externo',true]]) $(id).onclick=()=>action(async()=>{state.remote=remote;await load();});
+for (const [id,remote] of [['local',false],['externo',true]]) $(id).onclick=()=>action(async()=>{
+  if (inLabelQueue()) $('status').value='abertos';
+  state.remote=remote; await load();
+});
+$('controle-etiquetas').onclick=()=>action(async()=>{
+  state.remote=false; $('status').value='etiquetas_pendentes'; await load();
+});
 $('tipo').onchange=controls;
 $('todos').onchange=()=>{const checked=$('todos').checked;for(const c of $('linhas').querySelectorAll('input:enabled')) {c.checked=checked;c.onchange();}};
 $('conferir-lote').onclick=()=>action(confirmSelected);
@@ -606,8 +657,24 @@ $('fechar').onclick=()=>$('dialogo').close();
 $('dialogo').oncancel=e=>{if(state.saving)e.preventDefault();};
 start().catch(e=>say(e.message,true));
 
+async function recordPrint(lote,item) {
+  const payload={origem:source(),lote};
+  if (item!=null) payload.item=item;
+  await api('api/etiquetas/confirmar','POST',payload);
+  $('dialogo').close();
+  await load(state.page);
+  if (inLabelQueue() && !state.rows.length && state.page>1) await load(1);
+  say('Impressão confirmada.');
+}
+function confirmLabelDialog(r) {
+  const out=show('Confirmar etiqueta',r.exame+' · Pedido '+r.item);
+  out.append(dom('p','Confira a etiqueta física do exame '+r.exame+' gerada em '+importTime(r.etiquetaSolicitadaEm)+'.'),
+    button('Confirmar impressão desta etiqueta',()=>recordPrint(r.etiquetaLotePendente,r.item),'primary'));
+}
 function labelDialog(rows) {
   const out=show('Imprimir etiquetas',rows.length+' exame(s) · Data Matrix');
+  const repeats=rows.filter(r=>r.etiquetaSolicitadaEm);
+  if (repeats.length) out.append(dom('p','Já foi gerado um PDF para '+repeats.map(r=>r.exame).join(', ')+'. Ao continuar, você emitirá uma nova via.'));
   const grid=dom('div',null,'dialog-fields'), ml=dom('label','Impressora / modelo'), model=dom('select');
   for (const [v,k] of [['0718','Folha A4 · 0718 · 7 × 18'],['0925','Folha A4 · 0925 · 9 × 25'],['zebra','Zebra TLP2844 · rolo de 3 colunas']]) model.append(new Option(k,v));
   ml.append(model);grid.append(ml);out.append(grid);
@@ -638,7 +705,7 @@ function labelDialog(rows) {
   }
   model.onchange=restore; model.value=localStorage.getItem('iap-modelo-etiqueta')||'0718'; restore();
   out.append(paper);
-  out.append(button('Gerar PDF',async()=>{
+  out.append(button(repeats.length?'Gerar PDF com nova via':'Gerar PDF',async()=>{
     const layout={modelo:model.value};
     if (model.value === 'zebra') layout.rotacao_zebra = Number(orientation.value);
     for (const [k,input] of Object.entries(inputs)) {
@@ -646,10 +713,12 @@ function labelDialog(rows) {
       layout[k]=Number(input.value);
     }
     const response=await fetch('api/etiquetas',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({origem:source(),pedidos:rows.map(binding),layout})});
+      body:JSON.stringify({origem:source(),pedidos:rows.map(binding),layout,novasVias:repeats.map(r=>r.item)})});
     if(!response.ok) {
       if(response.status===401)loginScreen();
-      const data=await response.json(); throw new Error(typeof data.detail==='string'?data.detail:'Confira o modelo e as medidas.');
+      const data=await response.json();
+      if (response.status===409) { $('dialogo').close(); await load(state.page); }
+      throw new Error(typeof data.detail==='string'?data.detail:'Confira o modelo e as medidas.');
     }
     const id=response.headers.get('X-Lote'), blob=await response.blob(), url=URL.createObjectURL(blob);
     const a=dom('a','Baixar PDF novamente'); a.href=url;a.download='etiquetas.pdf';
@@ -659,9 +728,8 @@ function labelDialog(rows) {
     localStorage.setItem('iap-modelo-etiqueta',model.value);
     if (model.value === 'zebra') localStorage.setItem('iap-zebra-rotacao',orientation.value);
     localStorage.setItem('iap-etiquetas-'+model.value,JSON.stringify([layout.esquerda,layout.topo,layout.intervalo_x,layout.intervalo_y]));
-    confirmation.append(button('Confirmar impressão',async()=>{
-      await api('api/etiquetas/confirmar','POST',{origem:source(),lote:id});$('dialogo').close(); say('Impressão confirmada.');
-    },'primary'));
+    confirmation.append(button('Confirmar impressão',()=>recordPrint(id),'primary'));
+    await load(state.page);
   },'primary'));
 }
 $('etiquetas').onclick=()=>action(()=>labelDialog(state.rows.filter(r=>state.selected.has(r.item))));

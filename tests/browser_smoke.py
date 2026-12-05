@@ -61,6 +61,12 @@ def run():
    elif path=='/api/pedidos':
     list_reads.append(q.get('item'))
     rows=[{'item':'31','paciente':'Paciente Fictício','nascimento':'2000-02-01','cpf':'00000000009','celular':'19000000002','sexo':'M','data':'2026-11-18','importadoEm':'2026-12-05T23:58:00','procedimento':'Biópsia','conferido':session['confirmed'],'exame':session['exam'],'enviado':session.get('sent',False),'laudoDisponivel':session.get('released',False),'statusEnvio':None,'envioEstado':session.get('result'),'envioSimulado':bool(session.get('result')),'noPaciente':1 if session.get('identified') else None,'correspondencias':1 if session.get('identified') else 0,'entrada':session['entrada'],'execucao':session['execucao'],'reserva':1 if session['exam'] else None,'clinica':'Material de teste'}] if session['issued'] else []
+    if rows and session.get('label_generated') and rows[0]['exame']:
+     rows[0].update(etiquetaSolicitadaEm='2026-12-05T15:03:00',etiquetaSolicitadaPor='teste',
+         etiquetaLotePendente=None if session.get('label_confirmed') else 'synthetic',
+         etiquetaImpressaEm='2026-12-05T15:05:00' if session.get('label_confirmed') else None,etiquetaImpressaPor='teste')
+    if q.get('status') in (['etiquetas_impressas'],['etiquetas_pendentes']):
+     rows=[row for row in rows if row['exame'] and bool(session.get('label_confirmed'))==(q['status']==['etiquetas_impressas'])]
     session['date_filter']=q.get('dataPor')
     if session.get('cancel_demo'):
      rows=[dict(item=k,paciente='Teste',statusEnvio='CANCELADO' if session.get('canceled') else None,
@@ -74,9 +80,12 @@ def run():
    elif path=='/api/unidade':
     assert body['anterior'] is None;session[body['etapa']]=body['unidade'];data={}
    elif path=='/api/etiquetas':
-    assert body['layout']['rotacao_zebra']==270
+    assert body['layout']['rotacao_zebra']==270 and body['novasVias']==[]
+    session['label_generated']=True
     return r.fulfill(body=b'%PDF-mock',headers={'X-Lote':'synthetic','Content-Type':'application/pdf'})
-   elif path=='/api/etiquetas/confirmar': data={'confirmado':True}
+   elif path=='/api/etiquetas/confirmar':
+    assert body=={'origem':7,'lote':'synthetic','item':'31'}
+    session['label_confirmed']=True; data={'confirmado':True}
    elif path=='/api/laudos/preparar-simulacao': data={'simulado':True,'prontuario':'123'}
    elif path=='/api/laudos/simular':
     assert body['exame']=='B2600031' and body['cenario'] in ('positivo','negativo') and 'destino' not in body
@@ -215,13 +224,27 @@ def run():
   expect(page.locator('#conteudo')).to_contain_text('103 × 19 mm')
   orientation.select_option('270')
   page.get_by_role('button',name='Gerar PDF').click()
-  page.get_by_role('button',name='Confirmar impressão').click()
-  page.get_by_role('button',name='Abrir').click()
-  page.get_by_role('button',name='Emitir etiqueta').click()
+  expect(page.get_by_role('button',name='Confirmar impressão')).to_be_visible()
+  page.locator('#fechar').click()
+  page.reload()
+  page.get_by_role('button',name='Controle de etiquetas').click()
+  expect(page.locator('#status')).to_have_value('etiquetas_pendentes')
+  expect(row).to_contain_text('A confirmar')
+  row.get_by_role('button',name='Confirmar etiqueta').click()
+  page.get_by_role('button',name='Confirmar impressão desta etiqueta').click()
+  expect(page.locator('#vazio')).to_contain_text('Nenhuma etiqueta a imprimir')
+  page.get_by_label('Situação').select_option(label='Impressas')
+  expect(page.locator('#data-por')).to_have_value('impressao')
+  expect(row).to_contain_text('teste')
+  expect(row).to_contain_text('Impressa')
+  row.get_by_role('checkbox').check()
+  page.get_by_role('button',name='Reimprimir selecionadas').click()
+  expect(page.locator('#conteudo')).to_contain_text('nova via')
   expect(orientation).to_have_value('270')
   model.select_option('0925')
   expect(orientation).to_be_hidden()
   page.locator('#fechar').click()
+  page.get_by_role('button',name='Pedidos importados').click()
   page.get_by_role('button',name='Abrir').click()
   page.get_by_role('button',name='Desassociar exame').click()
   page.get_by_role('button',name='Confirmar desassociação').click()

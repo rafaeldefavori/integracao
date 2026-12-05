@@ -1,7 +1,7 @@
 import logging
 import os
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
@@ -104,10 +104,10 @@ def context(user: User):
 
 
 @app.get("/api/pedidos")
-def orders(user: User, origem: Positive, status: Literal["abertos","reservados","pendentes","prontos","enviados","desassociados","falhas","cancelados","todos"]="abertos",
+def orders(user: User, origem: Positive, status: Literal["abertos","reservados","pendentes","prontos","enviados","desassociados","falhas","cancelados","etiquetas_pendentes","etiquetas_impressas","todos"]="abertos",
            busca: str=Query("", max_length=80), pagina: int=Query(1, ge=1, le=100000),
            inicio: date | None=None, fim: date | None=None, item: Item | None=None,
-           dataPor: Literal["pedido","importacao"]="pedido"):
+           dataPor: Literal["pedido","importacao","impressao"]="pedido"):
     if inicio and fim and inicio > fim:
         raise HTTPException(400,"Intervalo de datas inválido.")
     where = ["p.id_origem_int=?"]
@@ -121,7 +121,21 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
         params.append(item)
     sent = "(ISNULL(p.iap_entregue,0)=1 OR p.iap_data_entrega IS NOT NULL)"
     reserved = "NULLIF(LTRIM(RTRIM(p.iap_id_exame)),'')"
+    # A confirmação pertence ao vínculo completo, inclusive quando os IDs externos se repetem entre origens.
+    label_match = "et.origem=p.id_origem_int AND et.item=p.id_item_pedido AND et.exame=p.iap_id_exame AND et.cancelada IS NULL"
+    printed_join = f"""OUTER APPLY (SELECT TOP (1) et.confirmada,et.usuario FROM dbo.IntegradorEtiqueta et
+        WHERE {label_match} AND et.confirmada IS NOT NULL ORDER BY et.confirmada DESC,et.lote DESC) impressa"""
     filter_joins = ""
+    if dataPor == "impressao" and status != "etiquetas_impressas":
+        raise HTTPException(400,"Selecione a fila Impressas para consultar a data de impressão.")
+    if status in ("etiquetas_pendentes","etiquetas_impressas"):
+        where.append(reserved + " IS NOT NULL")
+        if dataPor == "impressao":
+            filter_joins = printed_join
+            where.append("impressa.confirmada IS NOT NULL")
+        else:
+            printed = f"EXISTS (SELECT 1 FROM dbo.IntegradorEtiqueta et WHERE {label_match} AND et.confirmada IS NOT NULL)"
+            where.append(printed if status == "etiquetas_impressas" else "NOT " + printed)
     if status == "prontos":
         filter_joins = laudos.EXAM_AND_PATIENT_JOINS
         where.append(laudos.READY_TO_SEND)
@@ -140,15 +154,24 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
         where.append(reserved + (" IS NULL" if status == "pendentes" else " IS NOT NULL"))
     column = "p.integrador_recebido_em" if dataPor == "importacao" else "p.dt_pedido"
     ordering = ("p.integrador_recebido_em DESC," if dataPor == "importacao" else "") + "p.dt_pedido DESC,p.id_item_pedido DESC"
+    if dataPor == "impressao":
+        column = "impressa.confirmada"
+        ordering = column + " DESC,p.id_item_pedido DESC"
+
+    def date_bound(day):
+        if dataPor == "impressao":
+            return datetime.combine(day,time.min,agenda.SAO_PAULO).astimezone(timezone.utc).replace(tzinfo=None)
+        return day
+
     if inicio:
         where.append(column + ">=?")
-        params.append(inicio)
+        params.append(date_bound(inicio))
     if fim:
         if fim == date.max:
             where.append(column + " IS NOT NULL")
         else:
             where.append(column + "<?")
-            params.append(fim + timedelta(days=1))
+            params.append(date_bound(fim + timedelta(days=1)))
     if busca.strip():
         like = busca.strip().replace("[","[[]").replace("%","[%]").replace("_","[_]") + "%"
         where.append("(p.nm_paciente LIKE ? OR p.iap_id_exame LIKE ? OR CONVERT(varchar(20),p.id_item_pedido)=?)")
@@ -165,13 +188,19 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
         COALESCE(v.NoPaciente,CASE WHEN ident.total=1 THEN ident.NoPaciente END) AS noPaciente,
         CASE WHEN v.NoPaciente IS NOT NULL THEN 1 ELSE ident.total END AS correspondencias,
         CASE WHEN p.iap_entregue=1 OR p.iap_data_entrega IS NOT NULL THEN 1 ELSE 0 END AS enviado,
+        ultima.solicitada AS etiquetaSolicitadaEm,ultima.usuario AS etiquetaSolicitadaPor,
+        CASE WHEN ultima.confirmada IS NULL THEN CONVERT(varchar(36),ultima.lote) END AS etiquetaLotePendente,
+        impressa.confirmada AS etiquetaImpressaEm,impressa.usuario AS etiquetaImpressaPor,
         cancelado.motivo AS motivoCancelamento,cancelado.usuario AS canceladoPor,cancelado.em_utc AS canceladoEmUtc,
         p.iap_status AS statusEnvio, l.estado AS envioEstado,l.simulado AS envioSimulado,l.id AS tentativaEnvio,
         CASE WHEN p.prontuario>0 AND """+laudos.READY+""" THEN 1 ELSE 0 END AS laudoDisponivel,
         COALESCE(e.unidade_reserva,a.unidade_reserva) AS reserva,COALESCE(e.unidade_entrada,a.unidade_entrada) AS entrada,
         COALESCE(e.unidade_execucao,a.unidade_execucao) AS execucao
       FROM pagina k JOIN dbo.t_pedidos_ame2 p ON p.id_origem_int=k.id_origem_int AND p.id_item_pedido=k.id_item_pedido
-      """+laudos.EXAM_AND_PATIENT_JOINS+"""
+      """+laudos.EXAM_AND_PATIENT_JOINS+f"""
+      OUTER APPLY (SELECT TOP (1) et.lote,et.solicitada,et.confirmada,et.usuario FROM dbo.IntegradorEtiqueta et
+          WHERE {label_match} ORDER BY et.solicitada DESC,et.lote DESC) ultima
+      {printed_join}
       LEFT JOIN dbo.IntegradorPedidoCancelado cancelado ON cancelado.origem=k.id_origem_int AND cancelado.item=k.id_item_pedido
       OUTER APPLY (SELECT TOP (1) id,estado,simulado FROM dbo.IntegradorEnvioSalutem WHERE origem=p.id_origem_int
         AND item=p.id_item_pedido AND exame=p.iap_id_exame ORDER BY id DESC) l ORDER BY k.linha"""
@@ -319,11 +348,13 @@ class LabelRun(BaseModel):
     origem: Positive
     pedidos: list[Binding] = Field(min_length=1,max_length=500)
     layout: labels.Layout
+    novasVias: list[Item] | None = Field(default=None,max_length=500)
 
 
 class Confirmation(BaseModel):
     lote: UUID
     origem: Positive
+    item: Item | None = None
 
 
 @app.post("/api/etiquetas")
@@ -332,17 +363,27 @@ def label_run(body: LabelRun, user: User):
     expected = {p.item:p.exame for p in body.pedidos}
     if len(expected)!=len(body.pedidos) or any(p.origem!=body.origem for p in body.pedidos):
         raise HTTPException(400,"Confira a origem e os pedidos das etiquetas.")
+    if body.novasVias is not None and not set(body.novasVias).issubset(expected):
+        raise HTTPException(400,"A nova via precisa pertencer à seleção.")
     contents = labels.pdf(list(expected.values()),body.layout)
     with transaction() as c:
         access(c,user,"operar")
         origin_ok(c,body.origem)
         lock_source(c,body.origem)
         slots = ",".join("?" for _ in expected)
-        orders = f"FROM dbo.t_pedidos_ame2 WITH (UPDLOCK,HOLDLOCK) WHERE id_origem_int=? AND id_item_pedido IN ({slots})"
+        orders = f"""FROM dbo.t_pedidos_ame2 p WITH (UPDLOCK,HOLDLOCK) WHERE p.id_origem_int=?
+            AND p.id_item_pedido IN ({slots}) AND (p.iap_status IS NULL OR p.iap_status<>N'CANCELADO')"""
         actual = c.execute("SELECT id_item_pedido,LTRIM(RTRIM(iap_id_exame)) " + orders,
                            body.origem, *expected).fetchall()
         if dict(actual) != expected:
             conflict("O vínculo para impressão mudou. Atualize a lista.")
+        if body.novasVias is not None:
+            previous = c.execute("SELECT p.id_item_pedido "+orders+""" AND EXISTS (
+                SELECT 1 FROM dbo.IntegradorEtiqueta et WHERE et.origem=p.id_origem_int
+                AND et.item=p.id_item_pedido AND et.exame=p.iap_id_exame AND et.cancelada IS NULL)""",
+                body.origem,*expected).fetchall()
+            if any(r[0] not in body.novasVias for r in previous):
+                conflict("Outra emissão já foi registrada. Atualize a fila e confira a etiqueta antes de gerar uma nova via.")
         c.execute("""INSERT dbo.IntegradorEtiqueta(lote,origem,item,exame,usuario)
                      SELECT ?,id_origem_int,id_item_pedido,LTRIM(RTRIM(iap_id_exame)),? """ + orders,
                   run_id, user, body.origem, *expected)
@@ -356,15 +397,20 @@ def confirm_labels(body: Confirmation, user: User):
         access(c,user,"operar")
         origin_ok(c,body.origem)
         lock_source(c,body.origem)
-        rows=c.execute("""SELECT l.cancelada,l.exame,p.iap_id_exame
+        selection="lote=? AND origem=? AND usuario=?"
+        args=[str(body.lote),body.origem,user]
+        if body.item is not None:
+            selection+=" AND item=?"
+            args.append(body.item)
+        rows=c.execute("""SELECT l.cancelada,l.exame,p.iap_id_exame,p.iap_status
             FROM dbo.IntegradorEtiqueta l WITH (UPDLOCK,HOLDLOCK)
             LEFT JOIN dbo.t_pedidos_ame2 p WITH (UPDLOCK,HOLDLOCK)
               ON p.id_origem_int=l.origem AND p.id_item_pedido=l.item
-            WHERE l.lote=? AND l.origem=? AND l.usuario=?""",str(body.lote),body.origem,user).fetchall()
-        if not rows or any(row[0] or row[1]!=(row[2] or "").strip() for row in rows):
+            WHERE """+selection,*args).fetchall()
+        if not rows or any(row[0] or row[1]!=(row[2] or "").strip() or (row[3] or "").strip().upper()=="CANCELADO" for row in rows):
             conflict("Lote de impressão inválido ou exame desassociado.")
         c.execute("""UPDATE dbo.IntegradorEtiqueta SET confirmada=SYSUTCDATETIME()
-            WHERE lote=? AND origem=? AND usuario=? AND confirmada IS NULL""",str(body.lote),body.origem,user)
+            WHERE """+selection+" AND confirmada IS NULL",*args)
     return {"confirmado":True}
 
 class SimulateReport(Binding, extra="forbid"):

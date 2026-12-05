@@ -630,3 +630,64 @@ class SQLTests(unittest.TestCase):
         confirmation=main.Confirmation(origem=7,lote=UUID(response.headers["x-lote"]))
         main.confirm_labels(confirmation,"operador")
         self.assertIn("ETIQUETA CONFIRMADA",[r["operacao"] for r in main.history("operador",7,34)])
+
+    def test_label_queues_follow_current_binding_and_physical_confirmation(self):
+        from datetime import date
+        from uuid import UUID
+        from integracao.labels import Layout
+        with transaction() as c:
+            c.execute("""INSERT t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo)
+                VALUES(88,'Etiquetas A','Salutem',1),(89,'Etiquetas B','Salutem',1)""")
+            c.execute("INSERT T_Usuarios(Id_Usuario,ativo,p_reserva_exame) VALUES('etiquetador',1,1)")
+            c.executemany("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,iap_id_exame,dt_pedido)
+                VALUES(88,?,?,'20261101')""",[(i,f"B28{i:05}") for i in range(1,45)])
+            c.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,iap_id_exame,iap_status)
+                VALUES(88,45,NULL,NULL),(88,46,'B2800046','CANCELADO'),(89,1,'B2800001',NULL)""")
+            c.execute("""INSERT IntegradorEtiqueta(lote,origem,item,exame,usuario,confirmada)
+                VALUES(NEWID(),89,1,'B2800001','operador',GETUTCDATE()),
+                      (NEWID(),88,1,'B2899999','operador',GETUTCDATE())""")
+
+        def queue(status, page=1, **opts):
+            return main.orders("operador",88,"etiquetas_"+status,opts.pop("busca",""),page,**opts)
+        pending=queue("pendentes")
+        self.assertTrue(pending["proxima"])
+        self.assertEqual(len(pending["items"]),40)
+        self.assertEqual([r["item"] for r in queue("pendentes",2)["items"]],["4","3","2","1"])
+        self.assertFalse(queue("impressas")["items"])
+
+        layout=Layout(modelo="0718",esquerda=7,topo=5,intervalo_x=2,intervalo_y=1,posicao=1)
+        rows=[main.Binding(origem=88,item=i,exame=f"B28{i:05}") for i in (1,2)]
+        request=main.LabelRun(origem=88,pedidos=rows,layout=layout,novasVias=[])
+        def generate(body):
+            return main.Confirmation(origem=88,lote=UUID(main.label_run(body,"operador").headers["x-lote"]))
+        lot=generate(request)
+        self.assertEqual(queue("pendentes",item=1)["items"][0]["etiquetaLotePendente"].lower(),str(lot.lote))
+        self.assertFalse(queue("impressas")["items"])
+        with self.assertRaises(HTTPException):
+            generate(request)
+        one=lot.model_copy(update={"item":1})
+        with self.assertRaises(HTTPException):
+            main.confirm_labels(one,"etiquetador")
+        main.confirm_labels(one,"operador")
+        main.confirm_labels(one,"operador")
+        self.assertEqual([r["item"] for r in queue("impressas")["items"]],["1"])
+        self.assertFalse(queue("pendentes",item=1)["items"])
+        self.assertTrue(queue("pendentes",item=2)["items"])
+        main.confirm_labels(lot,"operador")
+
+        with transaction() as c:
+            c.execute("""UPDATE IntegradorEtiqueta SET confirmada=CASE item
+                WHEN 1 THEN '2026-12-06T02:59:00' ELSE '2026-12-06T03:00:00' END WHERE lote=?""",str(lot.lote))
+        today=date(2026,12,5)
+        filtered=queue("impressas",inicio=today,fim=today,dataPor="impressao")["items"]
+        self.assertEqual([r["item"] for r in filtered],["1"])
+        self.assertEqual(filtered[0]["etiquetaImpressaPor"],"operador")
+        self.assertEqual([r["item"] for r in queue("impressas",dataPor="impressao")["items"]],["2","1"])
+        repeat=generate(request.model_copy(update={"pedidos":rows[:1],"novasVias":[1]}))
+        self.assertTrue(queue("impressas",item=1)["items"][0]["etiquetaLotePendente"])
+        with transaction() as c:
+            c.execute("UPDATE t_pedidos_ame2 SET iap_id_exame=NULL WHERE id_origem_int=88 AND id_item_pedido=1")
+        with self.assertRaises(HTTPException):
+            main.confirm_labels(repeat,"operador")
+        self.assertFalse(queue("impressas",item=1)["items"])
+        self.assertEqual([e["operacao"] for e in main.history("operador",88,1)].count("ETIQUETA CONFIRMADA"),2)
