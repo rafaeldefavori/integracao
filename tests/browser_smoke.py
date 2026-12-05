@@ -210,7 +210,7 @@ def run():
   page.get_by_role('button',name='Agendador de laudos').click()
   page.get_by_role('button',name='Novo horário').click()
   page.get_by_label('Horário diário').fill('17:35')
-  page.get_by_label('Clínica Limeira').check()
+  page.get_by_role('checkbox',name='Clínica Limeira',exact=True).check()
   page.get_by_label('Retorno simulado do AME').select_option('negativo')
   page.get_by_role('button',name='Salvar horário').click()
   expect(page.locator('#conteudo')).to_contain_text('17:35 · Ativo')
