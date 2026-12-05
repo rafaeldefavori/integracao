@@ -51,7 +51,7 @@ block=f"""{start}
     location /integracao/ {{
         proxy_pass http://127.0.0.1:{port}/;
         proxy_set_header Host $host;
-        proxy_read_timeout 90s;
+        proxy_read_timeout 180s;
     }}
 {end}
 """

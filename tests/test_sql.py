@@ -45,10 +45,17 @@ CREATE TABLE Web_Integracao_Salutem_Auditoria(IntegracaoId int,IdItemPedido bigi
 CREATE TABLE Web_Integracao_Etiquetas(Id_Exame nvarchar(9),GerarEtiqueta bit);
 INSERT t_unidades_iap VALUES(1,'Unidade A'),(2,'Unidade B');
 INSERT T_Usuarios VALUES('operador',1,0,1,1,0,0,0);
-INSERT t_config_integracoes VALUES(7,'Origem fictícia','Salutem',1,5432);
+INSERT t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo,BANCO_PORTA) VALUES(7,'Origem fictícia','Salutem',1,5432);
 INSERT T_Pacientes(No_Paciente,Nome_Paciente,Data_Nascimento) VALUES(0,N'Reservado',NULL),(13,N'Paciente Teste','20000101');
 INSERT T_Medicos VALUES(0,N'Reservado'),(23,N'Médico Teste');
 INSERT T_Tipos_Exame VALUES(3,'Anatomopatológico','B',1);
+ALTER TABLE T_Usuarios ADD Senha_Usuario nvarchar(40);
+ALTER TABLE t_config_integracoes ADD ENDPOINT_DEVOLUCAO nvarchar(1000),ENDPOINT_LOGIN nvarchar(50),ENDPOINT_SENHA nvarchar(200);
+ALTER TABLE t_pedidos_ame2 ADD prontuario bigint,iap_resp_entrega nvarchar(100),iap_obs_entrega ntext;
+ALTER TABLE T_Exames ADD oculta_paciente bit,auditoria bit,auditoria_baixa bit,entregue_em nvarchar(50),ultima_alteracao_caderno nvarchar(250);
+ALTER TABLE T_Arq_Exames ADD No_Paciente int,Laudo_Liberado bit,Data_Saida datetime,oculta_paciente bit,
+ auditoria bit,auditoria_baixa bit,entregue_em nvarchar(50),ultima_alteracao_caderno nvarchar(250),data_entrega datetime;
+CREATE TABLE T_log_caderno(id_alteracao int PRIMARY KEY,id_exame nvarchar(9),usuario nvarchar(20),data datetime,anterior nvarchar(1000),alteracao nvarchar(1000));
 """
 # Dobra de teste para a procedure do IAP. A produção usa a procedure já instalada.
 RESERVE_PROC = """
@@ -91,6 +98,9 @@ class SQLTests(unittest.TestCase):
             col="IdExame" if table=="T_Unimed_Exames_Vinculo" else "ID_EXAME"
             cur.execute(f"CREATE TABLE {table}({col} nvarchar(9))")
         cur.execute("CREATE PROCEDURE Web_Integracao_AlocarFaixa AS SELECT 1")
+        cur.execute("""CREATE VIEW dbo.exames_geral_internet AS
+            SELECT id_exame,data_saida,laudo_liberado,oculta_paciente,auditoria,auditoria_baixa FROM dbo.T_Exames
+            UNION ALL SELECT id_exame,data_saida,laudo_liberado,oculta_paciente,auditoria,auditoria_baixa FROM dbo.T_Arq_Exames""")
         cur.execute(RESERVE_PROC);con.close()
         cls.env=patch.dict(os.environ,INTEGRACAO_ODBC=base+";Database=EXAMES2026");cls.env.start()
         schema.main();schema.main()
@@ -108,7 +118,7 @@ class SQLTests(unittest.TestCase):
     def test_catalog_with_legacy_names_and_imported_orders(self):
         from integracao.db import origin_ok
         with transaction() as c:
-            c.execute("""INSERT t_config_integracoes VALUES
+            c.execute("""INSERT t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo,BANCO_PORTA) VALUES
                 (21,N'Clínica Limeira',NULL,NULL,NULL),
                 (22,N'SBO',N'Antigo',1,5432),
                 (23,N'Unidade Oeste',N'Legado hospitalar',1,5544),
@@ -133,7 +143,7 @@ class SQLTests(unittest.TestCase):
 
     def test_page_then_identify_only_the_requested_row(self):
         with transaction() as c:
-            c.execute("INSERT t_config_integracoes VALUES(44,'Fila teste','Salutem',1,5432)")
+            c.execute("INSERT t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo,BANCO_PORTA) VALUES(44,'Fila teste','Salutem',1,5432)")
             c.execute("INSERT T_Pacientes(No_Paciente,Nome_Paciente,Data_Nascimento) VALUES(88,N'Paciente Único','20010101'),(89,N'Paciente Unico','20010101')")
             for item in range(2001,2044):
                 c.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,dt_nascimento,
@@ -204,6 +214,65 @@ class SQLTests(unittest.TestCase):
             self.assertEqual([r["item"] for r in rows],["72","70","71"])
             self.assertEqual(list(map(tuple,c.execute("""SELECT item,unidade FROM IntegradorEvento
                 WHERE operacao='RESERVA' AND item IN (70,71,72) ORDER BY item"""))),[(70,1),(71,2),(72,2)])
+
+    def delivery(self,item):
+        exam=self.prepare(item)
+        with transaction() as c:
+            c.execute("UPDATE T_Usuarios SET Senha_Usuario='teste' WHERE Id_Usuario='operador'")
+            c.execute("""UPDATE t_config_integracoes SET ENDPOINT_DEVOLUCAO='https://ame.test/receber',
+                ENDPOINT_LOGIN='teste',ENDPOINT_SENHA='teste' WHERE id_origem_int=7""")
+            c.execute("UPDATE t_pedidos_ame2 SET prontuario=123 WHERE id_item_pedido=?",item)
+            c.execute("UPDATE T_Exames SET Laudo_Liberado=1,Data_Saida=GETDATE() WHERE Id_Exame=?",exam)
+        return main.SendReport(origem=7,item=item,exame=exam,destino="ame.test")
+
+    def test_send_and_open_the_exact_delivered_pdf(self):
+        body=self.delivery(80)
+        pdf=b"%PDF-1.4 teste"
+        with patch.object(main.laudos,"generate",return_value=pdf) as gen, patch.object(
+                main.laudos,"deliver",return_value=("ENVIADO",200,"Recebido.")) as post:
+            self.assertEqual(main.report_destination("operador",7,80,body.exame)["prontuario"],"123")
+            self.assertEqual(main.send_report(body,"operador")["estado"],"ENVIADO")
+            with self.assertRaises(HTTPException):
+                main.send_report(body,"operador")
+            gen.assert_called_once_with("operador","teste",body.exame,123)
+            self.assertEqual(post.call_args.args[-1],main.laudos.envelope(80,123,pdf))
+            self.assertEqual(main.sent_report("operador",7,80,body.exame).body,pdf)
+            gen.assert_called_once()
+        with transaction() as c:
+            self.assertEqual(tuple(c.execute("SELECT iap_status,iap_entregue,iap_resp_entrega FROM t_pedidos_ame2 WHERE id_item_pedido=80").fetchone()),("OK",True,"operador"))
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM T_log_caderno WHERE id_exame=?",body.exame).fetchone()[0],1)
+
+    def test_review_uncertain_delivery_and_retry_a_rejection(self):
+        body=self.delivery(81)
+        with patch.object(main.laudos,"generate",return_value=b"%PDF-test"),patch.object(main.laudos,"deliver",
+            side_effect=[("FALHA",422,"Recusado."),("A_CONFIRMAR",None,"Resposta desconhecida.")]) as post:
+            self.assertEqual(main.send_report(body,"operador")["estado"],"FALHA")
+            self.assertEqual(main.send_report(body,"operador")["estado"],"A_CONFIRMAR")
+            with self.assertRaises(HTTPException):
+                main.send_report(body,"operador")
+            self.assertEqual(post.call_count,2)
+        row=main.orders("operador",7,"falhas","",1,None,None,81)["items"][0]
+        review=main.ReviewDelivery(**body.model_dump(),tentativa=row["tentativaEnvio"],recebido=True,motivo="Recebimento confirmado no teste")
+        self.assertEqual(main.review_delivery(review,"operador")["estado"],"ENVIADO")
+        self.assertEqual(main.sent_report("operador",7,81,body.exame).body,b"%PDF-test")
+        with self.assertRaises(HTTPException):
+            main.review_delivery(review,"operador")
+        self.assertIn("CONFERÊNCIA DE ENTREGA",[r["operacao"] for r in main.history("operador",7,81)])
+
+    def test_audit_and_delphi_failure_prevent_transmission(self):
+        body=self.delivery(82)
+        with transaction() as c:
+            c.execute("UPDATE T_Exames SET auditoria=1 WHERE Id_Exame=?",body.exame)
+        with patch.object(main.laudos,"deliver") as post,patch.object(main.laudos,"generate",side_effect=HTTPException(502,"Gerador indisponível.")) as gen:
+            with self.assertRaises(HTTPException):
+                main.send_report(body,"operador")
+            gen.assert_not_called()
+            with transaction() as c:
+                c.execute("UPDATE T_Exames SET auditoria_baixa=1 WHERE Id_Exame=?",body.exame)
+            with self.assertRaises(HTTPException):
+                main.send_report(body,"operador")
+            post.assert_not_called()
+        self.assertEqual(main.orders("operador",7,"falhas","",1,None,None,82)["items"][0]["envioEstado"],"FALHA")
 
     def test_stages_are_independent(self):
         exam=self.prepare(31)

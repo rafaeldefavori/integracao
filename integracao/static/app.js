@@ -222,7 +222,8 @@ function orderRow(r) {
   const procedure = dom('td',r.procedimento || '—');
   if (r.medico) procedure.append(dom('small',r.medico));
   const status = dom('td');
-  const badge = state.remote ? 'Na origem' : r.enviado ? 'Enviado' : r.statusEnvio || (r.exame ? 'Reservado' : r.conferido ? 'Conferido' : 'A conferir');
+  const delivery = {FALHA:'Falha no envio',A_CONFIRMAR:'Entrega a confirmar'}[r.envioEstado];
+  const badge = state.remote ? 'Na origem' : r.enviado ? 'Enviado' : delivery || r.statusEnvio || (r.laudoDisponivel ? 'Laudo liberado · aguardando envio' : '') || (r.exame ? 'Reservado' : r.conferido ? 'Conferido' : 'A conferir');
   status.append(dom('span',badge,'tag '+(r.conferido || r.exame ? 'ok' : 'warn')));
   if (!state.remote) status.append(dom('small',identified(r) ? 'Paciente IAP #'+r.noPaciente : Number(r.correspondencias)>1 ? 'Possíveis cadastros' : 'Paciente a identificar'));
   if (r.exame) status.append(dom('strong',r.exame));
@@ -232,6 +233,17 @@ function orderRow(r) {
     const confirm = button(r.conferido?'Retirar conferência':'Confirmar conferência',()=>confer(r),r.conferido?'':'primary');
     confirm.disabled = !canConfirm(r);
     actions.append(confirm);
+  }
+  if (!state.remote && r.exame) {
+    if (r.enviado) {
+      const pdf = dom('a','Ver laudo enviado');
+      pdf.href = 'api/laudos/enviado?'+new URLSearchParams(binding(r));
+      pdf.target = '_blank'; pdf.rel = 'noopener'; actions.append(pdf);
+    } else if (r.envioEstado==='A_CONFIRMAR' && permission('cancelar')) {
+      actions.append(button('Conferir entrega',()=>deliveryReview(r)));
+    } else if (r.laudoDisponivel && r.statusEnvio==null && permission('operar')) {
+      actions.append(button(r.envioEstado==='FALHA'?'Tentar envio novamente':'Enviar laudo',()=>deliveryDialog(r),'primary'));
+    }
   }
   actions.append(button('Abrir',()=>details(r))); last.append(actions);
   tr.append(td,who,procedure,dom('td',r.clinica || '—','row-clinical'),status,last);
@@ -344,6 +356,38 @@ async function details(r) {
     }
     if (!rows.length) list.append(dom('p','Nenhuma operação registrada pelo integrador.'));
   }));
+}
+async function deliveryDialog(r) {
+  const target = await api('api/laudos/destino?'+new URLSearchParams(binding(r)));
+  const out = show('Enviar laudo ao Salutem','Pedido '+r.item);
+  out.append(fields([['Exame',r.exame],['Paciente',r.paciente],['Origem',$('origem').selectedOptions[0].text],
+    ['Prontuário na origem',target.prontuario],['Servidor de destino',target.destino]]));
+  out.append(button('Confirmar envio do laudo',async()=>{
+    let result;
+    try {
+      result = await api('api/laudos/enviar','POST',{...binding(r),destino:target.destino});
+    } catch (error) {
+      await refreshItem(r,error.message); say(error.message,true); return;
+    }
+    await refreshItem(r,result.mensagem);
+    if (result.estado!=='ENVIADO') say(result.mensagem,true);
+  },'primary'));
+}
+function deliveryReview(r) {
+  const out = show('Conferir entrega no Salutem','Pedido '+r.item+' · '+r.exame);
+  out.append(dom('p','Confira o prontuário no sistema de origem e registre o resultado da verificação.'));
+  const reason = field(out,'Como o recebimento foi verificado?','');
+  reason.maxLength=300;
+  const actions=dom('div',null,'actions');
+  for (const [label,received] of [['Origem confirmou o recebimento',true],['Origem confirmou que não recebeu',false]]) {
+    actions.append(button(label,async()=>{
+      if (!reason.value.trim()) throw new Error('Informe o resultado da verificação.');
+      const result=await api('api/laudos/conferir-entrega','POST',{...binding(r),tentativa:r.tentativaEnvio,
+        recebido:received,motivo:reason.value.trim()});
+      await refreshItem(r,result.mensagem);
+    }));
+  }
+  out.append(actions);
 }
 function cancelDialog(r) {
   const out=show('Desassociar exame '+r.exame,'Pedido '+r.item);

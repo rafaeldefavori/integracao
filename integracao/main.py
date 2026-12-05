@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import labels, operations, pacientes
+from . import labels, operations, pacientes, laudos
 from .db import ORIGENS, access, conflict, lock_source, origin_ok, records, transaction
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -104,7 +104,7 @@ def context(user: User):
 
 
 @app.get("/api/pedidos")
-def orders(user: User, origem: Positive, status: Literal["abertos","reservados","pendentes","enviados","desassociados","todos"]="abertos",
+def orders(user: User, origem: Positive, status: Literal["abertos","reservados","pendentes","enviados","desassociados","falhas","todos"]="abertos",
            busca: str=Query("", max_length=80), pagina: int=Query(1, ge=1, le=100000),
            inicio: date | None=None, fim: date | None=None, item: Item | None=None):
     if inicio and fim and inicio > fim:
@@ -118,6 +118,10 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
     reserved = "NULLIF(LTRIM(RTRIM(p.iap_id_exame)),'')"
     if status in ("abertos","reservados","pendentes"):
         where.append("NOT " + sent)
+    if status == "falhas":
+        where.extend(["NOT "+sent,"""(SELECT TOP (1) l.estado FROM dbo.IntegradorEnvioSalutem l
+            WHERE l.origem=p.id_origem_int AND l.item=p.id_item_pedido AND l.exame=p.iap_id_exame
+            ORDER BY l.id DESC) IN ('FALHA','A_CONFIRMAR')"""])
     if status == "desassociados":
         where.extend([reserved+" IS NULL", """EXISTS (SELECT 1 FROM dbo.IntegradorEvento ev
           WHERE ev.origem=p.id_origem_int AND ev.item=p.id_item_pedido AND ev.operacao='DESASSOCIACAO')"""])
@@ -146,7 +150,8 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
         COALESCE(v.NoPaciente,CASE WHEN ident.total=1 THEN ident.NoPaciente END) AS noPaciente,
         CASE WHEN v.NoPaciente IS NOT NULL THEN 1 ELSE ident.total END AS correspondencias,
         CASE WHEN p.iap_entregue=1 OR p.iap_data_entrega IS NOT NULL THEN 1 ELSE 0 END AS enviado,
-        p.iap_status AS statusEnvio,
+        p.iap_status AS statusEnvio, l.estado AS envioEstado,l.id AS tentativaEnvio,
+        CASE WHEN p.prontuario>0 AND """+laudos.READY+""" THEN 1 ELSE 0 END AS laudoDisponivel,
         COALESCE(e.unidade_reserva,a.unidade_reserva) AS reserva,COALESCE(e.unidade_entrada,a.unidade_entrada) AS entrada,
         COALESCE(e.unidade_execucao,a.unidade_execucao) AS execucao
       FROM pagina k JOIN dbo.t_pedidos_ame2 p ON p.id_origem_int=k.id_origem_int AND p.id_item_pedido=k.id_item_pedido
@@ -156,7 +161,9 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
         AND Data_Nascimento>=p.dt_nascimento AND Data_Nascimento<DATEADD(day,1,p.dt_nascimento)
         AND No_Paciente<>0) ident
       LEFT JOIN dbo.T_Exames e ON e.Id_Exame=p.iap_id_exame
-      LEFT JOIN dbo.T_Arq_Exames a ON a.Id_Exame=p.iap_id_exame ORDER BY k.linha"""
+      LEFT JOIN dbo.T_Arq_Exames a ON a.Id_Exame=p.iap_id_exame
+      OUTER APPLY (SELECT TOP (1) id,estado FROM dbo.IntegradorEnvioSalutem WHERE origem=p.id_origem_int
+        AND item=p.id_item_pedido AND exame=p.iap_id_exame ORDER BY id DESC) l ORDER BY k.linha"""
     start = (pagina-1)*40+1
     with transaction() as c:
         access(c, user)
@@ -250,7 +257,11 @@ def history(user: User, origem: Positive, item: Item):
             FROM dbo.IntegradorEtiqueta WHERE origem=? AND item=?
             UNION ALL SELECT 'ETIQUETA CONFIRMADA',exame,NULL,usuario,NULL,confirmada
             FROM dbo.IntegradorEtiqueta WHERE origem=? AND item=? AND confirmada IS NOT NULL
-            ORDER BY data DESC""",origem,item,origem,item,origem,item))
+            UNION ALL SELECT 'ENVIO DE LAUDO',exame,NULL,usuario,detalhe,criado
+            FROM dbo.IntegradorEnvioSalutem WHERE origem=? AND item=?
+            UNION ALL SELECT 'CONFERÊNCIA DE ENTREGA',exame,NULL,revisado_por,revisao,revisado_em
+            FROM dbo.IntegradorEnvioSalutem WHERE origem=? AND item=? AND revisado_em IS NOT NULL
+            ORDER BY data DESC""",origem,item,origem,item,origem,item,origem,item,origem,item))
 
 
 
@@ -305,3 +316,38 @@ def confirm_labels(body: Confirmation, user: User):
         c.execute("""UPDATE dbo.IntegradorEtiqueta SET confirmada=SYSUTCDATETIME()
             WHERE lote=? AND origem=? AND usuario=? AND confirmada IS NULL""",str(body.lote),body.origem,user)
     return {"confirmado":True}
+
+class SendReport(Binding):
+    destino: str = Field(min_length=1,max_length=255)
+
+
+class ReviewDelivery(Unlink):
+    tentativa: Item
+    recebido: bool
+
+
+@app.get("/api/laudos/destino")
+def report_destination(user: User, origem: Positive, item: Item, exame: Exam):
+    body = Binding(origem=origem,item=item,exame=exame)
+    with transaction() as c:
+        chart,url,*_ = laudos.eligible(c,body,user)
+    return {"destino":laudos.urlsplit(url).netloc,"prontuario":str(chart)}
+
+
+@app.post("/api/laudos/enviar")
+def send_report(body: SendReport,user: User):
+    return laudos.send(body,user)
+
+
+@app.post("/api/laudos/conferir-entrega")
+def review_delivery(body: ReviewDelivery,user: User):
+    return laudos.reconcile(body,user)
+
+
+@app.get("/api/laudos/enviado")
+def sent_report(user: User, origem: Positive, item: Item, exame: Exam):
+    with transaction() as c:
+        access(c,user)
+        origin_ok(c,origem,consulta=True)
+        pdf = laudos.stored_pdf(c,origem,item,exame)
+    return Response(pdf,media_type="application/pdf",headers={"Content-Disposition":f'inline; filename="{exame}.pdf"'})

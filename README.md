@@ -31,7 +31,7 @@ location = /integracao { return 301 /integracao/; }
 location /integracao/ {
     proxy_pass http://127.0.0.1:7140/;
     proxy_set_header Host $host;
-    proxy_read_timeout 90s;
+    proxy_read_timeout 180s;
 }
 ```
 
@@ -49,8 +49,16 @@ O instalador exige a estrutura Salutem já usada no IAP Web (alocador, reserva, 
 
 A desassociação exige supervisão administrativa, administração de usuários ou gerenciamento de integrações. Bloqueios incluem exame compartilhado, arquivado, com envio, execução, assinatura, conteúdo de laudo, bloco, procedimento ou documento. Para uma reserva antiga do Delphi sem evento de reserva web, a aplicação compara paciente, data, tipo, ficha de anatomia e observação do pedido com o padrão legado. Falha em qualquer verificação reverte toda a operação. Nenhum cancelamento externo é transmitido ao Salutem.
 
+## Devolução manual de laudos ao Salutem
+
+O integrador usa o **IAPBackend Delphi** configurado em `MedicalPdf__BaseUrl` no `.env` do IAP Web de homologação. Ele autentica o operador em `/api/v1/auth/login` e chama `/api/v1/laudos/gerar-pdf` com o token temporário desse usuário, o número do exame e o timbrado. A aplicação valida o número do exame retornado, o tipo do arquivo e os bytes do PDF.
+
+No pedido reservado, **Enviar laudo** mostra o exame, o prontuário e o servidor da origem para confirmação. Confira se `ENDPOINT_DEVOLUCAO`, `ENDPOINT_LOGIN` e `ENDPOINT_SENHA` em `t_config_integracoes` apontam para o ambiente pretendido. A liberação depende da saída do exame, visibilidade, auditoria e vínculo do paciente. Na entrega ao Salutem são enviados `itemPedidoExameId`, `pacienteId` (prontuário), `crm` vazio e `arquivo` em Base64 com autenticação Basic. O aceite HTTP 200 permite registrar a entrega no pedido, no caderno e no histórico.
+
+**Ver laudo enviado** abre o PDF preservado no envio. Para entregas antigas, o integrador também lê o JSON salvo pelo Delphi em `iap_obs_entrega` quando o item e o prontuário coincidem. O filtro **Falhas de envio / a confirmar** reúne as novas tentativas com pendência. Falhas de geração ou recusas explícitas permitem nova tentativa manual. Em caso de resposta inconclusiva, a supervisão usa **Conferir entrega** depois de verificar o prontuário na origem. A revisão grava o operador e o motivo. Um aceite HTTP 200 já registrado só admite concluir a baixa local.
+
 ## Validação
 
 `python -m unittest discover -s tests -v` verifica as regras de acesso e entradas. Os testes SQL utilizam exclusivamente uma instância descartável local do SQL Server 2022 com compatibilidade 100. O arquivo de CI cria essa instância, usa pacientes sintéticos e um substituto da procedure legada para testar a transação, as unidades, a desassociação, o bloqueio por vínculo compartilhado e a emissão de etiquetas. A validação do fluxo completo com a procedure instalada, PostgreSQL, sessão do IAP Web e impressão física é feita na homologação do laboratório.
 
-Esta entrega usa a importação manual Salutem. Tasy, Unimed, Albert Sabin, agendamento e envio de laudos são etapas seguintes.
+Esta entrega usa a importação manual Salutem. Tasy, Unimed, Albert Sabin e os agendamentos são etapas seguintes.
