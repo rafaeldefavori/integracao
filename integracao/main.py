@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from . import labels, operations, pacientes, laudos, agenda, agenda_importacao, unimed
-from .db import ORIGENS, access, conflict, lock_source, origin_ok, records, transaction
+from .db import ORIGENS, access, conflict, lock_source, origin_ok, queue_table, records, transaction
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 assets = Path(__file__).with_name("static")
@@ -108,6 +108,15 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
            busca: str=Query("", max_length=80), pagina: int=Query(1, ge=1, le=100000),
            inicio: date | None=None, fim: date | None=None, item: Item | None=None,
            dataPor: Literal["pedido","importacao","impressao"]="pedido"):
+    with transaction() as c:
+        access(c,user)
+        situation=origin_ok(c,origem,consulta=True,unimed=True)
+        return order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor)
+
+
+def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor):
+    mv=situation.startswith("unimed")
+    table=queue_table(situation)
     if inicio and fim and inicio > fim:
         raise HTTPException(400,"Intervalo de datas inválido.")
     where = ["p.id_origem_int=?"]
@@ -137,8 +146,8 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
             printed = f"EXISTS (SELECT 1 FROM dbo.IntegradorEtiqueta et WHERE {label_match} AND et.confirmada IS NOT NULL)"
             where.append(printed if status == "etiquetas_impressas" else "NOT " + printed)
     if status == "prontos":
-        filter_joins = laudos.EXAM_AND_PATIENT_JOINS
-        where.append(laudos.READY_TO_SEND)
+        filter_joins = laudos.patient_joins(mv)
+        where.append(laudos.ready_to_send(mv))
     if status in ("abertos","reservados","pendentes"):
         where.append("NOT " + sent)
     if status == "falhas":
@@ -176,12 +185,18 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
         like = busca.strip().replace("[","[[]").replace("%","[%]").replace("_","[_]") + "%"
         where.append("(p.nm_paciente LIKE ? OR p.iap_id_exame LIKE ? OR CONVERT(varchar(20),p.id_item_pedido)=?)")
         params.extend([like, like, busca.strip()])
+        if mv:
+            where[-1] = "(" + where[-1] + " OR CONVERT(varchar(20),p.pedido)=? OR CONVERT(varchar(20),p.atendimento)=? OR CONVERT(varchar(20),p.codigo_pai)=? OR CONVERT(varchar(20),p.codigo)=?)"
+            params.extend([busca.strip()]*4)
+    extra = ("CONVERT(varchar(20),p.pedido) AS pedido,CONVERT(varchar(20),p.codigo_pai) AS codigoPai,"
+             "CONVERT(varchar(20),p.codigo) AS codigo,CONVERT(varchar(20),p.atendimento) AS atendimento,p.vinculo," if mv else "")
+    readiness = "p.iap_conferido=1 AND p.vinculo>0" if mv else "p.prontuario>0"
     sql = f"""WITH pedidos AS (
       SELECT TOP (?) p.id_origem_int,p.id_item_pedido,ROW_NUMBER() OVER(ORDER BY {ordering}) AS linha
-      FROM dbo.t_pedidos_ame2 p """ + filter_joins + " WHERE " + " AND ".join(where) + f"""
+      FROM {table} p """ + filter_joins + " WHERE " + " AND ".join(where) + f"""
       ORDER BY {ordering}), pagina AS (
       SELECT * FROM pedidos WHERE linha BETWEEN ? AND ?)
-      SELECT CONVERT(varchar(20),p.id_item_pedido) AS item,p.nm_paciente AS paciente,p.dt_nascimento AS nascimento,
+      SELECT {extra} CONVERT(varchar(20),p.id_item_pedido) AS item,p.nm_paciente AS paciente,p.dt_nascimento AS nascimento,
         p.cpf,p.celular,p.sexo,p.nm_medico AS medico,p.exame AS procedimento,p.dt_pedido AS data,p.iap_conferido AS conferido,
         p.integrador_recebido_em AS importadoEm,p.integrador_fuso_incerto AS fusoIncerto,
         CONVERT(nvarchar(max),p.observacao_pedido) AS clinica,NULLIF(LTRIM(RTRIM(p.iap_id_exame)),'') AS exame,
@@ -194,11 +209,11 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
         impressa.confirmada AS etiquetaImpressaEm,impressa.usuario AS etiquetaImpressaPor,
         cancelado.motivo AS motivoCancelamento,cancelado.usuario AS canceladoPor,cancelado.em_utc AS canceladoEmUtc,
         p.iap_status AS statusEnvio, l.estado AS envioEstado,l.simulado AS envioSimulado,l.id AS tentativaEnvio,
-        CASE WHEN p.prontuario>0 AND """+laudos.READY+""" THEN 1 ELSE 0 END AS laudoDisponivel,
+        CASE WHEN {readiness} AND """+laudos.READY+f""" THEN 1 ELSE 0 END AS laudoDisponivel,
         COALESCE(e.unidade_reserva,a.unidade_reserva) AS reserva,COALESCE(e.unidade_entrada,a.unidade_entrada) AS entrada,
         COALESCE(e.unidade_execucao,a.unidade_execucao) AS execucao
-      FROM pagina k JOIN dbo.t_pedidos_ame2 p ON p.id_origem_int=k.id_origem_int AND p.id_item_pedido=k.id_item_pedido
-      """+laudos.EXAM_AND_PATIENT_JOINS+f"""
+      FROM pagina k JOIN {table} p ON p.id_origem_int=k.id_origem_int AND p.id_item_pedido=k.id_item_pedido
+      """+laudos.patient_joins(mv)+f"""
       OUTER APPLY (SELECT TOP (1) et.lote,et.solicitada,et.confirmada,et.usuario,et.reimpressao,et.motivo_reimpressao
           FROM dbo.IntegradorEtiqueta et
           WHERE {label_match} ORDER BY et.solicitada DESC,et.lote DESC) ultima
@@ -207,12 +222,9 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
       OUTER APPLY (SELECT TOP (1) id,estado,simulado FROM dbo.IntegradorEnvioSalutem WHERE origem=p.id_origem_int
         AND item=p.id_item_pedido AND exame=p.iap_id_exame ORDER BY id DESC) l ORDER BY k.linha"""
     start = (pagina-1)*40+1
-    with transaction() as c:
-        access(c, user)
-        situation = origin_ok(c, origem, consulta=True)
-        if status == "prontos" and situation != "salutem":
-            return {"items": [], "proxima": False}
-        rows = records(c.execute(sql, start+40, *params, start, start+40))
+    if status == "prontos" and situation not in ("salutem","unimed"):
+        return {"items": [], "proxima": False}
+    rows = records(c.execute(sql, start+40, *params, start, start+40))
     return {"items": rows[:40], "proxima": len(rows)>40}
 
 
@@ -276,8 +288,8 @@ def reserve(body: Reserve, request: Request, user: User):
 def change(body: UnitChange, user: User):
     with transaction() as c:
         access(c,user,"operar")
-        origin_ok(c,body.origem)
-        operations.register_unit(c,body.origem,body.item,body.exame,body.etapa,body.unidade,body.anterior,user)
+        mv=origin_ok(c,body.origem,unimed=True)=="unimed"
+        operations.register_unit(c,body.origem,body.item,body.exame,body.etapa,body.unidade,body.anterior,user,mv=mv)
     return {"gravado":True}
 
 
@@ -285,8 +297,8 @@ def change(body: UnitChange, user: User):
 def unlink(body: Unlink, user: User):
     with transaction() as c:
         access(c,user,"cancelar")
-        origin_ok(c,body.origem)
-        operations.unlink(c,body.origem,body.item,body.exame,body.motivo,user)
+        mv=origin_ok(c,body.origem,unimed=True)=="unimed"
+        operations.unlink(c,body.origem,body.item,body.exame,body.motivo,user,mv=mv)
     return {"gravado":True}
 
 
@@ -319,8 +331,8 @@ class Cancelamento(BaseModel, extra="forbid"):
 def cancel_orders(body: Cancelamento, user: User):
     with transaction() as c:
         access(c,user,"cancelar")
-        origin_ok(c,body.origem)
-        total = operations.cancel_orders(c,body.origem,{r.item:r.exame for r in body.pedidos},body.motivo,user)
+        mv=origin_ok(c,body.origem,unimed=True)=="unimed"
+        total = operations.cancel_orders(c,body.origem,{r.item:r.exame for r in body.pedidos},body.motivo,user,mv=mv)
     return {"cancelados":total, "jaCancelados":len(body.pedidos)-total}
 
 
@@ -328,7 +340,10 @@ def cancel_orders(body: Cancelamento, user: User):
 def history(user: User, origem: Positive, item: Item):
     with transaction() as c:
         access(c,user)
-        origin_ok(c,origem,consulta=True)
+        mv=origin_ok(c,origem,consulta=True,unimed=True).startswith("unimed")
+        conference = """ UNION ALL SELECT COALESCE(ev.acao,N'CONFERÊNCIA'),NULL,NULL,ev.usuario,ev.justificativa,ev.em_utc
+            FROM dbo.IntegradorPedidoConferencia ev JOIN dbo.IntegradorPedidoItem i ON i.origem=ev.origem AND i.pedido=ev.pedido
+            WHERE i.origem=? AND i.item_legado=? AND (ev.item IS NULL OR ev.item=i.item_legado)""" if mv else ""
         return records(c.execute("""SELECT operacao,exame,unidade,usuario,motivo,em_utc AS data
             FROM dbo.IntegradorEvento WHERE origem=? AND item=?
             UNION ALL SELECT N'CANCELAMENTO DO PEDIDO',exame,NULL,usuario,motivo,em_utc
@@ -344,7 +359,7 @@ def history(user: User, origem: Positive, item: Item):
             FROM dbo.IntegradorEnvioSalutem WHERE origem=? AND item=?
             UNION ALL SELECT 'CONFERÊNCIA DE ENTREGA',exame,NULL,revisado_por,revisao,revisado_em
             FROM dbo.IntegradorEnvioSalutem WHERE origem=? AND item=? AND revisado_em IS NOT NULL
-            ORDER BY data DESC""",origem,item,origem,item,origem,item,origem,item,origem,item,origem,item))
+            """+conference+" ORDER BY data DESC",*([origem,item]*(7 if mv else 6))))
 
 
 
@@ -384,10 +399,10 @@ def label_run(body: LabelRun, user: User):
     contents = labels.pdf(list(expected.values()),body.layout)
     with transaction() as c:
         access(c,user,"operar")
-        origin_ok(c,body.origem)
+        table=queue_table(origin_ok(c,body.origem,unimed=True))
         lock_source(c,body.origem)
         slots = ",".join("?" for _ in expected)
-        orders = f"""FROM dbo.t_pedidos_ame2 p WITH (UPDLOCK,HOLDLOCK)
+        orders = f"""FROM {table} p WITH (UPDLOCK,HOLDLOCK)
             CROSS APPLY (SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.IntegradorEtiqueta et
                 WHERE et.origem=p.id_origem_int AND et.item=p.id_item_pedido AND et.exame=p.iap_id_exame
                 AND et.cancelada IS NULL) THEN 1 ELSE 0 END AS reimpressao) v
@@ -414,17 +429,17 @@ def label_run(body: LabelRun, user: User):
 def confirm_labels(body: Confirmation, user: User):
     with transaction() as c:
         access(c,user,"operar")
-        origin_ok(c,body.origem)
+        table=queue_table(origin_ok(c,body.origem,unimed=True))
         lock_source(c,body.origem)
         selection="lote=? AND origem=? AND usuario=?"
         args=[str(body.lote),body.origem,user]
         if body.item is not None:
             selection+=" AND item=?"
             args.append(body.item)
-        rows=c.execute("""SELECT l.cancelada,l.exame,p.iap_id_exame,p.iap_status,
+        rows=c.execute(f"""SELECT l.cancelada,l.exame,p.iap_id_exame,p.iap_status,
                 l.confirmada,l.reimpressao,l.motivo_reimpressao
             FROM dbo.IntegradorEtiqueta l WITH (UPDLOCK,HOLDLOCK)
-            LEFT JOIN dbo.t_pedidos_ame2 p WITH (UPDLOCK,HOLDLOCK)
+            LEFT JOIN {table} p WITH (UPDLOCK,HOLDLOCK)
               ON p.id_origem_int=l.origem AND p.id_item_pedido=l.item
             WHERE """+selection,*args).fetchall()
         if not rows or any(row[0] or row[1]!=(row[2] or "").strip() or (row[3] or "").strip().upper()=="CANCELADO" for row in rows):
@@ -482,8 +497,8 @@ def review_delivery(body: ReviewDelivery,user: User):
 def sent_report(user: User, origem: Positive, item: Item, exame: Exam):
     with transaction() as c:
         access(c,user)
-        origin_ok(c,origem,consulta=True)
-        pdf = laudos.stored_pdf(c,origem,item,exame)
+        mv=origin_ok(c,origem,consulta=True,unimed=True).startswith("unimed")
+        pdf = laudos.stored_pdf(c,origem,item,exame,mv)
     return Response(pdf,media_type="application/pdf",headers={"Content-Disposition":f'inline; filename="{exame}.pdf"'})
 
 @app.get("/api/agenda")
@@ -530,10 +545,11 @@ def import_now(origem: Positive,user: User):
 def import_items(run: Item,user: User,depois: int=Query(0,ge=0)):
     with transaction() as c:
         access(c,user)
-        rows=records(c.execute("""SELECT TOP(51) CONVERT(varchar(20),i.item) AS item,i.erro,p.dt_pedido AS data,
-            p.integrador_recebido_em AS importadoEm,p.integrador_fuso_incerto AS fusoIncerto
+        rows=records(c.execute("""SELECT TOP(51) CONVERT(varchar(20),i.item) AS item,i.erro,COALESCE(p.dt_pedido,CONVERT(date,(mv.recebido_utc AT TIME ZONE 'UTC') AT TIME ZONE 'E. South America Standard Time')) AS data,
+            COALESCE(p.integrador_recebido_em,CONVERT(datetime2,(mv.importado_utc AT TIME ZONE 'UTC') AT TIME ZONE 'E. South America Standard Time')) AS importadoEm,p.integrador_fuso_incerto AS fusoIncerto
             FROM dbo.IntegradorImportacaoItem i JOIN dbo.IntegradorImportacaoExecucao e ON e.id=i.execucao
             LEFT JOIN dbo.t_pedidos_ame2 p ON p.id_origem_int=e.origem AND p.id_item_pedido=i.item AND i.erro IS NULL
+            LEFT JOIN dbo.IntegradorPedido mv ON mv.origem=e.origem AND mv.pedido=i.item
             WHERE i.execucao=? AND i.item>? ORDER BY i.item""",run,depois))
         return {"items":rows[:50],"proxima":len(rows)>50}
 
@@ -598,3 +614,91 @@ def unimed_reserve(origem: Positive, pedido: Item, body: UnimedReservation, user
         access(c,user,'operar')
         unimed.check_origin(c,origem,write=True)
         return unimed.reserve(c,origem,pedido,body.paciente,body.unidade,body.tipo,user)
+
+
+class UnimedConference(UnimedPatient):
+    conferido: bool = True
+
+
+@app.put('/api/unimed/{origem}/itens/{item}/conferencia')
+def unimed_item_conference(origem: Positive,item: Item,body: UnimedConference,user: User):
+    with transaction() as c:
+        access(c,user,"operar")
+        unimed.check_origin(c,origem,write=True)
+        receipt=unimed.receipt_for_item(c,origem,item)
+        if body.conferido:
+            unimed.confirm(c,origem,receipt,body.anterior,body.paciente,body.justificativa.strip(),user,item)
+        else:
+            unimed.unconfirm(c,origem,receipt,item,body.paciente,user)
+    return {"conferido":body.conferido}
+
+
+class NewPatient(BaseModel,extra='forbid'):
+    nome: str = Field(min_length=3,max_length=80)
+    nascimento: date
+    sexo: Literal[1,2]
+    cpf: str | None = Field(default=None,max_length=16)
+    celular: str | None = Field(default=None,max_length=20)
+    justificativa: str = Field(default="",max_length=300)
+
+
+@app.post('/api/unimed/{origem}/itens/{item}/paciente')
+def unimed_create_patient(origem: Positive,item: Item,body: NewPatient,user: User):
+    with transaction() as c:
+        access(c,user,"operar")
+        unimed.check_origin(c,origem,write=True)
+        return unimed.create_patient(c,origem,item,body,user)
+
+
+class ReservationItem(BaseModel):
+    item: Item
+    paciente: Positive
+
+
+class UnimedBatch(BaseModel,extra='forbid'):
+    itens: list[ReservationItem] = Field(min_length=1,max_length=500)
+    unidade: int
+    tipo: Positive
+
+
+@app.post('/api/unimed/{origem}/reservas')
+def unimed_batch(origem: Positive,body: UnimedBatch,user: User):
+    with transaction() as c:
+        access(c,user,"operar")
+        unimed.check_origin(c,origem,write=True)
+        lock_source(c,origem)
+        expected={i.item:i.paciente for i in body.itens}
+        if len(expected)!=len(body.itens):
+            conflict("Há itens repetidos na seleção.")
+        groups={}
+        slots=",".join("?" for _ in expected)
+        for receipt,item in c.execute(f"""SELECT pedido,item_legado FROM dbo.IntegradorPedidoItem WHERE origem=?
+                AND item_legado IN ({slots}) ORDER BY pedido,item_legado""",origem,*expected).fetchall():
+            groups.setdefault((receipt,expected[item]),[]).append(item)
+        if sum(map(len,groups.values()))!=len(expected):
+            conflict("Um item selecionado não pertence à origem.")
+        result=[]
+        for (receipt,patient),items in groups.items():
+            reserved=unimed.reserve(c,origem,receipt,patient,body.unidade,body.tipo,user,set(items))
+            result.extend(dict(item=str(item),exame=exam) for item,exam in zip(items,reserved["exames"],strict=True))
+    return result
+
+
+class ReceiptSelection(BaseModel):
+    pedidos: list[Item] = Field(min_length=1,max_length=500)
+
+
+@app.post('/api/unimed/{origem}/cancelamento/itens')
+def unimed_cancellation_preview(origem: Positive,body: ReceiptSelection,user: User):
+    with transaction() as c:
+        access(c,user,"cancelar")
+        unimed.check_origin(c,origem,write=True)
+        ids=sorted(set(body.pedidos))
+        slots=",".join("?" for _ in ids)
+        rows=records(c.execute(f"""SELECT CONVERT(varchar(20),pedido) AS pedido,CONVERT(varchar(20),id_item_pedido) AS item,
+            CONVERT(varchar(20),codigo_pai) AS codigoPai,CONVERT(varchar(20),codigo) AS codigo,iap_id_exame AS exame
+            FROM dbo.IntegradorFilaUnimed WHERE id_origem_int=? AND pedido IN ({slots}) ORDER BY pedido,id_item_pedido""",
+                               origem,*ids))
+        if {int(r["pedido"]) for r in rows}!=set(ids) or len(rows)>500:
+            conflict("Confira os pedidos e selecione até 500 itens por lote.")
+        return rows

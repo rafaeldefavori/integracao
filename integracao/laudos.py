@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from fastapi import HTTPException
 
-from .db import access, conflict, origin_ok, transaction
+from .db import access, conflict, origin_ok, queue_table, transaction
 
 
 # Os mesmos aliases são usados na fila e na revalidação imediatamente antes da baixa local.
@@ -50,6 +50,23 @@ READY_TO_SEND = " AND ".join(("p.iap_status IS NULL", "p.prontuario>0", "ISNULL(
     "p.iap_data_entrega IS NULL", READY, VISIBLE_ON_INTERNET, UNIQUE_EXAM, NO_PRIOR_DELIVERY))
 
 
+def patient_joins(mv):
+    if not mv:
+        return EXAM_AND_PATIENT_JOINS
+    return EXAM_AND_PATIENT_JOINS.replace(
+        "LEFT JOIN dbo.Web_Salutem_PacienteVinculo v ON v.IntegracaoId=p.id_origem_int AND v.IdItemPedido=p.id_item_pedido",
+        "CROSS APPLY (SELECT p.vinculo AS NoPaciente) v")
+
+
+UNIQUE_UNIMED = """(SELECT COUNT_BIG(*) FROM dbo.T_Unimed_Exames_Vinculo WHERE IdExame=p.iap_id_exame)=1
+    AND NOT EXISTS(SELECT 1 FROM dbo.t_pedidos_ame2 WHERE iap_id_exame=p.iap_id_exame)
+    AND NOT EXISTS(SELECT 1 FROM dbo.T_Tasy_Exames_Vinculo WHERE Id_Exame=p.iap_id_exame)"""
+
+
+def ready_to_send(mv):
+    return READY_TO_SEND.replace(UNIQUE_EXAM, UNIQUE_UNIMED).replace("p.prontuario>0","p.iap_conferido=1 AND p.vinculo>0") if mv else READY_TO_SEND
+
+
 def url_checked(value, label):
     url = (value or "").strip()
     try:
@@ -75,7 +92,7 @@ def pdf_bytes(encoded):
     return pdf
 
 
-def generate(user, password, exam, chart):
+def generate(user, password, exam, chart, system="Salutem"):
     base = url_checked(os.getenv("MedicalPdf__BaseUrl"),"MedicalPdf__BaseUrl").rstrip("/")
     try:
         with httpx.Client(trust_env=False, timeout=httpx.Timeout(60,connect=8)) as client:
@@ -86,7 +103,7 @@ def generate(user, password, exam, chart):
                 raise ValueError()
             when = datetime.now(ZoneInfo("America/Sao_Paulo")).strftime("%d/%m/%Y %H:%M")
             payload = dict(id_exame=exam,timbrado="1",dados_faturamento=" ",
-                           rodape=f"Integração Salutem | {user} | {when} | Prontuário {chart}")
+                           rodape=f"Integração {system} | {user} | {when} | Prontuário {chart}")
             response = client.post(base+"/api/v1/laudos/gerar-pdf",headers={"X-IAP-Token":token},json=payload)
             response.raise_for_status()
             data = {k.lower():v for k,v in response.json().items()}
@@ -116,28 +133,30 @@ def sending(origem,item):
 
 def eligible(c, body, user, permission="operar"):
     access(c,user,permission)
-    origin_ok(c,body.origem)
+    situation = origin_ok(c,body.origem,unimed=True)
+    mv = situation=="unimed"
+    table = queue_table(situation)
     row = c.execute("""SELECT p.prontuario,p.iap_entregue,p.iap_data_entrega,p.iap_status,
         CASE WHEN """+READY+""" THEN 1 ELSE 0 END AS pronto,
         COALESCE(e.No_Paciente,a.No_Paciente) AS paciente,
         CASE WHEN """+VISIBLE_ON_INTERNET+""" THEN 1 ELSE 0 END AS visivel,
-        CASE WHEN """+UNIQUE_EXAM+""" THEN 1 ELSE 0 END AS exclusivo,
+        CASE WHEN """+(UNIQUE_UNIMED if mv else UNIQUE_EXAM)+""" THEN 1 ELSE 0 END AS exclusivo,
         CASE WHEN """+NO_PRIOR_DELIVERY+""" THEN 1 ELSE 0 END AS sem_entrega
-        FROM dbo.t_pedidos_ame2 p WITH (UPDLOCK,HOLDLOCK)
-        """+EXAM_AND_PATIENT_JOINS+"""
-        WHERE p.id_origem_int=? AND p.id_item_pedido=? AND p.iap_id_exame=?""",
+        FROM """+table+""" p WITH (UPDLOCK,HOLDLOCK)
+        """+patient_joins(mv)+"""
+        WHERE p.id_origem_int=? AND p.id_item_pedido=? AND p.iap_id_exame=?""" + (" AND p.iap_conferido=1 AND p.vinculo>0" if mv else ""),
         body.origem,body.item,body.exame).fetchone()
     if not row or row[1] or row[2] or row[3] is not None:
         conflict("O pedido mudou, já está em envio ou foi entregue. Atualize a lista.")
-    if not row.pronto or not row.prontuario or row.prontuario<=0:
+    if not row.pronto or (not mv and (not row.prontuario or row.prontuario<=0)):
         conflict("Confira paciente, prontuário, liberação, saída, visibilidade e auditoria do exame.")
     if not row.visivel:
-        conflict("O exame não está liberado para entrega na consulta usada pelo Salutem.")
+        conflict("O exame não está liberado para entrega na consulta de laudos.")
     if not row.exclusivo:
         conflict("O exame está associado a mais de um pedido.")
     if not row.sem_entrega:
         conflict("Confira o histórico antes de tentar outro envio.")
-    return row.prontuario,row.paciente
+    return row.prontuario or 0,row.paciente
 
 
 def simulation_attempt(c,body,user,chart,state,detail,pdf=None,run=None):
@@ -154,6 +173,10 @@ def mark_delivered(c, body, user, payload, simulated):
         SELECT @@ROWCOUNT""",user,json.dumps(payload),body.origem,body.item,body.exame,int(payload["pacienteId"]))
     if c.fetchone()[0]!=1:
         conflict("O pedido mudou. Confira a entrega antes de atualizar o caderno.")
+    record_delivery(c,body,user,"Entrega simulada via Salutem" if simulated else "Entrega via integração Salutem")
+
+
+def record_delivery(c,body,user,note):
     for table in ("T_Exames","T_Arq_Exames"):
         row = c.execute(f"""SELECT entregue_em,ultima_alteracao_caderno,data_entrega FROM dbo.{table}
             WITH (UPDLOCK,HOLDLOCK) WHERE Id_Exame=?""",body.exame).fetchone()
@@ -164,7 +187,7 @@ def mark_delivered(c, body, user, payload, simulated):
             c.execute("""INSERT dbo.T_log_caderno(id_alteracao,id_exame,usuario,data,anterior,alteracao)
                 SELECT ISNULL(MAX(id_alteracao),0)+1,?,?,GETDATE(),?,?
                 FROM dbo.T_log_caderno WITH (TABLOCKX,HOLDLOCK)""",body.exame,user,before,
-                "Entrega simulada via Salutem" if simulated else "Entrega via integração Salutem")
+                note)
             return
     conflict("Exame não localizado para registrar a entrega no caderno.")
 
@@ -189,12 +212,13 @@ def simulate(body,user,*,run=None):
     permission = "agendar" if run is not None else "operar"
     with sending(body.origem,body.item):
         with transaction() as c:
+            mv=origin_ok(c,body.origem,unimed=True)=="unimed"
             chart,patient = eligible(c,body,user,permission)
             pw = c.execute("SELECT Senha_Usuario FROM dbo.T_Usuarios WHERE Id_Usuario=? AND ativo=1",user).fetchone()
         try:
             if not pw or not pw[0]:
                 raise HTTPException(409,"O login do operador não está disponível para gerar o PDF.")
-            pdf = generate(user,pw[0],body.exame,chart)
+            pdf = generate(user,pw[0],body.exame,chart,"Unimed Piracicaba") if mv else generate(user,pw[0],body.exame,chart)
         except HTTPException as error:
             with transaction() as c:
                 simulation_attempt(c,body,user,chart,"FALHA",error.detail,run=run)
@@ -202,7 +226,6 @@ def simulate(body,user,*,run=None):
                     complete_scheduled_item(c,run,body,"FALHA",error.detail)
             raise
 
-        payload = envelope(body.item,chart,pdf)
         if body.cenario=="positivo":
             state,code,message = "ENVIADO",200,"Aceite simulado (HTTP 200). Entrega registrada na homologação."
         else:
@@ -211,9 +234,19 @@ def simulate(body,user,*,run=None):
             if eligible(c,body,user,permission)!=(chart,patient):
                 conflict("O paciente ou prontuário mudou durante a geração. Atualize o pedido.")
             attempt_id = simulation_attempt(c,body,user,chart,"A_CONFIRMAR",message,pdf,run)
-            c.execute("""UPDATE dbo.t_pedidos_ame2 SET iap_status='ENVIO WEB'
-                WHERE id_origem_int=? AND id_item_pedido=?""",body.origem,body.item)
-            finish(c,body,attempt_id,state,code,message,user,payload,simulated=True)
+            if mv:
+                key=c.execute("SELECT codigo_pai,codigo FROM dbo.IntegradorFilaUnimed WHERE id_origem_int=? AND id_item_pedido=? AND iap_id_exame=?",
+                              body.origem,body.item,body.exame).fetchone()
+                if not key:
+                    conflict("O vínculo da Unimed mudou.")
+                c.execute("""UPDATE dbo.IntegradorEnvioSalutem SET estado=?,http_status=?,detalhe=? WHERE id=?""",
+                          state,code,f"{message} Item {key[0]}/{key[1]}.",attempt_id)
+                if state=="ENVIADO":
+                    record_delivery(c,body,user,"Entrega simulada via Unimed Piracicaba")
+            else:
+                c.execute("""UPDATE dbo.t_pedidos_ame2 SET iap_status='ENVIO WEB'
+                    WHERE id_origem_int=? AND id_item_pedido=?""",body.origem,body.item)
+                finish(c,body,attempt_id,state,code,message,user,envelope(body.item,chart,pdf),simulated=True)
             if run is not None:
                 complete_scheduled_item(c,run,body,state,message)
         return dict(simulado=True,estado=state,http_status=code,mensagem=message)
@@ -238,11 +271,13 @@ def reconcile(body,user):
     return dict(estado=state,mensagem=message)
 
 
-def stored_pdf(c,origin,item,exam):
+def stored_pdf(c,origin,item,exam,mv=False):
     row = c.execute("""SELECT TOP (1) pdf FROM dbo.IntegradorEnvioSalutem WHERE origem=?
         AND item=? AND exame=? AND estado='ENVIADO' ORDER BY id DESC""",origin,item,exam).fetchone()
     if row:
         return bytes(row[0])
+    if mv:
+        raise HTTPException(404,"A entrega legada não possui PDF arquivado neste integrador.")
     old = c.execute("""SELECT CONVERT(nvarchar(max),iap_obs_entrega),prontuario FROM dbo.t_pedidos_ame2
         WHERE id_origem_int=? AND id_item_pedido=? AND iap_id_exame=?
         AND (iap_entregue=1 OR iap_data_entrega IS NOT NULL)""",origin,item,exam).fetchone()

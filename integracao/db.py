@@ -130,7 +130,7 @@ ORIGENS = ORIGENS_CADASTRADAS + """
 """
 
 
-def origin_ok(c, origin, *, consulta=False):
+def origin_ok(c, origin, *, consulta=False, unimed=False):
     row = c.execute(ORIGENS_CADASTRADAS + " AND c.id_origem_int=?", origin).fetchone()
     if not row:
         if c.execute("SELECT TOP (1) 1 FROM dbo.t_pedidos_ame2 WHERE id_origem_int=?", origin).fetchone():
@@ -138,6 +138,8 @@ def origin_ok(c, origin, *, consulta=False):
                 return "historica"
             raise HTTPException(409, "Esta origem histórica está disponível apenas para consulta.")
         raise HTTPException(404, "Origem não localizada no cadastro ou nos pedidos AME.")
+    if unimed and (row.situacao == "unimed" or (consulta and row.situacao == "unimed_inativa")):
+        return row.situacao
     if row.situacao in ("outro", "unimed", "unimed_inativa"):
         raise HTTPException(409, "Esta origem utiliza outra integração.")
     if not consulta and row.situacao != "salutem":
@@ -153,3 +155,7 @@ def unit_ok(c, unit):
 def event(c, origin, item, exam, action, unit, user, reason=None):
     c.execute("""INSERT dbo.IntegradorEvento(origem,item,exame,operacao,unidade,usuario,motivo)
                  VALUES(?,?,?,?,?,?,?)""", origin, item, exam, action, unit, user, reason)
+
+
+def queue_table(situation):
+    return "dbo.IntegradorFilaUnimed" if situation.startswith("unimed") else "dbo.t_pedidos_ame2"

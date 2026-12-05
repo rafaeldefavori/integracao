@@ -7,7 +7,7 @@ from threading import Event
 
 from fastapi import HTTPException
 
-from . import agenda, agenda_importacao
+from . import agenda, agenda_importacao, unimed
 from .db import origin_ok, transaction
 
 # Mesmas colunas do SalutemWorkflowRepository.ImportAsync do IAP Web.
@@ -116,8 +116,54 @@ def record_batch(run,ids,cols,source,forced_error=None):
             record_batch(run,ids[mid:],cols,source)
 
 
+def import_unimed(run,cfg):
+    marker=unimed.legacy_source(cfg,run.origem)
+    after=run.ultimo_item
+    with unimed.mysql_reader(cfg) as cur:
+        cur.execute("SELECT MAX(id) FROM receipts")
+        ceiling=cur.fetchone()[0] or 0
+        while after<ceiling:
+            cur.execute("SELECT id FROM receipts WHERE id>%s AND id<=%s ORDER BY id LIMIT %s",(after,ceiling,BATCH))
+            ids=[r[0] for r in cur.fetchall()]
+            if not ids:
+                break
+            slots=",".join("?" for _ in ids)
+            with transaction() as c:
+                present={r[0] for r in c.execute(f"SELECT pedido FROM dbo.IntegradorPedido WHERE origem=? AND pedido IN ({slots})",
+                                                 run.origem,*ids)}
+            missing=[key for key in ids if key not in present]
+            if missing:
+                params=",".join("%s" for _ in missing)
+                cur.execute(f"SELECT id,received_at,CAST(payload AS CHAR CHARACTER SET utf8mb4) FROM receipts WHERE id IN ({params}) ORDER BY id",missing)
+                for key,received,raw in cur.fetchall():
+                    try:
+                        with transaction() as c:
+                            unimed.check_origin(c,run.origem,write=True)
+                            result=unimed.persist(c,run.origem,key,run.solicitante or "SISTEMA",marker,received,raw)
+                            if result["novo"]:
+                                c.execute("INSERT dbo.IntegradorImportacaoItem(execucao,item) VALUES(?,?)",run.id,key)
+                            c.execute("""UPDATE dbo.IntegradorImportacaoExecucao SET novos=novos+?,existentes=existentes+?,
+                                      ultimo_item=? WHERE id=?""",int(result["novo"]),int(not result["novo"]),key,run.id)
+                    except HTTPException as error:
+                        if error.status_code!=409:
+                            raise
+                        with transaction() as c:
+                            unimed.check_origin(c,run.origem,write=True)
+                            c.execute("INSERT dbo.IntegradorImportacaoItem(execucao,item,erro) VALUES(?,?,?)",run.id,key,error.detail[:200])
+                            c.execute("UPDATE dbo.IntegradorImportacaoExecucao SET rejeitados=rejeitados+1,ultimo_item=? WHERE id=?",key,run.id)
+            with transaction() as c:
+                c.execute("UPDATE dbo.IntegradorImportacaoExecucao SET existentes=existentes+?,ultimo_item=? WHERE id=?",
+                          len(present),ids[-1],run.id)
+            after=ids[-1]
+
+
 def import_orders(run):
     import psycopg
+    with transaction() as c:
+        mv=origin_ok(c,run.origem,unimed=True)=="unimed"
+        cfg=unimed.config(c,run.origem) if mv else None
+    if mv:
+        return import_unimed(run,cfg)
     if os.getenv("Integracoes__PermitirOperacoesSalutem","false").lower() not in ("true","1"):
         raise ImportProblem("Importação desabilitada na configuração de homologação do IAP Web.")
     with transaction() as c:
@@ -164,7 +210,7 @@ def tick(now=None):
             return False
         with transaction() as c:
             agenda_importacao.dispatch(c,now or agenda.local_now())
-            run=c.execute("""SELECT TOP(1) id,origem,ultimo_item FROM dbo.IntegradorImportacaoExecucao
+            run=c.execute("""SELECT TOP(1) id,origem,ultimo_item,solicitante FROM dbo.IntegradorImportacaoExecucao
                 WHERE fim IS NULL ORDER BY id""").fetchone()
             if not run:
                 return False
@@ -178,7 +224,7 @@ def tick(now=None):
             error=exc.detail
         except Exception as exc:
             logging.error("Falha na importação %s, origem %s (%s)",run.id,run.origem,type(exc).__name__)
-            error="Falha ao consultar o Salutem ou gravar na homologação. Confira a conexão e o esquema da origem."
+            error="Falha ao consultar a origem ou gravar na homologação. Confira a conexão e o esquema da origem."
         with transaction() as c:
             c.execute("UPDATE dbo.IntegradorImportacaoExecucao SET fim=SYSUTCDATETIME(),erro=? WHERE id=?",error,run.id)
         return True

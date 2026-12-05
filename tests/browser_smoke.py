@@ -27,19 +27,21 @@ def run():
         total=3,importado=session.get('mv_import',False))],'proxima':False}
    elif path=='/api/unimed/85/recebimentos/41/importar':
     data={'novo':not session.get('mv_import'),'itens':3};session['mv_import']=True
-   elif path=='/api/unimed/85/pedidos':
+   elif path=='/api/pedidos' and q.get('origem')==['85']:
     n=13 if session.get('mv_confirm') else None
-    items=[dict(codigoPai='88',codigo=str(i),descricao='Material '+str(i),exame='B266000'+str(i) if session.get('mv_reserve') else None) for i in (1,2,3)]
-    data={'items':[dict(item='41',paciente='Paciente Unimed',atendimento='68',itens=items,procedimento='Biópsia',
-         noPaciente=n,correspondencias=int(bool(n)),conferido=bool(n),nascimento='2000-02-01',sexo='F')] if session.get('mv_import') else [],'proxima':False}
+    rows=[dict(item=str(80+i),pedido='41',codigoPai='88',codigo=str(i),paciente='Paciente Unimed',atendimento='68',
+        exame='B266000'+str(i) if str(80+i) in session.get('mv_exams',[]) else None,
+        vinculo=n,noPaciente=n,correspondencias=int(bool(n)),conferido=i in session.get('mv_confirm',[]),
+        procedimento='Material '+str(i),nascimento='2000-02-01',sexo='F') for i in (1,2,3)]
+    data={'items':rows if session.get('mv_import') else [],'proxima':False}
    elif path=='/api/unimed/85/pedidos/41/pacientes':
     data={'candidatos':[dict(noPaciente=13,nome='Paciente Unimed',nascimento='2000-02-01',sexo=1,classificacao='OK',criterio='nomeData')]}
-   elif path=='/api/unimed/85/pedidos/41/conferir':
+   elif path=='/api/unimed/85/itens/81/conferencia':
     assert body['paciente']==13 and body['anterior']==0
-    session['mv_confirm']=True;data={'conferido':True}
-   elif path=='/api/unimed/85/pedidos/41/reservar':
-    assert body['paciente']==13 and body['unidade']==2 and body['tipo']==3
-    session['mv_reserve']=True;data={'exames':['B2660001','B2660002','B2660003']}
+    session['mv_confirm']=[1];data={'conferido':True}
+   elif path=='/api/unimed/85/reservas':
+    assert body=={'unidade':2,'tipo':3,'itens':[{'item':'81','paciente':13}]}
+    session['mv_exams']=['81'];data=[{'item':'81','exame':'B2660001'}]
    elif path=='/api/importacoes/agenda':
     if req.method=='POST':
      assert body=={'origem':7,'versao':0,'ativo':True,'intervalo':5,'horarios':['08:00','15:00']}
@@ -315,7 +317,7 @@ def run():
   page.get_by_role('button',name='Novo horário').click()
   page.get_by_label('Horário diário').fill('17:35')
   page.get_by_role('checkbox',name='Clínica Limeira',exact=True).check()
-  page.get_by_label('Retorno simulado do AME').select_option('negativo')
+  page.get_by_label('Retorno simulado').select_option('negativo')
   page.get_by_role('button',name='Salvar horário').click()
   slot=page.get_by_role('table',name='Horários').get_by_role('row').nth(1)
   expect(slot).to_contain_text('17:35');expect(slot).to_contain_text('Ativo')
@@ -395,20 +397,23 @@ def run():
   page.locator('#fechar').click()
   page.select_option('#unidade','2')
   page.select_option('#origem','85')
-  expect(page.locator('#fila-salutem')).to_be_hidden()
+  expect(page.locator('#controle-etiquetas')).to_be_visible()
   page.get_by_role('button',name='Buscar no MySQL').click()
   page.get_by_role('button',name='Importar pedido',exact=True).click()
   expect(page.locator('#lista-unimed')).to_contain_text('Importado')
   page.get_by_role('button',name='Verificar importação').click()
-  expect(page.locator('#mensagem')).to_contain_text('Pedido já importado')
+  expect(page.locator('#mensagem')).to_contain_text('1 já importado')
   page.get_by_role('button',name='Pedidos importados').click()
-  page.get_by_role('button',name='Conferir paciente').click()
+  mvrow=page.locator('#linhas tr[data-item="81"]')
+  mvrow.get_by_role('button',name='Identificar paciente').click()
   dialog.get_by_role('button',name='Selecionar cadastro').click()
   dialog.get_by_role('button',name='Confirmar paciente').click()
-  expect(page.locator('#lista-unimed .identified-name')).to_have_text('Paciente Unimed')
-  page.get_by_role('button',name='Reservar exames').click()
-  dialog.get_by_role('button',name='Reservar 3 exame(s)').click()
-  expect(page.locator('#lista-unimed')).to_contain_text('B2660003')
+  expect(mvrow.locator('.identified-name')).to_have_text('Paciente Unimed')
+  mvrow.get_by_role('button',name='Reservar exame').click()
+  dialog.get_by_role('button',name='Confirmar reserva').click()
+  expect(mvrow).to_contain_text('B2660001')
+  page.get_by_role('button',name='Controle de etiquetas').click()
+  expect(page.locator('#titulo-fila')).to_have_text('Controle de etiquetas')
   expect(page.get_by_role('button',name='Reservar exames')).to_have_count(0)
   page.select_option('#origem','7')
   expect(page.locator('#fila-salutem')).to_be_visible()

@@ -17,7 +17,7 @@ CREATE TABLE T_Usuarios(Id_Usuario nvarchar(20),ativo bit,trocar_senha bit,p_res
 CREATE TABLE t_config_integracoes(id_origem_int int,NOME_INTEGRACAO nvarchar(100),NOME_SISTEMA nvarchar(100),ativo bit,BANCO_PORTA int);
 CREATE TABLE t_unidades_iap(no_unidade int PRIMARY KEY,un_nome nvarchar(50));
 CREATE TABLE T_Tipos_Exame(No_Tipo_Exame int,Nome_Tipo_Exame varchar(80),Prefixo_Codigo char(1),Tipo_Geral bit);
-CREATE TABLE T_Pacientes(No_Paciente int PRIMARY KEY, Nome_Paciente nvarchar(80),Data_Nascimento date,
+CREATE TABLE T_Pacientes(No_Paciente int IDENTITY PRIMARY KEY, Nome_Paciente nvarchar(80),Data_Nascimento date,
  Sexo tinyint,CPF nvarchar(20),CELULAR nvarchar(20));
 CREATE TABLE T_Medicos(No_Medico int PRIMARY KEY, Nome_Medico nvarchar(100));
 CREATE TABLE T_Exames(Id_Exame nvarchar(9) PRIMARY KEY, No_Paciente int NOT NULL REFERENCES T_Pacientes,
@@ -48,7 +48,10 @@ CREATE TABLE Web_Integracao_Etiquetas(Id_Exame nvarchar(9),GerarEtiqueta bit);
 INSERT t_unidades_iap VALUES(1,'Unidade A'),(2,'Unidade B');
 INSERT T_Usuarios VALUES('operador',1,0,1,1,0,0,0);
 INSERT t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo,BANCO_PORTA) VALUES(7,'Origem fictícia','Salutem',1,5432);
+SET IDENTITY_INSERT T_Pacientes ON;
 INSERT T_Pacientes(No_Paciente,Nome_Paciente,Data_Nascimento) VALUES(0,N'Reservado',NULL),(13,N'Paciente Teste','20000101');
+SET IDENTITY_INSERT T_Pacientes OFF;
+ALTER TABLE T_Pacientes ADD Representa_Idade int,Raca int,CADASTRADO_POR nvarchar(20),DATA_CADASTRO datetime;
 INSERT T_Medicos VALUES(0,N'Reservado'),(23,N'Médico Teste');
 INSERT T_Tipos_Exame VALUES(3,'Anatomopatológico','B',1);
 ALTER TABLE T_Usuarios ADD Senha_Usuario nvarchar(40);
@@ -308,7 +311,7 @@ class SQLTests(unittest.TestCase):
     def test_page_then_identify_only_the_requested_row(self):
         with transaction() as c:
             c.execute("INSERT t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo,BANCO_PORTA) VALUES(44,'Fila teste','Salutem',1,5432)")
-            c.execute("INSERT T_Pacientes(No_Paciente,Nome_Paciente,Data_Nascimento) VALUES(88,N'Paciente Único','20010101'),(89,N'Paciente Unico','20010101')")
+            c.execute("SET IDENTITY_INSERT T_Pacientes ON; INSERT T_Pacientes(No_Paciente,Nome_Paciente,Data_Nascimento) VALUES(88,N'Paciente Único','20010101'),(89,N'Paciente Unico','20010101')")
             for item in range(2001,2044):
                 c.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,dt_nascimento,
                     dt_pedido,observacao_pedido) VALUES(44,?,N'Paciente Unico','20010101','20261205',N'Dados da fila')""",item)
@@ -333,7 +336,7 @@ class SQLTests(unittest.TestCase):
             c.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,dt_nascimento,cpf)
                 VALUES(7,5400,N'Lívia de Farias','19960725','01234567890'),
                       (7,5401,N'Carlos Lusitano',NULL,NULL)""")
-            c.execute("""INSERT T_Pacientes(No_Paciente,Nome_Paciente,Data_Nascimento,CPF) VALUES
+            c.execute("""SET IDENTITY_INSERT T_Pacientes ON; INSERT T_Pacientes(No_Paciente,Nome_Paciente,Data_Nascimento,CPF) VALUES
                 (3001,N'Lívia de Farias','19960725',NULL),
                 (3002,N'Livia Souza Fárias','19960725',NULL),
                 (3003,N'Carlos Lusitano','19960725',NULL),
@@ -808,8 +811,7 @@ class SQLTests(unittest.TestCase):
         self.assertEqual(main.unimed_receipts(85,'operador',None,'141')['items'][0]['item'],'543')
         with self.assertRaises(HTTPException):
             main.unimed_import(7,541,'operador')
-        with self.assertRaises(HTTPException):
-            main.orders('operador',85,'todos','',1,None,None)
+        self.assertEqual(main.orders('operador',85,'todos','',1,None,None)['items'],[])
         with ThreadPoolExecutor(2) as pool:
             results=list(pool.map(lambda _:main.unimed_import(85,541,'operador'),range(2)))
         self.assertEqual(sorted(r['novo'] for r in results),[False,True])
@@ -840,7 +842,90 @@ class SQLTests(unittest.TestCase):
         with pymysql.connect(**db) as cn,cn.cursor() as cur:
             cur.execute('SELECT COUNT(*) FROM receipts WHERE imported_at IS NOT NULL')
             self.assertEqual(cur.fetchone()[0],0)
+        self.exercise_unimed_operations(db,payload)
+
+    def exercise_unimed_operations(self,db,payload):
+        import pymysql
+        from datetime import datetime
+        from types import SimpleNamespace
+        from integracao import agenda,agendador,importador,agenda_importacao,labels
+        def queue(status,search=''):
+            return main.orders('operador',85,status,search,1,None,None)['items']
+        rows=sorted(queue('reservados','541'),key=lambda r:r['codigo'])
+        self.assertEqual([(r['pedido'],r['codigoPai'],r['codigo']) for r in rows],[('541','90',str(i)) for i in (1,2,3)])
+        binding=[main.Binding(origem=85,item=r['item'],exame=r['exame']) for r in rows]
+        layout=labels.Layout(modelo='0925',esquerda=0,topo=0,intervalo_x=0,intervalo_y=0,posicao=1)
+        def label(motivo=None):
+            pdf=main.label_run(main.LabelRun(origem=85,pedidos=binding[:2],layout=layout,motivo=motivo),'operador')
+            return main.Confirmation(lote=pdf.headers['x-lote'],origem=85)
+        main.confirm_labels(label(),'operador')
+        with self.assertRaises(HTTPException): label()
+        main.confirm_labels(label('Teste de segunda via'),'operador')
+        self.assertEqual(len(queue('etiquetas_impressas')),2)
+        self.assertEqual(len(queue('etiquetas_pendentes')),1)
+        b=binding[0]
+        self.assertTrue(any(ev['motivo']=='Teste de segunda via' for ev in main.history('operador',85,b.item)))
+        for stage,unit in [('entrada',1),('execucao',2)]:
+            main.change(main.UnitChange(**b.model_dump(),etapa=stage,unidade=unit,anterior=None),'operador')
+        def unlink(i):
+            main.unlink(main.Unlink(**binding[i].model_dump(),motivo='Revisão da reserva'),'operador')
+        with self.assertRaises(HTTPException): unlink(0)
+        unlink(1)
+        self.assertEqual(len(queue('desassociados')),1)
+        self.assertEqual(len(queue('reservados')),2)
+        preview=main.unimed_cancellation_preview(85,main.ReceiptSelection(pedidos=[541]),'operador')
+        self.assertEqual(len(preview),3)
+        def cancel(indices):
+            return main.cancel_orders(main.Cancelamento(origem=85,motivo='Material não recebido',pedidos=[
+                dict(item=binding[i].item,exame=None if i==1 else binding[i].exame) for i in indices]),'operador')
+        with self.assertRaises(HTTPException): cancel([2,0])
+        self.assertEqual(queue('cancelados'),[])
+        self.assertEqual(cancel([1,2])['cancelados'],2)
+        self.assertEqual(len(queue('cancelados')),2)
+        with transaction() as c:
+            self.assertEqual(tuple(c.execute('SELECT No_Paciente,No_Medico FROM T_Exames WHERE Id_Exame=?',binding[2].exame).fetchone()),(0,0))
+            c.execute("UPDATE T_Exames SET Data_Saida=GETDATE(),Laudo_Liberado=1 WHERE Id_Exame=?",b.exame)
+            c.execute("UPDATE T_Usuarios SET Senha_Usuario='ficticia' WHERE Id_Usuario='operador'")
+        self.assertEqual([r['exame'] for r in queue('prontos')],[b.exame])
+        with patch.object(main.laudos,'generate',return_value=b'%PDF-ci'):
+            main.simulate_report(main.SimulateReport(**b.model_dump(),cenario='negativo'),'operador')
+            self.assertEqual(len(queue('falhas')),1)
+            now=datetime(2026,12,5,0,1)
+            with transaction() as c:
+                cfg=agenda.Schedule(horario='00:02',origens=[85],ativo=True,cenario='positivo')
+                slot=agenda.save(c,cfg,'operador',now)['id']
+                agendador.enqueue_due(c,now.replace(minute=2))
+                run=c.execute('SELECT id,origem,responsavel,cenario,preparada FROM IntegradorAgendaExecucao WHERE agenda=?',slot).fetchone()
+                agendador.prepare(c,run)
+                self.assertEqual(c.execute('SELECT item FROM IntegradorAgendaItem WHERE execucao=?',run.id).fetchval(),b.item)
+            main.laudos.simulate(SimpleNamespace(**b.model_dump(),cenario='positivo'),'operador',run=run.id)
+        self.assertEqual(queue('prontos'),[])
+        self.assertEqual(queue('enviados')[0]['exame'],b.exame)
+        self.assertEqual(main.sent_report('operador',85,b.item,b.exame).body,b'%PDF-ci')
+        with pymysql.connect(**db,autocommit=True) as cn,cn.cursor() as cur:
+            new=dict(payload,paciente='NOVO PACIENTE UNIMED',itens=[dict(codigo=1,codigoPai=9921,descricao='Material novo')])
+            cur.execute("INSERT receipts VALUES(545,'NOVO PACIENTE UNIMED',141,NOW(),%s,NULL)",json.dumps(new))
+        with transaction() as c:
+            agenda_importacao.save(c,agenda_importacao.Settings(origem=85,versao=0,ativo=True,intervalo=7,horarios=['15:05']),'operador')
+            runid=agenda_importacao.run_now(c,85,'operador')['id']
+            run=c.execute('SELECT id,origem,ultimo_item,solicitante FROM IntegradorImportacaoExecucao WHERE id=?',runid).fetchone()
+        importador.import_orders(run)
+        with transaction() as c:
+            counts=c.execute('SELECT novos,existentes,rejeitados FROM IntegradorImportacaoExecucao WHERE id=?',run.id).fetchone()
+            self.assertEqual(tuple(counts),(1,1,2))
+        newrow=queue('pendentes','545')[0]
+        newbody=main.NewPatient(nome='NOVO PACIENTE UNIMED',nascimento='2000-01-01',sexo=1)
+        pat=main.unimed_create_patient(85,int(newrow['item']),newbody,'operador')['noPaciente']
+        with self.assertRaises(HTTPException):
+            main.unimed_create_patient(85,int(newrow['item']),newbody,'operador')
+        with transaction() as c:
+            self.assertEqual(c.execute('SELECT Nome_Paciente FROM T_Pacientes WHERE No_Paciente=?',pat).fetchval(),'Novo Paciente Unimed')
+        main.unimed_item_conference(85,int(newrow['item']),main.UnimedConference(anterior=pat,paciente=pat,conferido=False),'operador')
+        self.assertFalse(queue('pendentes','545')[0]['conferido'])
+        main.unimed_item_conference(85,int(newrow['item']),main.UnimedConference(anterior=pat,paciente=pat),'operador')
+        batch=main.UnimedBatch(itens=[{'item':newrow['item'],'paciente':pat}],unidade=1,tipo=3)
+        self.assertEqual(main.unimed_batch(85,batch,'operador'),main.unimed_batch(85,batch,'operador'))
         with transaction() as c:
             c.execute('UPDATE t_config_integracoes SET ativo=0 WHERE id_origem_int=85')
         with self.assertRaises(HTTPException): main.unimed_import(85,541,'operador')
-        self.assertEqual(len(main.unimed_orders(85,'operador',None,'','todos')['items']),1)
+        self.assertEqual(len(main.unimed_orders(85,'operador',None,'','todos')['items']),2)

@@ -89,9 +89,11 @@ def import_order(c, origin, receipt, user):
         row = cur.fetchone()
     if not row:
         raise HTTPException(404, 'Recebimento não encontrado no MySQL.')
-    received, raw = row
+    return persist(c,origin,receipt,user,legacy_source(cfg,origin),*row)
+
+
+def persist(c,origin,receipt,user,marker,received,raw):
     data, _, pairs = decode(raw)
-    marker = legacy_source(cfg, origin)
     # O Delphi também bloqueia primeiro o recebimento, inclusive enquanto ele ainda não existe.
     old = c.execute("""SELECT UrlApi,Payload,CASE WHEN RecebidoEmUtc=CAST(? AS datetime2(3)) THEN 1 ELSE 0 END
         FROM dbo.T_Unimed_Recebimentos WITH(UPDLOCK,HOLDLOCK) WHERE IdRecebimento=?""", received, receipt).fetchone()
@@ -194,7 +196,7 @@ def search_patient(c, origin, receipt, query):
     return pacientes.candidates(c,data['paciente'], date.fromisoformat(data['dtNascimento']), data.get('nrCpf'), patient, query)
 
 
-def confirm(c, origin, receipt, previous, patient, reason, user):
+def confirm(c, origin, receipt, previous, patient, reason, user, item=None):
     current,raw,confirmed = order(c,origin,receipt,lock=True)
     if (current or 0) != previous:
         conflict('O vínculo foi alterado por outro operador. Atualize o pedido.')
@@ -203,9 +205,16 @@ def confirm(c, origin, receipt, previous, patient, reason, user):
         AND CONVERT(date,Data_Nascimento)=CAST(? AS date) THEN 1 ELSE 0 END FROM dbo.T_Pacientes
         WITH(HOLDLOCK) WHERE No_Paciente=? AND No_Paciente>0""",data['paciente'].strip(),data['dtNascimento'],patient),
                   'Selecione um paciente IAP cadastrado.')
-    if current == confirmed == patient:
+    scope = "origem=? AND pedido=?" + (" AND item_legado=?" if item is not None else "")
+    args = (origin,receipt,item) if item is not None else (origin,receipt)
+    rows=c.execute(f"""SELECT i.paciente_conferido,f.iap_status,f.iap_id_exame FROM dbo.IntegradorPedidoItem i
+        JOIN dbo.IntegradorFilaUnimed f ON f.id_origem_int=i.origem AND f.id_item_pedido=i.item_legado
+        WHERE {scope.replace("pedido=?","i.pedido=?")}""",*args).fetchall()
+    if not rows or all(r[1] is not None for r in rows):
+        conflict("O item está cancelado, em entrega ou indisponível.")
+    if current == patient and all(r[0]==patient for r in rows):
         return
-    if not matched[0] and not reason:
+    if not matched[0] and not reason and current!=patient:
         conflict('Informe a justificativa da divergência de nome ou nascimento.')
     if current!=patient and c.execute("""SELECT TOP (1) 1 FROM dbo.T_Unimed_Itens i
             JOIN dbo.T_Unimed_Exames_Vinculo v ON v.IdItem=i.IdItem WHERE i.IdRecebimento=?""",receipt).fetchone():
@@ -213,11 +222,14 @@ def confirm(c, origin, receipt, previous, patient, reason, user):
     c.execute('EXEC dbo.Unimed_VincularPaciente @Id=?,@Anterior=?,@Paciente=?,@Usuario=?',receipt,previous,patient,user)
     c.execute("""UPDATE dbo.IntegradorPedido SET paciente_conferido=?,conferido_por=?,conferido_utc=SYSUTCDATETIME()
                  WHERE origem=? AND pedido=?""",patient,user,origin,receipt)
-    c.execute('INSERT dbo.IntegradorPedidoConferencia(origem,pedido,paciente,usuario,justificativa) VALUES(?,?,?,?,?)',
-              origin,receipt,patient,user,reason or None)
+    c.execute(f"""UPDATE dbo.IntegradorPedidoItem SET paciente_conferido=? WHERE {scope}
+        AND NOT EXISTS(SELECT 1 FROM dbo.IntegradorPedidoCancelado x WHERE x.origem=IntegradorPedidoItem.origem AND x.item=IntegradorPedidoItem.item_legado)""",
+              patient,*args)
+    c.execute('INSERT dbo.IntegradorPedidoConferencia(origem,pedido,paciente,usuario,justificativa,item) VALUES(?,?,?,?,?,?)',
+              origin,receipt,patient,user,reason or None,item)
 
 
-def reserve(c, origin, receipt, patient, unit, kind, user):
+def reserve(c, origin, receipt, patient, unit, kind, user, selected=None):
     current,_,confirmed = order(c,origin,receipt,lock=True)
     if not patient or current!=patient or confirmed!=patient:
         conflict('Confirme o paciente atual antes de reservar o pedido.')
@@ -241,6 +253,14 @@ def reserve(c, origin, receipt, patient, unit, kind, user):
         conflict('A lista de itens do pedido mudou. Confira a importação.')
     exams = []
     for item,_ in items:
+        if selected is not None and item not in selected:
+            continue
+        state=one(c.execute("SELECT iap_status,iap_conferido,iap_id_exame FROM dbo.IntegradorFilaUnimed WHERE id_origem_int=? AND id_item_pedido=?",
+                            origin,item),"Item não localizado.")
+        if state.iap_status=="CANCELADO" and selected is None:
+            continue
+        if state.iap_status or not state.iap_conferido:
+            conflict("Confira a situação e o paciente de cada item selecionado.")
         existing = c.execute("""SELECT v.IdExame,COALESCE(e.No_Paciente,a.No_Paciente)
             FROM dbo.T_Unimed_Exames_Vinculo v WITH(UPDLOCK,HOLDLOCK) LEFT JOIN dbo.T_Exames e ON e.Id_Exame=v.IdExame
             LEFT JOIN dbo.T_Arq_Exames a ON a.Id_Exame=v.IdExame WHERE v.IdItem=?""",item).fetchall()
@@ -262,4 +282,51 @@ def reserve(c, origin, receipt, patient, unit, kind, user):
             conflict('A ficha do exame não corresponde ao paciente conferido.')
         event(c,origin,item,exam,'RESERVA',unit,user)
         exams.append(exam)
+    if not exams:
+        conflict("Pedido sem itens disponíveis para reserva.")
     return dict(exames=exams)
+
+
+def receipt_for_item(c,origin,item):
+    return one(c.execute("SELECT pedido FROM dbo.IntegradorPedidoItem WHERE origem=? AND item_legado=?",
+                         origin,item),"Item não pertence à origem.")[0]
+
+
+def unconfirm(c,origin,receipt,item,patient,user):
+    current,_,_=order(c,origin,receipt,lock=True)
+    if current!=patient:
+        conflict("O paciente mudou. Atualize o pedido.")
+    state=one(c.execute("""SELECT iap_conferido,iap_status,iap_id_exame FROM dbo.IntegradorFilaUnimed
+        WHERE id_origem_int=? AND pedido=? AND id_item_pedido=?""",origin,receipt,item),"Item não localizado.")
+    if state.iap_status or state.iap_id_exame:
+        conflict("O item já está reservado, em entrega ou cancelado.")
+    if state.iap_conferido:
+        c.execute("UPDATE dbo.IntegradorPedidoItem SET paciente_conferido=NULL WHERE origem=? AND item_legado=?",origin,item)
+        c.execute("""INSERT dbo.IntegradorPedidoConferencia(origem,pedido,item,paciente,usuario,acao)
+            VALUES(?,?,?,?,?,N'CONFERÊNCIA RETIRADA')""",origin,receipt,item,patient,user)
+
+
+def create_patient(c,origin,item,body,user):
+    receipt=receipt_for_item(c,origin,item)
+    current,_,_=order(c,origin,receipt,lock=True)
+    if current:
+        conflict("O pedido já tem paciente associado. Atualize a fila.")
+    if not date(1900,1,1)<=body.nascimento<=date.today():
+        conflict("Confira a data de nascimento.")
+    name=" ".join(body.nome.split()).title()
+    if len(name)<3 or len(name.encode("utf-16-le"))>160:
+        conflict("Informe um nome válido de até 80 caracteres.")
+    cpf="".join(ch for ch in (body.cpf or "") if ch.isdigit())
+    if cpf and (len(cpf)!=11 or len(set(cpf))==1):
+        conflict("Confira o CPF informado.")
+    if c.execute("""SELECT 1 FROM dbo.T_Pacientes WITH(UPDLOCK,HOLDLOCK)
+        WHERE (Nome_Paciente COLLATE Latin1_General_CI_AI=? AND Data_Nascimento>=?
+            AND Data_Nascimento<DATEADD(day,1,CAST(? AS date)))
+            OR (?<>'' AND REPLACE(REPLACE(REPLACE(CPF,'.',''),'-',''),' ','')=?)""",
+        name,body.nascimento,body.nascimento,cpf,cpf).fetchone():
+        conflict("Há cadastro com esse CPF ou com o mesmo nome e nascimento. Selecione o paciente existente.")
+    patient=c.execute("""INSERT dbo.T_Pacientes(Nome_Paciente,Data_Nascimento,Representa_Idade,Raca,Sexo,CPF,CELULAR,CADASTRADO_POR,DATA_CADASTRO)
+        VALUES(?,?,0,0,?,?,?,?,GETDATE()); SELECT CONVERT(int,SCOPE_IDENTITY())""",
+        name,body.nascimento,body.sexo,cpf or None,body.celular or None,user).fetchone()[0]
+    confirm(c,origin,receipt,0,patient,body.justificativa.strip(),user,item)
+    return {"noPaciente":patient}
