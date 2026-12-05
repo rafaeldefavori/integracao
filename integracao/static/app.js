@@ -419,18 +419,29 @@ async function patient(r) {
     results.replaceChildren(dom('p','Pesquisando cadastros…','muted'));
     results.setAttribute('aria-busy','true');
     try {
-      const data = await api(service+'pacientes?'+new URLSearchParams({integracaoId:source(),idItemPedido:r.item,busca:search.value.trim()}));
-      const cards = [];
+      const data = await api('api/pacientes?'+new URLSearchParams({origem:source(),item:r.item,busca:search.value.trim()}));
+      const cards = [], dateOnly = [];
+      const reasons = {
+        nomeData:'Nome pesquisado e nascimento coincidem', semelhanteData:'Nome semelhante e mesmo nascimento',
+        cpf:'Mesmo CPF da prescrição', prescricao:'Nome e nascimento da prescrição coincidem',
+        nome:'Correspondência pelo nome pesquisado', data:'Mesmo nascimento'
+      };
       for (const x of data.candidatos) {
         if (!(Number(x.noPaciente)>0)) continue;
         const linked = x.vinculado || (identified(r) && r.noPaciente === x.noPaciente);
         const card = patientData('Cadastro IAP #'+x.noPaciente,x.nome,x,linked);
         const controls = dom('div',null,'candidate-actions');
-        const status = {OK:'Nome e nascimento coincidem',POSSIVEIS:'Possível cadastro',VERIFICAR:'Verificar cadastro'};
-        controls.append(dom('span',linked?'Paciente identificado':status[x.classificacao] || 'Verificar cadastro',
+        controls.append(dom('span',linked?'Paciente identificado':reasons[x.criterio] || 'Verificar cadastro',
           'tag '+(linked || x.classificacao==='OK'?'ok':'warn')),button('Selecionar cadastro',()=>selectCandidate(x)));
         card.append(controls);
-        cards.push(card);
+        if (x.criterio === 'data' && !linked) dateOnly.push(card);
+        else cards.push(card);
+      }
+      if (dateOnly.length) {
+        if (!cards.length) cards.push(dom('p','Nenhum cadastro semelhante ao nome pesquisado.','muted'));
+        const other = dom('details',null,'birth-matches');
+        other.append(dom('summary','Outros cadastros com o mesmo nascimento ('+dateOnly.length+')'),...dateOnly);
+        cards.push(other);
       }
       results.replaceChildren(...(cards.length ? cards : [dom('p','Nenhum cadastro encontrado.','muted')]));
       results.scrollTop = 0;

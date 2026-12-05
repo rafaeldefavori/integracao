@@ -24,12 +24,13 @@ def run():
    elif path=='/api/contexto': data={'usuario':'teste','unidades':[{'id':1,'nome':'Unidade A'},{'id':2,'nome':'Unidade B'}],'origens':[{'id':7,'nome':'Clínica Limeira','situacao':'salutem'},{'id':8,'nome':'Unidade histórica','situacao':'inativa'},{'id':9,'nome':'Outro sistema','situacao':'outro'}],'tipos':[{'id':3,'nome':'Anatomopatológico'}],'permissoes':{'operar':True,'cancelar':True,'ler':True}}
    elif path=='/api/integracoes/salutem/pedidos': data={'items':[{'id_item_pedido':'31','nm_paciente':'Paciente Fictício','dt_pedido':'2026-12-05','exame':'Biópsia'}]}
    elif path=='/api/integracoes/salutem/importar': session['issued']=True;data={'importados':1}
-   elif path=='/api/integracoes/salutem/pacientes':
+   elif path=='/api/pacientes':
+    assert q['item']==['31'] and q['origem']==['7']
     name=q.get('busca',[''])[0]; searches.append(name)
     match={'noPaciente':1,'nome':'Cadastro Fictício','nascimento':'2000-02-01','sexo':1,
-           'cpf':'00000000000','celular':'19000000001','classificacao':'POSSIVEIS'}
-    rows=[{'noPaciente':i,'nome':'Candidato de teste '+str(i),'nascimento':None,'sexo':0,
-           'classificacao':'VERIFICAR'} for i in range(2,42)]
+           'cpf':'00000000000','celular':'19000000001','classificacao':'POSSIVEIS','criterio':'semelhanteData'}
+    rows=[{'noPaciente':i,'nome':'Candidato de teste '+str(i),'nascimento':'2000-02-01','sexo':0,
+           'classificacao':'POSSIVEIS','criterio':'data'} for i in range(2,42)]
     data={'candidatos':[match]+(rows if name=='Paciente Fictício' else [])}
    elif path=='/api/integracoes/salutem/pacientes/associar': session['identified']=True;data={'noPaciente':1}
    elif path=='/api/pedidos':
@@ -103,7 +104,11 @@ def run():
    expect(rx).to_contain_text(label)
   for label in ['Cadastro Fictício','01/02/2000','000.000.000-00','(19) 00000-0001','Feminino']:
    expect(cards.first).to_contain_text(label)
-  expect(cards.nth(1).locator('dd')).to_have_text(['—']*4)
+  expect(cards.first).to_contain_text('Nome semelhante e mesmo nascimento')
+  expect(cards.nth(1)).to_be_hidden()
+  results.get_by_text('Outros cadastros com o mesmo nascimento (40)').click()
+  expect(cards.nth(1)).to_be_visible()
+  expect(cards.nth(1).locator('dd')).to_have_text(['01/02/2000','—','—','—'])
   for width,height in [(1360,850),(390,700)]:
    page.set_viewport_size({'width':width,'height':height})
    y=rx.bounding_box()['y'],search.bounding_box()['y']

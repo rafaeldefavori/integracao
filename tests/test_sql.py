@@ -15,7 +15,8 @@ CREATE TABLE T_Usuarios(Id_Usuario nvarchar(20),ativo bit,trocar_senha bit,p_res
 CREATE TABLE t_config_integracoes(id_origem_int int,NOME_INTEGRACAO nvarchar(100),NOME_SISTEMA nvarchar(100),ativo bit,BANCO_PORTA int);
 CREATE TABLE t_unidades_iap(no_unidade int PRIMARY KEY,un_nome nvarchar(50));
 CREATE TABLE T_Tipos_Exame(No_Tipo_Exame int,Nome_Tipo_Exame varchar(80),Prefixo_Codigo char(1),Tipo_Geral bit);
-CREATE TABLE T_Pacientes(No_Paciente int PRIMARY KEY, Nome_Paciente nvarchar(80),Data_Nascimento date);
+CREATE TABLE T_Pacientes(No_Paciente int PRIMARY KEY, Nome_Paciente nvarchar(80),Data_Nascimento date,
+ Sexo tinyint,CPF nvarchar(20),CELULAR nvarchar(20));
 CREATE TABLE T_Medicos(No_Medico int PRIMARY KEY, Nome_Medico nvarchar(100));
 CREATE TABLE T_Exames(Id_Exame nvarchar(9) PRIMARY KEY, No_Paciente int NOT NULL REFERENCES T_Pacientes,
  No_Medico int NOT NULL REFERENCES T_Medicos,Tipo_Convenio int NOT NULL,No_Tipo_Exame int,Data_Exame date,Data_Entrada datetime,
@@ -45,7 +46,7 @@ CREATE TABLE Web_Integracao_Etiquetas(Id_Exame nvarchar(9),GerarEtiqueta bit);
 INSERT t_unidades_iap VALUES(1,'Unidade A'),(2,'Unidade B');
 INSERT T_Usuarios VALUES('operador',1,0,1,1,0,0,0);
 INSERT t_config_integracoes VALUES(7,'Origem fictícia','Salutem',1,5432);
-INSERT T_Pacientes VALUES(0,N'Reservado',NULL),(13,N'Paciente Teste','20000101');
+INSERT T_Pacientes(No_Paciente,Nome_Paciente,Data_Nascimento) VALUES(0,N'Reservado',NULL),(13,N'Paciente Teste','20000101');
 INSERT T_Medicos VALUES(0,N'Reservado'),(23,N'Médico Teste');
 INSERT T_Tipos_Exame VALUES(3,'Anatomopatológico','B',1);
 """
@@ -133,7 +134,7 @@ class SQLTests(unittest.TestCase):
     def test_page_then_identify_only_the_requested_row(self):
         with transaction() as c:
             c.execute("INSERT t_config_integracoes VALUES(44,'Fila teste','Salutem',1,5432)")
-            c.execute("INSERT T_Pacientes VALUES(88,N'Paciente Único','20010101'),(89,N'Paciente Unico','20010101')")
+            c.execute("INSERT T_Pacientes(No_Paciente,Nome_Paciente,Data_Nascimento) VALUES(88,N'Paciente Único','20010101'),(89,N'Paciente Unico','20010101')")
             for item in range(2001,2044):
                 c.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,dt_nascimento,
                     dt_pedido,observacao_pedido) VALUES(44,?,N'Paciente Unico','20010101','20261205',N'Dados da fila')""",item)
@@ -152,6 +153,47 @@ class SQLTests(unittest.TestCase):
         self.assertEqual(len(linked),1)
         self.assertEqual((linked[0]["cpf"],linked[0]["celular"],linked[0]["sexo"]),("00000000000","19000000000","F"))
         self.assertEqual((linked[0]["noPaciente"],linked[0]["correspondencias"],linked[0]["clinica"]),(88,1,"Dados da fila"))
+
+    def test_patient_search_ranks_before_limiting_and_uses_the_typed_name(self):
+        with transaction() as c:
+            c.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,dt_nascimento,cpf)
+                VALUES(7,5400,N'Lívia de Farias','19960725','01234567890'),
+                      (7,5401,N'Carlos Lusitano',NULL,NULL)""")
+            c.execute("""INSERT T_Pacientes(No_Paciente,Nome_Paciente,Data_Nascimento,CPF) VALUES
+                (3001,N'Lívia de Farias','19960725',NULL),
+                (3002,N'Livia Souza Fárias','19960725',NULL),
+                (3003,N'Carlos Lusitano','19960725',NULL),
+                (3004,N'Livia de Farias','19960726',NULL),
+                (3005,N'Outro Cadastro','19900701','012.345.678-90'),
+                (3006,N'Cadastro Vinculado',NULL,NULL)""")
+            c.execute("INSERT Web_Salutem_PacienteVinculo VALUES(7,5400,3006)")
+            c.execute("""WITH numeros AS (SELECT TOP(180) ROW_NUMBER() OVER(ORDER BY object_id) AS n
+                FROM sys.all_objects)
+                INSERT T_Pacientes(No_Paciente,Nome_Paciente,Data_Nascimento)
+                SELECT 3100+n,N'Ana Teixeira '+CAST(n AS nvarchar(4)),'19960725' FROM numeros""")
+
+        def lookup(query, item=5400):
+            return main.patient_search("operador",7,item,query)["candidatos"]
+
+        rows = lookup("  LIVIA DE FARIAS  ")
+        self.assertEqual(len(rows),80)
+        self.assertEqual([(r["noPaciente"],r["criterio"]) for r in rows[:2]],
+                         [(3001,"nomeData"),(3002,"semelhanteData")])
+        self.assertEqual(rows[0]["classificacao"],"OK")
+        self.assertEqual(rows[1]["classificacao"],"POSSIVEIS")
+        self.assertEqual(rows,lookup(""))
+        reasons = {r["noPaciente"]:r["criterio"] for r in rows}
+        self.assertEqual((reasons[3004],reasons[3005],reasons[3006]),("nome","cpf","vinculo"))
+        self.assertEqual(rows[-1]["criterio"],"data")
+        self.assertEqual(lookup("Livia de Fariass")[0]["noPaciente"],3001)
+        edited = lookup("Carlos Lusitano")[0]
+        self.assertEqual((edited["noPaciente"],edited["criterio"],edited["classificacao"]),
+                         (3003,"nomeData","POSSIVEIS"))
+        missing_birth = lookup("Carlos Lusitano",5401)[0]
+        self.assertEqual((missing_birth["noPaciente"],missing_birth["criterio"]), (3003,"nome"))
+        with self.assertRaises(HTTPException) as error:
+            main.patient_search("operador",7,999999,"Carlos")
+        self.assertEqual(error.exception.status_code,404)
 
     def test_batch_reservation_mixed_with_already_reserved(self):
         self.prepare(70)

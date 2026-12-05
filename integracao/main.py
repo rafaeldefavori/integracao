@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import labels, operations
+from . import labels, operations, pacientes
 from .db import ORIGENS, access, conflict, lock_source, origin_ok, records, transaction
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -163,6 +163,14 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
         origin_ok(c, origem, consulta=True)
         rows = records(c.execute(sql, start+40, *params, start, start+40))
     return {"items": rows[:40], "proxima": len(rows)>40}
+
+
+@app.get("/api/pacientes")
+def patient_search(user: User, origem: Positive, item: Item, busca: str=Query("", max_length=80)):
+    with transaction() as c:
+        access(c,user,"operar")
+        origin_ok(c,origem)
+        return pacientes.search(c,origem,item,busca)
 
 
 class Reserve(BaseModel):
