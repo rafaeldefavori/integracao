@@ -717,3 +717,17 @@ def unimed_cancellation_preview(origem: Positive,body: ReceiptSelection,user: Us
         if {int(r["pedido"]) for r in rows}!=set(ids) or len(rows)>500:
             conflict("Confira os pedidos e selecione até 500 itens por lote.")
         return rows
+
+
+@app.get('/api/unimed/{origem}/pedidos/{pedido}/itens')
+def unimed_receipt_items(origem: Positive,pedido: Item,user: User):
+    with transaction() as c:
+        access(c,user)
+        unimed.check_origin(c,origem)
+        rows=records(c.execute("""SELECT CONVERT(varchar(20),id_item_pedido) AS item,
+            CONVERT(varchar(20),codigo_pai) AS codigoPai,CONVERT(varchar(20),codigo) AS codigo,exame AS procedimento,
+            iap_conferido AS conferido,iap_status AS status,iap_id_exame AS exame,vinculo AS paciente
+            FROM dbo.IntegradorFilaUnimed WHERE id_origem_int=? AND pedido=? ORDER BY codigo_pai,codigo""",origem,pedido))
+        if not rows:
+            raise HTTPException(404,"Pedido não encontrado nesta origem.")
+        return rows

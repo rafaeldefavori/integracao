@@ -34,6 +34,9 @@ def run():
         vinculo=n,noPaciente=n,correspondencias=int(bool(n)),conferido=i in session.get('mv_confirm',[]),
         procedimento='Material '+str(i),nascimento='2000-02-01',sexo='F') for i in (1,2,3)]
     data={'items':rows if session.get('mv_import') else [],'proxima':False}
+   elif path=='/api/unimed/85/pedidos/41/itens':
+    data=[dict(item=str(80+i),codigoPai='88',codigo=str(i),procedimento='Material '+str(i),status=None,
+        conferido=i in session.get('mv_confirm',[]),exame=None,paciente=13 if session.get('mv_confirm') else None) for i in (1,2,3)]
    elif path=='/api/unimed/85/pedidos/41/pacientes':
     data={'candidatos':[dict(noPaciente=13,nome='Paciente Unimed',nascimento='2000-02-01',sexo=1,classificacao='OK',criterio='nomeData')]}
    elif path=='/api/unimed/85/itens/81/conferencia':
@@ -406,6 +409,10 @@ def run():
   expect(page.locator('#mensagem')).to_contain_text('1 já importado')
   page.get_by_role('button',name='Pedidos importados').click()
   mvrow=page.locator('#linhas tr[data-item="81"]')
+  mvrow.get_by_role('button',name='Ver pedido completo').click()
+  expect(dialog.get_by_role('table',name='Materiais do pedido')).to_contain_text('88 / 3')
+  expect(dialog.get_by_role('button',name='Conferir paciente do pedido completo')).to_be_visible()
+  page.locator('#fechar').click()
   mvrow.get_by_role('button',name='Identificar paciente').click()
   dialog.get_by_role('button',name='Selecionar cadastro').click()
   dialog.get_by_role('button',name='Confirmar paciente').click()

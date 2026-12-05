@@ -308,6 +308,29 @@ async function loadUnimed(page,generation) {
   }:null));
 }
 
+async function unimedReceipt(r) {
+  const items=await api(unimedPath(r)+'/itens');
+  const out=agendaList('Pedido '+r.pedido,r.paciente+' · Atendimento '+r.atendimento);
+  const active=items.filter(i=>!i.status),pending=active.filter(i=>!i.exame);
+  out.append(agendaTable('Materiais do pedido','import-table',['Código pai / Item','Material','Situação','Exame IAP'],
+    items.map(i=>[i.codigoPai+' / '+i.codigo,i.procedimento,i.status||(i.exame?'Reservado':i.conferido?'Conferido':'A conferir'),i.exame])));
+  if(!unimedOperator() || !pending.length) return;
+  const actions=dom('div',null,'actions dialog-footer');
+  if(active.some(i=>!i.conferido)) {
+    actions.append(button('Conferir paciente do pedido completo',()=>patient(r,true,true)));
+  } else {
+    const label=dom('label','Tipo de exame'),kind=dom('select');label.append(kind);
+    options(kind,state.context.tipos,'Selecione o tipo',$('tipo').value||3);
+    actions.append(label,button('Reservar '+pending.length+' exame(s) em '+unitName(unit()),async()=>{
+      if(!kind.value) throw new Error('Selecione o tipo de exame.');
+      const result=await api('api/unimed/'+source()+'/reservas','POST',{itens:pending.map(i=>({item:i.item,paciente:i.paciente})),
+        unidade:unit(),tipo:Number(kind.value)});
+      await finish('Exames reservados: '+result.map(i=>i.exame).join(', '));
+    },'primary'));
+  }
+  out.append(actions);
+}
+
 function canCancel(r) {
   return !state.remote && permission('cancelar') && !r.enviado && !r.laudoDisponivel && r.statusEnvio == null &&
     !['ENVIADO','A_CONFIRMAR'].includes(r.envioEstado);
@@ -389,6 +412,7 @@ function orderRow(r) {
   }
   if (isUnimed() && r.conferido && !r.exame && canConfirm(r))
     actions.append(button('Reservar exame',()=>batch([r])));
+  if(isUnimed() && !state.remote) actions.append(button('Ver pedido completo',()=>unimedReceipt(r)));
   if (canCancel(r)) actions.append(button(isUnimed()?'Cancelar item':'Cancelar pedido',()=>orderCancelDialog([r])));
   actions.append(button('Abrir',()=>details(r))); last.append(actions);
   tr.append(td,who,procedure,dom('td',r.clinica || '—','row-clinical'),status,last);
@@ -609,7 +633,7 @@ function patientData(title, name, person, isIdentified=false) {
   card.append(facts);
   return card;
 }
-async function patient(r, mv=isUnimed()) {
+async function patient(r, mv=isUnimed(), whole=false) {
   const reference = patientData('Paciente da prescrição',r.paciente,r);
   const form = dom('form',null,'patient-search');
   const search = field(form,'Nome para pesquisa',(r.paciente || '').slice(0,80),'search');
@@ -625,7 +649,7 @@ async function patient(r, mv=isUnimed()) {
   }
   function selectCandidate(x) {
     const scroll = results.scrollTop;
-    const panel = show(mv?'Conferir pedido e confirmar paciente':'Confirmar vínculo','Pedido '+orderName(r));
+    const panel = show(whole?'Conferir todos os itens disponíveis do pedido':mv?'Conferir item e confirmar paciente':'Confirmar vínculo','Pedido '+(whole?r.pedido:orderName(r)));
     const compare = dom('div',null,'patient-comparison');
     compare.append(patientData('Paciente da prescrição',r.paciente,r),patientData('Cadastro IAP #'+x.noPaciente,x.nome,x));
     panel.append(compare);
@@ -638,7 +662,8 @@ async function patient(r, mv=isUnimed()) {
     }),button('Confirmar paciente',async()=>{
       if (x.classificacao!=='OK' && !reason.value.trim()) throw new Error('Informe a justificativa da divergência.');
       if (mv) {
-        await api(unimedItem(r)+'/conferencia','PUT',{anterior:r.vinculo||0,paciente:x.noPaciente,justificativa:reason.value.trim()});
+        await api(whole?unimedPath(r)+'/conferir':unimedItem(r)+'/conferencia',whole?'POST':'PUT',
+          {anterior:r.vinculo||0,paciente:x.noPaciente,justificativa:reason.value.trim()});
         await finish('Pedido conferido com o paciente IAP #'+x.noPaciente+'.');
         return;
       }
@@ -688,7 +713,7 @@ async function patient(r, mv=isUnimed()) {
   const submit = dom('button','Pesquisar','primary');
   submit.type = 'submit';
   form.append(submit);
-  if (!mv || !r.vinculo) form.append(button('Novo cadastro',()=>newPatient(r)));
+  if (!mv || (!whole && !r.vinculo)) form.append(button('Novo cadastro',()=>newPatient(r)));
   form.onsubmit = e=>{e.preventDefault();action(lookup);};
   showSearch();
   await lookup();

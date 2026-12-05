@@ -913,6 +913,7 @@ class SQLTests(unittest.TestCase):
         with transaction() as c:
             counts=c.execute('SELECT novos,existentes,rejeitados FROM IntegradorImportacaoExecucao WHERE id=?',run.id).fetchone()
             self.assertEqual(tuple(counts),(1,1,2))
+        self.assertEqual(len(main.unimed_receipt_items(85,545,'operador')),2)
         newrow,sibling=queue('pendentes','545')
         self.assertEqual(newrow['pedido'],sibling['pedido'])
         newbody=main.NewPatient(nome='NOVO PACIENTE UNIMED',nascimento='2000-01-01',sexo=1)

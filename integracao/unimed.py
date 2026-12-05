@@ -222,7 +222,8 @@ def confirm(c, origin, receipt, previous, patient, reason, user, item=None):
     c.execute("""UPDATE dbo.IntegradorPedido SET paciente_conferido=?,conferido_por=?,conferido_utc=SYSUTCDATETIME()
                  WHERE origem=? AND pedido=?""",patient,user,origin,receipt)
     c.execute(f"""UPDATE dbo.IntegradorPedidoItem SET paciente_conferido=? WHERE {scope}
-        AND NOT EXISTS(SELECT 1 FROM dbo.IntegradorPedidoCancelado x WHERE x.origem=IntegradorPedidoItem.origem AND x.item=IntegradorPedidoItem.item_legado)""",
+        AND EXISTS(SELECT 1 FROM dbo.IntegradorFilaUnimed f WHERE f.id_origem_int=IntegradorPedidoItem.origem
+            AND f.id_item_pedido=IntegradorPedidoItem.item_legado AND f.iap_status IS NULL)""",
               patient,*args)
     c.execute('INSERT dbo.IntegradorPedidoConferencia(origem,pedido,paciente,usuario,justificativa,item) VALUES(?,?,?,?,?,?)',
               origin,receipt,patient,user,reason or None,item)
