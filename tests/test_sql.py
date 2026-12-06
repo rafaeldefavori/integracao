@@ -1379,6 +1379,21 @@ class SQLTests(unittest.TestCase):
             self.assertEqual(exams,main.manual_reserve(298,items,'operador'))
             self.assertNotEqual(exams[0]['exame'],exams[1]['exame'])
             self.assertEqual(len(main.orders('operador',298,'todos','R'+str(multi['numero']),1,None,None,None,'pedido',True)['items']),2)
+            # Os dois exames recebem o mesmo documento, sem repetir a cópia após nova tentativa.
+            urlmulti=f"{api}/pedidos/{multi['id']}"
+            anex=app.post(urlmulti+'/anexos',headers={'X-Requisicao-Nome':'Teste.pdf','X-Requisicao-Descricao':'Compartilhado','X-Requisicao-Tipo':'Outros'},content=b'%PDF-1.4 arquivo').json()['id']
+            with patch.object(docs,'smb_config',return_value=(PureWindowsPath(r'\\servidor\DOCUMENTOS'),'conta','teste')),patch.object(docs,'share',fixture):
+                self.assertTrue(docs.process(multi['id']))
+                self.assertTrue((Path(temp)/anex.lower()).is_file())
+                self.assertTrue(docs.process(multi['id']))
+                self.assertFalse(docs.process(multi['id']))
+                self.assertFalse((Path(temp)/anex.lower()).exists())
+            with transaction() as c:
+                from integracao.rastreio import registrar
+                a=tuple(registrar(c,71,501,1));b=tuple(registrar(c,85,501,1))
+                self.assertNotEqual(a[0],b[0]);self.assertNotEqual(a[1],b[1])
+                self.assertEqual(tuple(registrar(c,71,501,1)),a)
+                self.assertEqual([a[2],b[2]],[1,1])
             self.assertEqual(login('outra').status_code,200)
             self.assertEqual(app.get(url).status_code,404);self.assertEqual(app.get(url+'/anexos/'+doc).status_code,404)
             cyt=app.post(api+'/pedidos',json=form('CITO')|dict(dados={'Método':'Convencional','Exame atual':'Sangramento'}))

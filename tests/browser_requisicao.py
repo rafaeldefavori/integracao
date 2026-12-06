@@ -30,6 +30,13 @@ def exercise(page,base):
     page.goto(base+'/requisicoes/')
     page.get_by_label('Usuário',exact=True).fill('clinica');page.get_by_label('Senha',exact=True).fill('teste');page.get_by_role('button',name='Entrar',exact=True).click()
     page.get_by_role('button',name='Nova requisição').click()
+    page.locator('select[name=tipo]').select_option('ANATO')
+    page.get_by_label('Frasco 01',exact=True).fill('Material proximal')
+    page.get_by_role('button',name='Adicionar frasco').click()
+    page.get_by_label('Frasco 02',exact=True).fill('Material distal')
+    expect(page.get_by_label('Frasco 01',exact=True)).to_have_value('Material proximal')
+    page.locator('#frascos .frasco').last.get_by_role('button',name='Remover').click()
+    expect(page.locator('#frascos .frasco')).to_have_count(1)
     for field,v in [('tipo','CITO'),('origem','17'),('procedencia','Procedência A'),('sexo','F')]:
         page.locator(f'select[name="{field}"]').select_option(v)
     for field,v in [('nome','Paciente fictícia'),('nascimento','1980-02-03'),('medico','Médico fictício'),('material','Colo')]:

@@ -32,7 +32,9 @@ function numberJars(){let n=Math.max(0,...(current?.frascos||[]).map(x=>x.seq));
 $('adicionar').onclick=()=>{jar();$('frascos').lastElementChild.querySelector('input').focus()};
 function fields(vals={}){
  const t=el.tipo.value;$('pedido-titulo').textContent=t==='CITO'?'Citologia oncótica':'Solicitação de anatomopatológico';
- $('material-label').firstElementChild.textContent=t==='CITO'?'Material coletado (cérvico-vaginal, colo, vagina, vulva ou outro)':'Procedimento · órgão ou tecido';
+ $('material-label').firstElementChild.textContent=t==='CITO'?'Descrição do material coletado':'Procedimento · órgão ou tecido';
+ $('materiais-cito').hidden=t!=='CITO';
+ for(const cb of $('materiais-cito').querySelectorAll('input'))cb.checked=(vals['Natureza do material']||'').split(' · ').includes(cb.value);
  const anato=t==='ANATO';$('materiais').hidden=!anato;$('material-label').hidden=anato;el.material.required=!anato;
  for(const input of $('frascos').querySelectorAll('input'))input.disabled=!anato;
  const box=$('especificos');box.replaceChildren();
@@ -47,6 +49,8 @@ function fields(vals={}){
  if(vals[k])v.value=vals[k];label.append(v);box.append(label)}
 }
 el.tipo.onchange=()=>fields();
+$('materiais-cito').onchange=()=>{const selected=[...$('materiais-cito').querySelectorAll(':checked')].map(cb=>cb.value);
+ if(!el.material.value||el.material.value===el.material.dataset.sugerido){el.material.value=selected.join(' · ');el.material.dataset.sugerido=el.material.value}};
 function openForm(row=null){
  current=row;form.reset();$('ficha').disabled=!!row?.travada;$('gravar').hidden=!!row?.travada;
  $('historico').hidden=true;$('folha').hidden=false;
@@ -75,6 +79,7 @@ async function start(){ctx=await api('contexto');$('conta').textContent=ctx.usua
 $('entrar').onsubmit=e=>{e.preventDefault();act(async()=>{const f=e.target;try{await api('login','POST',{login:f.login.value,senha:f.senha.value})}finally{f.senha.value=''}await start()})};
 $('sair').onclick=()=>act(async()=>{await api('sair','POST',{});location.reload()});$('nova').onclick=()=>openForm();$('lista').onclick=()=>act(()=>list());
 form.onsubmit=e=>{e.preventDefault();act(async()=>{const data=Object.fromEntries(new FormData(form));data.origem=Number(data.origem);data.dados=Object.fromEntries([...$('especificos').querySelectorAll('[data-campo]')].map(x=>[x.dataset.campo,x.value]));for(const g of $('especificos').querySelectorAll('[data-grupo]'))data.dados[g.dataset.grupo]=[...g.querySelectorAll(':checked')].map(cb=>cb.value).join(' · ');
+ if(data.tipo==='CITO')data.dados['Natureza do material']=[...$('materiais-cito').querySelectorAll(':checked')].map(cb=>cb.value).join(' · ');
  if(data.tipo==='ANATO'){data.frascos=[...$('frascos').children].map(line=>({seq:line.dataset.seq?Number(line.dataset.seq):null,descricao:line.querySelector('input').value.trim()}));data.material=data.frascos[0].descricao}
  data.versao=current?.versao||0;
  const row=await api(current?'pedidos/'+current.id:'pedidos',current?'PUT':'POST',data);openForm(row);msg('Requisição nº '+(row.numero||row.id)+' salva. Os documentos podem ser anexados abaixo.')})};

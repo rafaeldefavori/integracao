@@ -4,6 +4,9 @@ BEGIN TRANSACTION;
 IF OBJECT_ID('dbo.IntegradorNumeroReq') IS NULL
 BEGIN
  CREATE TABLE dbo.IntegradorNumeroReq(numero bigint IDENTITY PRIMARY KEY, origem int NOT NULL,pedido bigint NOT NULL, UNIQUE(origem,pedido));
+ SET IDENTITY_INSERT dbo.IntegradorNumeroReq ON;
+ INSERT dbo.IntegradorNumeroReq(numero,origem,pedido) SELECT id,-1,id FROM dbo.IntegradorReq;
+ SET IDENTITY_INSERT dbo.IntegradorNumeroReq OFF;
  CREATE TABLE dbo.IntegradorNumeroFrasco(numero bigint IDENTITY PRIMARY KEY,requisicao bigint NOT NULL REFERENCES dbo.IntegradorNumeroReq(numero),
  chave bigint NOT NULL,seq int NOT NULL,UNIQUE(requisicao,chave), UNIQUE(requisicao,seq));
  CREATE TABLE dbo.IntegradorMaterialManual(pedido bigint NOT NULL REFERENCES dbo.IntegradorReq(id),seq int NOT NULL,

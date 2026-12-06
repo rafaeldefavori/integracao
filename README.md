@@ -191,3 +191,11 @@ docker exec "$(docker ps -q --filter label=com.docker.compose.project=iap-integr
 ```
 
 A opção `--testar-escrita` acrescenta um teste de criação e remoção de um arquivo temporário no compartilhamento oficial.
+
+### Identificação da requisição e dos frascos
+
+A fila e o portal usam **R** para o número IAP da requisição e **F** para o número permanente do frasco. As duas sequências são compartilhadas entre as origens e podem ter lacunas. Pedido, item e número de exame do sistema de origem continuam preservados. No menu **Rastrear R/F**, procure o código mesmo sem saber qual origem selecionar.
+
+Na ficha online de anatomopatológico, adicione uma descrição por frasco. Após salvar, cada linha mostra o seu identificador. Um frasco removido não tem seu identificador reutilizado. A conferência do paciente vale para a requisição inteira. Na reserva, selecione os frascos desejados. O sistema cria um exame individual para cada um e mantém a ficha bloqueada desde a primeira reserva.
+
+Os anexos da requisição são comuns aos materiais. O serviço grava um registro em **t_documentos** por anexo e exame confirmado, inclusive para reservas feitas em momentos diferentes. A migração 023 preenche os identificadores dos pedidos já importados e pode ser reaplicada.

@@ -354,7 +354,7 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor,ag
           pagina AS (SELECT * FROM pedidos WHERE linha BETWEEN ? AND ?)"""
         args=[start+40,*params,start,start+40]
     sql=cte+f"""
-      SELECT nr.numero requisicaoIap,nf.numero frascoIap,nf.seq sequenciaFrasco,{extra} CONVERT(varchar(20),p.id_item_pedido) AS item,p.nm_paciente AS paciente,p.dt_nascimento AS nascimento,
+      SELECT nr.numero requisicaoIap,{("CASE WHEN NOT EXISTS(SELECT 1 FROM dbo.IntegradorTasyMaterial mt WHERE mt.origem=p.id_origem_int AND mt.item=p.id_item_pedido) THEN NULL ELSE nf.numero END" if sepaco else "nf.numero")} frascoIap,nf.seq sequenciaFrasco,{extra} CONVERT(varchar(20),p.id_item_pedido) AS item,p.nm_paciente AS paciente,p.dt_nascimento AS nascimento,
         p.cpf,p.celular,p.sexo,p.nm_medico AS medico,p.exame AS procedimento,p.dt_pedido AS data,p.iap_conferido AS conferido,
         p.integrador_recebido_em AS importadoEm,p.integrador_fuso_incerto AS fusoIncerto,
         CONVERT(nvarchar(max),p.observacao_pedido) AS clinica,NULLIF(LTRIM(RTRIM(p.iap_id_exame)),'') AS exame,
@@ -396,6 +396,17 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor,ag
     if status == "prontos" and situation not in ("salutem","unimed","tasy","sabin"):
         return {"items": [], "proxima": False}
     rows = records(c.execute(sql,*args))
+    # Abrange registros legados gravados diretamente no SQL depois da instalação.
+    for row in rows:
+        if row["frascoIap"] is None and mv!="manual":
+            from .rastreio import registrar
+            pedido=int(row.get("pedido") or row["item"])
+            chave=int(row.get("sequenciaId") or row["item"])
+            if sepaco:
+                from .rastreio import tasy as registrar_tasy
+                registrar_tasy(c,origem,pedido,chave)
+                chave=c.execute("SELECT chave FROM dbo.IntegradorTasyMaterial WHERE origem=? AND item=?",origem,int(row["item"])).fetchval() or chave
+            row["requisicaoIap"],row["frascoIap"],row["sequenciaFrasco"]=registrar(c,origem,pedido,chave)
     if grouped:
         more=bool(rows and rows[0]["ultimoGrupo"]>=start+40)
         for row in rows:

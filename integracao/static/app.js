@@ -1548,7 +1548,7 @@ async function manualDetail(id) {
     link.href=base+'/anexos/'+doc.id;link.target='_blank';link.rel='noopener';visualizar(link,doc);
     line.append(dom('strong',doc.titulo),dom('small',[doc.categoria,doc.nome,doc.autor].filter(Boolean).join(' · ')+' · '+importTime(doc.criado)+' · '+doc.situacao),link);out.append(line);
   }
-  if(detail.exame && permission('operar') && detail.documentos.some(d=>!d.copiado))
+  if(detail.exame && permission('operar') && detail.documentos.some(d=>d.situacao!=='Importado'))
     out.append(button('Importar novos documentos',async()=>{await api(base+'/anexos/importar','POST',{});await finish('Documentos na fila de cópia para a pasta oficial.');}));
   out.append(button('Atualizar',()=>manualDetail(id)));
 }

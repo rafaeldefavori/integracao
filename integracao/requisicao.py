@@ -112,7 +112,7 @@ class Form(BaseModel):
     @field_validator('dados')
     @classmethod
     def extra_fields(cls,v):
-        allowed={'AP anterior','Diagnóstico anterior','Radioterapia / quimioterapia / cirurgia prévia','Método','Pesquisa','DUM','Gestação / puerpério / menopausa','Citologia anterior','Medicação / DIU','Rádio / quimioterapia prévia','Exame atual','Macroscopia do colo'}
+        allowed={'Natureza do material','AP anterior','Diagnóstico anterior','Radioterapia / quimioterapia / cirurgia prévia','Método','Pesquisa','DUM','Gestação / puerpério / menopausa','Citologia anterior','Medicação / DIU','Rádio / quimioterapia prévia','Exame atual','Macroscopia do colo'}
         if set(v)-allowed or any(len(s)>1000 for s in v.values()): raise ValueError('Campo complementar inválido.')
         return v
 
@@ -130,8 +130,10 @@ def owned(c,u,key,lock=False):
 
 def doclist(c,key):
     return records(c.execute("""SELECT CONVERT(varchar(36),id) id,titulo,nome,categoria,mime,bytes,autor,criado,copiado,
-        CASE WHEN id_doc IS NOT NULL THEN 'Importado' WHEN erro IS NOT NULL THEN 'A tentar novamente' ELSE 'Aguardando importação' END situacao
-        FROM dbo.IntegradorReqDoc WHERE pedido=? ORDER BY criado,id""",key))
+        CASE WHEN erro IS NOT NULL THEN 'A tentar novamente' WHEN id_doc IS NOT NULL AND EXISTS(SELECT 1 FROM dbo.IntegradorMaterialManual m
+          WHERE m.ativo=1 AND m.pedido=d.pedido AND NOT EXISTS(SELECT 1 FROM dbo.IntegradorDocDestino x WHERE x.doc=d.id AND x.exame=m.exame))
+          THEN 'Parcial · aguardando demais frascos' WHEN id_doc IS NOT NULL THEN 'Importado' ELSE 'Aguardando importação' END situacao
+        FROM dbo.IntegradorReqDoc d WHERE pedido=? ORDER BY criado,id""",key))
 
 def materials(c,key):
     return records(c.execute("""SELECT m.seq,m.descricao,m.frasco,m.exame,m.item,n.numero requisicao
@@ -236,7 +238,8 @@ def patient_row(c,source,key):
 
 def confirm(c,source,key,previous,patient,reason,user,checked=True):
     r=patient_row(c,source,key);f=json.loads(r.dados)
-    if c.execute('SELECT 1 FROM dbo.IntegradorPedidoCancelado WHERE origem=? AND item=?',source,key).fetchone(): conflict('Requisição cancelada.')
+    if not c.execute('''SELECT 1 FROM dbo.IntegradorMaterialManual m WHERE pedido=? AND ativo=1 AND NOT EXISTS(
+        SELECT 1 FROM dbo.IntegradorPedidoCancelado z WHERE z.origem=? AND z.item=m.item)''',key,source).fetchone(): conflict('Requisição cancelada.')
     if r.exame or (r.paciente or 0)!=previous or not checked and r.paciente!=patient:
         conflict('A identificação mudou ou o exame já está reservado.')
     row=one(c.execute("""SELECT CASE WHEN Nome_Paciente COLLATE Latin1_General_CI_AI=? AND CAST(Data_Nascimento AS date)=? THEN 1 ELSE 0 END
