@@ -77,6 +77,11 @@ def options(c,u):
 def context(request:Request):
     with transaction() as c: return options(c,identity(c,request))
 
+class Material(BaseModel):
+    model_config=ConfigDict(extra='forbid',str_strip_whitespace=True)
+    seq:int|None=Field(default=None,ge=1)
+    descricao:str=Field(min_length=1,max_length=500)
+
 class Form(BaseModel):
     model_config=ConfigDict(str_strip_whitespace=True,extra='forbid')
     tipo:Literal['ANATO','CITO']
@@ -86,7 +91,8 @@ class Form(BaseModel):
     nascimento:date
     sexo:Literal['F','M','Outro']
     medico:str=Field(min_length=2,max_length=80)
-    material:str=Field(min_length=1,max_length=500)
+    material:str=Field(default="",max_length=500)
+    frascos:list[Material]|None=Field(default=None,min_length=1,max_length=100)
     clinica:str=Field(default='',max_length=3500)
     crm:str=Field(default='',max_length=30)
     cpf:str=Field(default='',max_length=16)
@@ -127,9 +133,43 @@ def doclist(c,key):
         CASE WHEN id_doc IS NOT NULL THEN 'Importado' WHEN erro IS NOT NULL THEN 'A tentar novamente' ELSE 'Aguardando importação' END situacao
         FROM dbo.IntegradorReqDoc WHERE pedido=? ORDER BY criado,id""",key))
 
+def materials(c,key):
+    return records(c.execute("""SELECT m.seq,m.descricao,m.frasco,m.exame,m.item,n.numero requisicao
+        FROM dbo.IntegradorMaterialManual m JOIN dbo.IntegradorNumeroReq n ON n.origem=-1 AND n.pedido=m.pedido
+        WHERE m.pedido=? AND m.ativo=1 ORDER BY m.seq""",key))
+
+def sync_materials(c,key,body,imported=None):
+    from .rastreio import registrar
+    old={m['seq']:m for m in materials(c,key)}
+    last=c.execute('SELECT ISNULL(MAX(seq),0) FROM dbo.IntegradorMaterialManual WHERE pedido=?',key).fetchval()
+    if body.tipo=='CITO' and body.frascos: conflict('Citologia possui um único material.')
+    if not body.frascos and not body.material: conflict('Informe o material coletado.')
+    items=body.frascos or [Material(seq=min(old) if old else None,descricao=body.material)]
+    keep=set()
+    for m in items:
+        if m.seq is None:
+            last+=1
+            _,fid,_=registrar(c,-1,key,last)
+            seq=last
+            item=key if seq==1 else 1000000000000000+fid
+            c.execute('INSERT dbo.IntegradorMaterialManual(pedido,seq,item,frasco,descricao) VALUES(?,?,?,?,?)',key,seq,item,fid,m.descricao)
+        else:
+            seq=m.seq
+            if seq not in old or seq in keep: conflict('A lista de frascos mudou. Atualize a requisição.')
+            item=old[seq]['item']
+            c.execute('UPDATE dbo.IntegradorMaterialManual SET descricao=? WHERE pedido=? AND seq=?',m.descricao,key,seq)
+        keep.add(seq)
+        if imported:
+            c.execute("""UPDATE dbo.IntegradorPedidoItem SET descricao=? WHERE origem=? AND pedido=? AND item_legado=?;
+             IF @@ROWCOUNT=0 INSERT dbo.IntegradorPedidoItem(origem,pedido,codigo_pai,codigo,descricao,item_legado) VALUES(?,?,?,?,?,?)""",
+             m.descricao[:100],imported,key,item,imported,key,key,item,m.descricao[:100],item)
+    for seq in old.keys()-keep:
+        c.execute('UPDATE dbo.IntegradorMaterialManual SET ativo=0 WHERE pedido=? AND seq=?',key,seq)
+
 def detail(c,row):
     pay=c.execute('SELECT Denominacao FROM dbo.T_Origens_Pagto WHERE Id_Origem_Pagto=?',row.origem_pagto).fetchval()
-    return dict(id=row.id,versao=row.versao,origemNome=pay,form=json.loads(row.dados),travada=bool(row.travada),importado=row.importado,
+    items=materials(c,row.id)
+    return dict(id=row.id,numero=items[0]["requisicao"] if items else None,frascos=items,versao=row.versao,origemNome=pay,form=json.loads(row.dados),travada=bool(row.travada),importado=row.importado,
                 exame=row.exame,criado=row.criado,documentos=doclist(c,row.id))
 
 @router.get('/requisicoes/api/pedidos/{key}')
@@ -140,7 +180,7 @@ def get(key:int,request:Request):
 def listing(request:Request,antes:int=9223372036854775807):
     with transaction() as c:
         u=identity(c,request)
-        return records(c.execute(f"""SELECT TOP(40) id,tipo,JSON_VALUE(dados,'$.nome') nome,criado,importado,exame FROM dbo.IntegradorReq r
+        return records(c.execute(f"""SELECT TOP(40) (SELECT numero FROM dbo.IntegradorNumeroReq WHERE origem=-1 AND pedido=r.id) numero,id,tipo,JSON_VALUE(dados,'$.nome') nome,criado,importado,exame FROM dbo.IntegradorReq r
         WHERE titular=? AND id<? AND {GRANTS} AND ((tipo='CITO' AND ?=1) OR (tipo='ANATO' AND ?=1)) ORDER BY id DESC""",u.no_usuario,antes,u.no_usuario,u.no_usuario,int(bool(u.libera_cito)),int(bool(u.libera_anato))))
 
 @router.post('/requisicoes/api/pedidos')
@@ -150,19 +190,21 @@ def save(body:Form,request:Request,key:int|None=None):
         u=identity(c,request); opts=options(c,u)
         if body.tipo not in opts['tipos'] or body.origem not in [i['id'] for i in opts['origens']] or body.procedencia not in opts['procedencias']:
             raise HTTPException(403,'Tipo, origem ou procedência não liberados.')
+        imported=None
         if key is None:
             key=c.execute("""INSERT dbo.IntegradorReq(titular,origem_pagto,procedencia,tipo,dados)
                 OUTPUT inserted.id VALUES(?,?,?,?,CAST(? AS nvarchar(max)))""",u.no_usuario,body.origem,body.procedencia,body.tipo,payload(body)).fetchval()
         else:
             row=owned(c,u,key,True)
-            if row.importado and c.execute("SELECT 1 FROM dbo.IntegradorPedidoCancelado WHERE origem=? AND item=?",row.origem,key).fetchone():
+            if row.importado and c.execute("SELECT 1 FROM dbo.IntegradorPedidoCancelado z JOIN dbo.IntegradorMaterialManual m ON m.item=z.item WHERE z.origem=? AND m.pedido=?",row.origem,key).fetchone():
                 conflict('Esta requisição está cancelada.')
             if row.travada or row.versao!=body.versao: conflict('A requisição foi reservada ou alterada. Atualize antes de continuar.')
             c.execute("""UPDATE dbo.IntegradorReq SET dados=CAST(? AS nvarchar(max)),tipo=?,origem_pagto=?,procedencia=?,versao=versao+1,
                 alterado=SYSUTCDATETIME(),paciente=NULL,conferido=NULL WHERE id=?""",payload(body),body.tipo,body.origem,body.procedencia,key)
             if row.importado:
                 c.execute('UPDATE dbo.IntegradorPedido SET nome=?,paciente_conferido=NULL WHERE origem=? AND pedido=?',body.nome,row.origem,key)
-                c.execute('UPDATE dbo.IntegradorPedidoItem SET descricao=? WHERE origem=? AND pedido=?',body.material[:100],row.origem,key)
+                imported=row.origem
+        sync_materials(c,key,body,imported)
         audit(c,key,'SALVAR',u.login,f'Revisão {body.versao+1}.')
         return detail(c,owned(c,u,key))
 
@@ -183,8 +225,8 @@ def receive(c,source,key,user):
     f=json.loads(r.dados)
     c.execute("""INSERT dbo.IntegradorPedido(origem,pedido,atendimento,nome,recebido_utc,importado_por) VALUES(?,?,?,?,?,?)""",
               source,key,key,f['nome'],r.criado,user)
-    c.execute('INSERT dbo.IntegradorPedidoItem(origem,pedido,codigo_pai,codigo,descricao,item_legado) VALUES(?,?,?,?,?,?)',
-              source,key,key,key,f['material'][:100],key)
+    c.execute('''INSERT dbo.IntegradorPedidoItem(origem,pedido,codigo_pai,codigo,descricao,item_legado)
+              SELECT ?,pedido,pedido,item,LEFT(descricao,100),item FROM dbo.IntegradorMaterialManual WHERE ativo=1 AND pedido=?''',source,key)
     c.execute('UPDATE dbo.IntegradorReq SET origem=?,importado=SYSUTCDATETIME() WHERE id=?',source,key)
     audit(c,key,'IMPORTACAO',user)
 
@@ -207,20 +249,28 @@ def reserve(c,source,key,patient,unit,kind,user):
     from .db import unit_ok
     from .tasy_operacao import app_lock
     from .numeracao import ALOCAR_E_CRIAR_FICHAS
-    r=patient_row(c,source,key);f=json.loads(r.dados)
+    verify(c,source);lock_source(c,source)
+    m=one(c.execute('SELECT * FROM dbo.IntegradorMaterialManual WITH(UPDLOCK,HOLDLOCK) WHERE item=? AND ativo=1',key),'Frasco não encontrado.')
+    r=patient_row(c,source,m.pedido);f=json.loads(r.dados)
     if r.conferido!=patient or r.paciente!=patient or c.execute('SELECT 1 FROM dbo.IntegradorPedidoCancelado WHERE origem=? AND item=?',source,key).fetchone():
         conflict('Confira o paciente e a situação desta requisição.')
-    if r.exame: return dict(item=str(key),exame=r.exame)
+    if m.exame: return dict(item=str(key),exame=m.exame)
     unit_ok(c,unit)
     prefix=one(c.execute("""SELECT Prefixo_Codigo FROM dbo.T_Tipos_Exame WHERE No_Tipo_Exame=? AND Tipo_Geral=?
         AND Prefixo_Codigo LIKE '[A-Z]'""",kind,int(r.tipo=='ANATO')),'Selecione um tipo de exame compatível com a requisição.')[0].strip()
     yr=c.execute('SELECT YEAR(GETDATE())').fetchval();app_lock(c,f'IAP_ID_EXAME_{prefix}{yr%100:02}')
     doctor=c.execute('SELECT CASE WHEN COUNT(*)=1 THEN MAX(No_Medico) END FROM dbo.T_Medicos WHERE No_Medico>0 AND Nome_Medico COLLATE Latin1_General_CI_AI=?',f['medico']).fetchval()
-    clinical='\n'.join(x for x in [f['material'],f['clinica'],*(f'{k}: {v}' for k,v in f['dados'].items() if v)] if x)
+    clinical='\n'.join(x for x in [m.descricao,f['clinica'],*(f'{k}: {v}' for k,v in f['dados'].items() if v)] if x)
     exam=c.execute("""DECLARE @pac int=?,@tipo int=?,@med int=?,@pag int=?,@proced nvarchar(255)=?,@unidade int=?,
         @data datetime2=?,@clinica nvarchar(max)=?,@prefixo char(1)=?,@ano smallint=?,@restam int=1;
         DECLARE @nums TABLE(exame nvarchar(9) PRIMARY KEY);
         """+ALOCAR_E_CRIAR_FICHAS+"SELECT exame FROM @nums",patient,kind,doctor or 0,r.origem_pagto,r.procedencia,unit,date.fromisoformat(f['data']),clinical,prefix,yr).fetchval()
-    c.execute('UPDATE dbo.IntegradorReq SET exame=?,travada=1 WHERE id=?',exam,key)
+    c.execute('UPDATE dbo.IntegradorMaterialManual SET exame=? WHERE item=?',exam,key)
+    refresh_exam(c,m.pedido)
     event(c,source,key,exam,'RESERVA',unit,user)
     return dict(item=str(key),exame=exam)
+
+
+def refresh_exam(c,pedido):
+    c.execute('''UPDATE dbo.IntegradorReq SET travada=1,exame=(SELECT TOP(1) exame FROM dbo.IntegradorMaterialManual
+       WHERE pedido=? AND ativo=1 AND exame IS NOT NULL ORDER BY seq) WHERE id=?''',pedido,pedido)

@@ -108,7 +108,8 @@ def promote(c,r,config):
     docid=c.execute("""DECLARE @d TABLE(id numeric(18)); INSERT dbo.t_documentos(id_exame,path,data,tipo,ult_resp,Descricao)
         OUTPUT inserted.id_doc INTO @d VALUES(?,?,CONVERT(datetime,(CAST(? AS datetime2) AT TIME ZONE 'UTC') AT TIME ZONE 'E. South America Standard Time'),?,?,?);
         SELECT id FROM @d""",r.exame,str(dest),r.criado,r.categoria,r.autor,r.titulo).fetchval()
-    c.execute('UPDATE dbo.IntegradorReqDoc SET id_doc=?,oficial=?,copiado=SYSUTCDATETIME(),erro=NULL WHERE id=?',docid,str(dest),str(r.id))
+    c.execute('INSERT dbo.IntegradorDocDestino(doc,exame,id_doc) VALUES(?,?,?)',str(r.id),r.exame,docid)
+    c.execute('UPDATE dbo.IntegradorReqDoc SET id_doc=COALESCE(id_doc,?),oficial=COALESCE(oficial,?),copiado=SYSUTCDATETIME(),erro=NULL,tentativa=NULL WHERE id=?',docid,str(dest),str(r.id))
     rq.audit(c,r.pedido,'IMPORTA DOCUMENTO','SISTEMA',f'Documento {docid} · {r.autor}')
     return path
 
@@ -116,19 +117,22 @@ def process(key=None):
     did=None
     try:
         with transaction() as c:
-            q="""SELECT TOP(1) d.*,r.exame,r.origem FROM dbo.IntegradorReqDoc d WITH(UPDLOCK,ROWLOCK)
+            q="""SELECT TOP(1) d.*,m.exame,r.origem FROM dbo.IntegradorReqDoc d WITH(UPDLOCK,ROWLOCK)
                 JOIN dbo.IntegradorReq r WITH(HOLDLOCK) ON d.pedido=r.id
-                WHERE d.id_doc IS NULL AND r.exame IS NOT NULL AND r.conferido=r.paciente AND r.conferido>0"""
+                JOIN dbo.IntegradorMaterialManual m ON m.pedido=r.id AND m.ativo=1 AND m.exame IS NOT NULL
+                WHERE NOT EXISTS(SELECT 1 FROM dbo.IntegradorDocDestino x WHERE x.doc=d.id AND x.exame=m.exame) AND r.conferido=r.paciente AND r.conferido>0"""
             if key is None:q+=" AND (d.tentativa IS NULL OR d.tentativa<DATEADD(minute,-5,SYSUTCDATETIME()))"
             else:q+=' AND d.pedido=? AND d.erro IS NULL'
-            r=c.execute(q+' ORDER BY d.criado,d.id',*(() if key is None else (key,))).fetchone()
+            r=c.execute(q+' ORDER BY d.criado,d.id,m.seq',*(() if key is None else (key,))).fetchone()
             if not r:return False
             did=str(r.id);path=promote(c,r,smb_config(c))
-        path.unlink(missing_ok=True)
+            remaining=c.execute('''SELECT 1 FROM dbo.IntegradorMaterialManual m WHERE m.ativo=1 AND m.pedido=?
+                AND NOT EXISTS(SELECT 1 FROM dbo.IntegradorDocDestino x WHERE x.doc=? AND x.exame=m.exame)''',r.pedido,did).fetchone()
+        if not remaining:path.unlink(missing_ok=True)
         return True
     except Exception:
         if did:
-            with transaction() as c:c.execute("UPDATE dbo.IntegradorReqDoc SET erro=N'Falha na cópia. Confira configuração, acesso UNC e arquivo temporário.',tentativa=SYSUTCDATETIME() WHERE id=? AND id_doc IS NULL",did)
+            with transaction() as c:c.execute("UPDATE dbo.IntegradorReqDoc SET erro=N'Falha na cópia. Confira configuração, acesso UNC e arquivo temporário.',tentativa=SYSUTCDATETIME() WHERE id=?",did)
         raise
 
 def preview(c,key,did,request):

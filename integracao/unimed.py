@@ -4,6 +4,7 @@ from datetime import date
 
 from fastapi import HTTPException
 
+from .rastreio import registrar
 from . import pacientes, paciente_importacao
 from .mysql_unimed import mysql_reader
 from .db import ORIGENS_CADASTRADAS, conflict, event, one, records, unit_ok
@@ -134,6 +135,7 @@ def persist(c,origin,receipt,user,marker,received,raw):
                 OUTPUT inserted.IdItem VALUES(?,?,?,?)""", receipt,parent,code,desc).fetchone()[0]
         else:
             item_id = legacy[parent,code][0]
+        registrar(c,origin,receipt,item_id)
         if other and other[1]!=item_id:
             conflict('O identificador do item legado mudou. Confira o recebimento.')
         if not other:

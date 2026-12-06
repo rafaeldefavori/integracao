@@ -4,7 +4,7 @@
 <section id="login"><h1>Acesso da clínica</h1><p>Entre com seu usuário de atendimento do Laudo Online.</p><form id="entrar"><label>Usuário<input name="login" autocomplete="username" required></label><label>Senha<input name="senha" type="password" autocomplete="current-password" required></label><button>Entrar</button></form></section>
 <section id="painel" hidden><nav><span id="conta"></span><button id="nova" type="button">Nova requisição</button><button id="lista" type="button">Minhas requisições</button><button id="sair" type="button">Sair</button></nav>
 <section id="historico"><h1>Minhas requisições</h1><div id="pedidos"></div></section>
-<section id="folha" hidden><h1 id="numero">Nova requisição</h1><p id="estado"></p>
+<section id="folha" hidden><div class="timbrado"><div class="marca"><b>IAP</b><small>Instituto de Anatomia Patológica</small></div><div class="unidades">Piracicaba<br>Americana<br>Santa Bárbara d’Oeste</div><div class="ref"><small>FORMULÁRIO DE SOLICITAÇÃO</small><h1 id="numero">Nova requisição</h1></div></div><p id="estado"></p>
 <form id="form"><fieldset id="ficha"><legend>Solicitação</legend><div class="grid">
 <label>Tipo de requisição<select name="tipo" required></select></label><label>Origem do exame<select name="origem" required></select></label><label>Procedência<select name="procedencia" required></select></label><label>Data da solicitação<input type="date" name="data" required></label>
 </div><h2>Identificação do paciente</h2><div class="grid">
@@ -12,6 +12,7 @@
 <label>CPF<input name="cpf" maxlength="16"></label><label>Celular<input name="celular" type="tel" maxlength="25"></label><label>E-mail<input type="email" name="email" maxlength="180"></label><label>Cidade de residência<input name="cidade" maxlength="100"></label>
 <label>Convênio<input name="convenio" maxlength="80"></label><label>Carteirinha / autorização<input name="carteira" maxlength="80"></label><label>Médico solicitante<input name="medico" maxlength="80" required></label><label>CRM / UF<input name="crm" maxlength="30"></label></div>
 <h2 id="pedido-titulo"></h2><label id="material-label"><span>Órgão ou tecido</span><textarea name="material" rows="2" maxlength="500" required></textarea></label>
+<section id="materiais" hidden><div class="cab-mat"><strong>Materiais recebidos · frascos</strong><button id="adicionar" type="button">+ Adicionar frasco</button></div><div id="frascos"></div></section>
 <div id="especificos" class="grid"></div><label>Relatório clínico / hipótese diagnóstica<textarea name="clinica" rows="3" maxlength="3500"></textarea></label>
 <button id="gravar">Salvar requisição</button></fieldset></form>
 <section id="anexos"><h2>Documentos complementares</h2><p>PDF, imagens ou vídeos de até 100 MiB. Salve a requisição para anexar documentos.</p><form id="upload"><label>Tipo do documento<select name="categoria"><option>Outros Exames</option><option>Laudo imagem</option><option>Tomografia</option><option>Ressonância</option><option>Raio-X</option><option>Outros</option></select></label><label>Descrição<input name="descricao" maxlength="240" required></label><label>Arquivo<input type="file" name="arquivo" accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.mp4,.mov,.webm" required></label><button>Anexar documento</button></form><div id="documentos"></div></section></section></section></main></body></html>

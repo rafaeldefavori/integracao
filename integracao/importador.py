@@ -8,6 +8,7 @@ from threading import Event
 
 from fastapi import HTTPException
 
+from .rastreio import registrar
 from . import agenda, agenda_importacao, paciente_importacao, unimed, tasy
 from .db import origin_ok, transaction
 
@@ -82,6 +83,7 @@ def insert_salutem(c,origin,key,cols,values,settings,user):
     markers=",".join("?" for _ in cols)
     c.execute(f"INSERT dbo.t_pedidos_ame2 ({columns},id_origem_int,iap_data_sincronismo) "
               f"VALUES ({markers},?,SYSUTCDATETIME())",*values,origin)
+    registrar(c,origin,key,key)
     paciente_importacao.salutem(c,origin,key,dict(zip(cols,values)),settings,user)
 
 

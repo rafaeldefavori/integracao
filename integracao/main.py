@@ -312,7 +312,17 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor,ag
         else:
             where.append(column + "<?")
             params.append(date_bound(fim + timedelta(days=1)))
-    if busca.strip():
+    orig_expr="-1" if mv=="manual" else "p.id_origem_int"
+    pedido_expr="p.pedido" if mv else "p.id_item_pedido"
+    key_expr="p.codigo" if mv=="manual" else "COALESCE((SELECT m.chave FROM dbo.IntegradorTasyMaterial m WHERE m.origem=p.id_origem_int AND m.item=p.id_item_pedido),p.sequencia_id)" if sepaco else "p.id_item_pedido"
+    tracing=f""" LEFT JOIN dbo.IntegradorNumeroReq nr ON nr.origem={orig_expr} AND nr.pedido={pedido_expr}
+        LEFT JOIN dbo.IntegradorNumeroFrasco nf ON nf.requisicao=nr.numero AND nf.chave={key_expr} """
+    trace=re.fullmatch(r"([RF])([1-9][0-9]{0,17})",busca.strip(),re.I)
+    if trace:
+        where.append("("+("nr" if trace[1].upper()=="R" else "nf")+".numero=? OR p.iap_id_exame=?)")
+        params.extend([int(trace[2]),busca.strip()])
+        filter_joins+=tracing
+    elif busca.strip():
         like = busca.strip().replace("[","[[]").replace("%","[%]").replace("_","[_]") + "%"
         where.append("(p.nm_paciente LIKE ? OR p.iap_id_exame LIKE ? OR CONVERT(varchar(20),p.id_item_pedido)=?)")
         params.extend([like, like, busca.strip()])
@@ -344,7 +354,7 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor,ag
           pagina AS (SELECT * FROM pedidos WHERE linha BETWEEN ? AND ?)"""
         args=[start+40,*params,start,start+40]
     sql=cte+f"""
-      SELECT {extra} CONVERT(varchar(20),p.id_item_pedido) AS item,p.nm_paciente AS paciente,p.dt_nascimento AS nascimento,
+      SELECT nr.numero requisicaoIap,nf.numero frascoIap,nf.seq sequenciaFrasco,{extra} CONVERT(varchar(20),p.id_item_pedido) AS item,p.nm_paciente AS paciente,p.dt_nascimento AS nascimento,
         p.cpf,p.celular,p.sexo,p.nm_medico AS medico,p.exame AS procedimento,p.dt_pedido AS data,p.iap_conferido AS conferido,
         p.integrador_recebido_em AS importadoEm,p.integrador_fuso_incerto AS fusoIncerto,
         CONVERT(nvarchar(max),p.observacao_pedido) AS clinica,NULLIF(LTRIM(RTRIM(p.iap_id_exame)),'') AS exame,
@@ -364,7 +374,7 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor,ag
         CASE WHEN {readiness} AND """+laudos.READY+f""" THEN 1 ELSE 0 END AS laudoDisponivel,
         COALESCE(e.unidade_reserva,a.unidade_reserva) AS reserva,COALESCE(e.unidade_entrada,a.unidade_entrada) AS entrada,
         COALESCE(e.unidade_execucao,a.unidade_execucao) AS execucao
-      FROM pagina k JOIN {table} p ON p.id_origem_int=k.id_origem_int AND p.id_item_pedido=k.id_item_pedido
+      FROM pagina k JOIN {table} p ON p.id_origem_int=k.id_origem_int AND p.id_item_pedido=k.id_item_pedido {tracing}
       """+laudos.patient_joins(mv)+f"""
       OUTER APPLY (SELECT TOP (1) et.lote,et.solicitada,et.confirmada,et.usuario,et.reimpressao,et.motivo_reimpressao
           FROM dbo.IntegradorEtiqueta et
@@ -583,6 +593,7 @@ def history(user: User, origem: Positive, item: Item):
         if mv=="manual":
             conference+=""" UNION ALL SELECT acao,NULL,NULL,usuario,detalhe,em FROM dbo.IntegradorReqHistorico WHERE pedido=?
                 UNION ALL SELECT N'ANEXO RECEBIDO',NULL,NULL,autor,titulo,criado FROM dbo.IntegradorReqDoc WHERE pedido=?"""
+            conference=conference.replace("FROM dbo.IntegradorReqHistorico WHERE pedido=?","FROM dbo.IntegradorReqHistorico WHERE pedido=(SELECT pedido FROM dbo.IntegradorMaterialManual WHERE item=?)").replace("FROM dbo.IntegradorReqDoc WHERE pedido=?","FROM dbo.IntegradorReqDoc WHERE pedido=(SELECT pedido FROM dbo.IntegradorMaterialManual WHERE item=?)")
             extra_args.extend([item,item])
         if mv=="sabin":
             conference+=""" UNION ALL SELECT operacao,NULL,NULL,usuario,mensagem,em_utc FROM dbo.IntegradorSabinHistorico
@@ -1228,8 +1239,8 @@ def manual_reserve(origem: Positive,body: UnimedBatch,user: User):
 def manual_inbox(origem:Positive,user:User,antes:int=9223372036854775807):
     with transaction() as c:
         access(c,user);requisicao.verify(c,origem)
-        return records(c.execute("""SELECT TOP(40) id,tipo,procedencia,JSON_VALUE(dados,'$.nome') nome,criado
-            FROM dbo.IntegradorReq WHERE importado IS NULL AND id<? ORDER BY id DESC""",antes))
+        return records(c.execute("""SELECT TOP(40) (SELECT numero FROM dbo.IntegradorNumeroReq WHERE origem=-1 AND pedido=r.id) numero,id,tipo,procedencia,JSON_VALUE(dados,'$.nome') nome,criado
+            FROM dbo.IntegradorReq r WHERE importado IS NULL AND id<? ORDER BY id DESC""",antes))
 
 @app.post('/api/manual/{origem}/receber/{key}')
 def manual_receive(origem:Positive,key:Item,user:User):
@@ -1264,5 +1275,20 @@ def manual_documents(origem:Positive,key:Item,user:User):
     with transaction() as c:
         r=manual_row(c,origem,key,user,'operar')
         if not r.exame or not r.conferido: conflict('Confira e reserve o exame primeiro.')
-        c.execute('UPDATE dbo.IntegradorReqDoc SET erro=NULL,tentativa=NULL WHERE pedido=? AND id_doc IS NULL',key)
+        c.execute('UPDATE dbo.IntegradorReqDoc SET erro=NULL,tentativa=NULL WHERE pedido=?',key)
     return {'agendado':True}
+
+@app.get('/api/rastreio/{codigo}')
+def rastrear(codigo:str,user:User):
+    m=re.fullmatch(r"([RF])([1-9][0-9]{0,17})",codigo.upper())
+    if not m: raise HTTPException(400,'Informe R seguido da requisição ou F seguido do frasco.')
+    with transaction() as c:
+        access(c,user)
+        return records(c.execute("""SELECT r.numero requisicao,f.numero frasco,f.seq,r.pedido,
+          CASE WHEN r.origem=-1 THEN N'Requisição online' ELSE o.NOME_INTEGRACAO END origem,
+          a.procedencia,a.origem_pagto,m.descricao,m.exame,m.ativo FROM dbo.IntegradorNumeroReq r
+          JOIN dbo.IntegradorNumeroFrasco f ON f.requisicao=r.numero
+          LEFT JOIN dbo.t_config_integracoes o ON o.id_origem_int=r.origem
+          LEFT JOIN dbo.IntegradorReq a ON r.origem=-1 AND a.id=r.pedido
+          LEFT JOIN dbo.IntegradorMaterialManual m ON m.frasco=f.numero
+          WHERE """+('r.numero' if m[1]=='R' else 'f.numero')+"=? ORDER BY f.seq",int(m[2])))

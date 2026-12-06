@@ -5,6 +5,7 @@ from xml.etree import ElementTree as ET
 import httpx
 from fastapi import HTTPException
 
+from .rastreio import registrar
 from . import paciente_importacao, tasy_operacao
 from .db import ORIGENS_CADASTRADAS, conflict, transaction
 
@@ -144,10 +145,12 @@ def import_run(run):
             found=c.execute("""SELECT ID FROM dbo.T_Tasy_Prescricoes WITH(UPDLOCK,HOLDLOCK)
                 WHERE NR_PRESCRICAO=? AND NR_SEQUENCIA=?""",*key).fetchone()
             if found:
+                registrar(c,run.origem,key[0],found[0])
                 c.execute("UPDATE dbo.T_Tasy_Prescricoes SET DT_ULTIMA_CONSULTA=SYSDATETIME() WHERE ID=?",found[0])
                 continue
             row=c.execute(f"""INSERT dbo.T_Tasy_Prescricoes({','.join(FIELDS)},XML_REGISTRO,USUARIO_RECEBIMENTO,DT_ULTIMA_CONSULTA)
                 OUTPUT inserted.ID VALUES({params},CAST(? AS nvarchar(max)),?,SYSDATETIME())""",*values,raw,run.solicitante or "SISTEMA").fetchone()
+            registrar(c,run.origem,key[0],row[0])
             c.execute("INSERT dbo.IntegradorImportacaoItem(execucao,item) VALUES(?,?)",run.id,row[0])
             new+=1
             added.add(key[0])

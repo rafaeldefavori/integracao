@@ -102,7 +102,7 @@ def guard_clinical(c, exam):
     # Bloqueia outras associações e material/laudos já em andamento; não remove trabalho clínico.
     blockers = [
         ("dbo.T_Tasy_Exames_Vinculo", "ID_EXAME", "Há um vínculo Tasy."),
-        ("dbo.IntegradorReq","exame","Há um vínculo com uma requisição online."),
+        ("dbo.IntegradorMaterialManual","exame","Há um vínculo com uma requisição online."),
         ("dbo.IntegradorSabinItem","exame_iap","Há um vínculo Albert Sabin."),
         ("dbo.T_Unimed_Exames_Vinculo", "IdExame", "Há um vínculo Unimed."),
         ("dbo.T_Blocos", "ID_EXAME", "Há blocos cadastrados."),
@@ -186,7 +186,7 @@ def available_exams(c,patient,search,before=None,exact=False):
             ("T_Arq_Exames","Id_Exame","O exame está arquivado."),
             ("t_pedidos_ame2","iap_id_exame","O exame já está vinculado a um pedido Salutem."),
             ("T_Tasy_Exames_Vinculo","Id_Exame","O exame já está vinculado a uma prescrição Tasy."),
-            ("IntegradorReq","exame","Exame vinculado a uma requisição online."),
+            ("IntegradorMaterialManual","exame","Exame vinculado a uma requisição online."),
             ("IntegradorSabinItem","exame_iap","O exame já está vinculado ao Albert Sabin."),
             ("T_Unimed_Exames_Vinculo","IdExame","O exame já está vinculado a um material Unimed."),
             ("IntegradorExameAssociado","exame","O exame já está associado a outro item.")):
@@ -284,10 +284,12 @@ def associate(c,origin,item,exam,patient,reserved,unit,user,mv):
         c.execute("""INSERT dbo.IntegradorExameAssociado(origem,item,exame,paciente,reservado) VALUES(?,?,?,?,0)""",
                   origin,item,exam,patient)
     if mv=="manual":
-        one(c.execute("UPDATE dbo.IntegradorReq SET exame=?,travada=1 OUTPUT inserted.id WHERE origem=? AND id=? AND exame IS NULL",exam,origin,item),"O vínculo mudou.")
+        from .requisicao import refresh_exam
+        pedido=one(c.execute("UPDATE dbo.IntegradorMaterialManual SET exame=? OUTPUT inserted.pedido WHERE item=? AND ativo=1 AND exame IS NULL",exam,item),"O vínculo mudou.")[0]
+        refresh_exam(c,pedido)
         if reserved:
             c.execute("""UPDATE e SET Tipo_Convenio=r.origem_pagto,Procedencia=r.procedencia FROM dbo.T_Exames e
-                JOIN dbo.IntegradorReq r ON r.exame=e.Id_Exame WHERE r.origem=? AND r.id=?""",origin,item)
+                JOIN dbo.IntegradorReq r ON r.id=? WHERE e.Id_Exame=?""",pedido,exam)
     elif mv=="sabin":
         one(c.execute("UPDATE dbo.IntegradorSabinItem SET exame_iap=? OUTPUT inserted.item WHERE origem=? AND item=? AND exame_iap IS NULL",exam,origin,item),"O vínculo mudou. Atualize a lista.")
     elif mv:
@@ -297,12 +299,17 @@ def associate(c,origin,item,exam,patient,reserved,unit,user,mv):
     event(c,origin,item,exam,"ASSOCIACAO",unit,user,"Número reservado preenchido." if reserved else "Exame existente do paciente.")
 
 
+def clear_manual(c,item,exam):
+    from .requisicao import refresh_exam
+    pedido=one(c.execute("UPDATE dbo.IntegradorMaterialManual SET exame=NULL OUTPUT inserted.pedido WHERE item=? AND exame=?",item,exam),"Vínculo alterado.")[0]
+    refresh_exam(c,pedido)
+
 def detach_existing(c,origin,item,exam,reason,user,mv,association):
     if c.execute("""SELECT 1 FROM dbo.IntegradorEnvioSalutem WHERE origem=? AND item=? AND exame=?
         AND estado IN ('ENVIADO','A_CONFIRMAR')""",origin,item,exam).fetchone():
         conflict("Confira a entrega do laudo antes de desassociar.")
     if mv=="manual":
-        c.execute("UPDATE dbo.IntegradorReq SET exame=NULL WHERE origem=? AND id=? AND exame=?",origin,item,exam)
+        clear_manual(c,item,exam)
     elif mv=="sabin":
         c.execute("UPDATE dbo.IntegradorSabinItem SET exame_iap=NULL WHERE origem=? AND item=? AND exame_iap=?",origin,item,exam)
     elif mv is True:
@@ -353,7 +360,7 @@ def unlink(c, origin, item, exam, reason, user, mv=False):
         AND exame=? AND operacao='DESASSOCIACAO'""", origin, item, exam).fetchone():
         return
     check_order(order, exam)
-    if mv=="manual" and c.execute("SELECT 1 FROM dbo.IntegradorReqDoc WITH(UPDLOCK,HOLDLOCK) WHERE pedido=? AND id_doc IS NOT NULL",item).fetchone():
+    if mv=="manual" and c.execute("SELECT 1 FROM dbo.IntegradorDocDestino WITH(UPDLOCK,HOLDLOCK) WHERE exame=?",exam).fetchone():
         conflict("O exame já possui documentos oficiais da requisição.")
     association=c.execute("""SELECT reservado FROM dbo.IntegradorExameAssociado WITH(UPDLOCK,HOLDLOCK)
         WHERE origem=? AND item=? AND exame=?""",origin,item,exam).fetchone()
@@ -371,12 +378,12 @@ def unlink(c, origin, item, exam, reason, user, mv=False):
                         origin,item,exam).fetchone()
         if proof and mv=="manual":
             from .requisicao import json
-            r=c.execute("SELECT dados FROM dbo.IntegradorReq WHERE origem=? AND id=? AND exame=?",origin,item,exam).fetchone()
+            r=c.execute("SELECT r.dados,m.descricao FROM dbo.IntegradorReq r JOIN dbo.IntegradorMaterialManual m ON m.pedido=r.id WHERE r.origem=? AND m.item=? AND m.exame=?",origin,item,exam).fetchone()
             f=json.loads(r[0])
-            clinical="\n".join(x for x in [f['material'],f['clinica'],*(f'{k}: {v}' for k,v in f['dados'].items() if v)] if x)
+            clinical="\n".join(x for x in [r[1],f['clinica'],*(f'{k}: {v}' for k,v in f['dados'].items() if v)] if x)
             if c.execute("SELECT CONVERT(nvarchar(max),Dados_Clinicos) FROM dbo.T_Exames_Anato WHERE Id_Exame=?",exam).fetchval()!=clinical:
                 conflict("Os dados clínicos foram alterados.")
-            c.execute("UPDATE dbo.IntegradorReq SET exame=NULL WHERE origem=? AND id=? AND exame=?",origin,item,exam)
+            clear_manual(c,item,exam)
         elif proof and mv=="sabin":
             if not c.execute("""SELECT 1 FROM dbo.IntegradorFilaSabin f JOIN dbo.T_Exames_Anato a ON a.Id_Exame=f.iap_id_exame
                 WHERE f.id_origem_int=? AND f.id_item_pedido=? AND ISNULL(CONVERT(nvarchar(max),a.Dados_Clinicos),N'') COLLATE Latin1_General_BIN2=

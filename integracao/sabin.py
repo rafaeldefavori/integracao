@@ -11,6 +11,7 @@ import httpx
 from fastapi import HTTPException
 from reportlab.pdfgen.canvas import Canvas
 
+from .rastreio import registrar
 from .db import ORIGENS_CADASTRADAS, conflict, lock_source, transaction
 
 TZ = ZoneInfo('America/Sao_Paulo')
@@ -106,6 +107,7 @@ def persist(c,origin,order,user,run=None):
     added = 0
     for i in items:
         item = i['codigoItemPedido']
+        registrar(c,origin,pedido,item)
         previous = c.execute('SELECT pedido,material FROM dbo.IntegradorSabinItem WHERE origem=? AND item=?',origin,item).fetchone()
         if previous:
             if previous[0]!=pedido or json.loads(previous[1])!=i:

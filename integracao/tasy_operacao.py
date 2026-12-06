@@ -183,6 +183,8 @@ def reserve(c,origin,key,patient,unit,kind,total,user):
     current=linked_exams(c,r)
     if len(current)!=total or set(current)!=set(existing+generated):
         conflict(f"Reserva revertida. Total solicitado: {total}. Vínculos anteriores: {len(existing)}. Novos: {len(generated)}. Vínculos encontrados: {len(current)}.")
+    from .rastreio import tasy
+    tasy(c,origin,r.pedido,key)
     return current
 
 
@@ -206,6 +208,8 @@ def associate(c,origin,key,exam,patient,reserved,unit,user):
         # O snapshot recebe a chave definitiva assim que o vínculo é inserido na mesma transação.
         operations.fill_reserved(c,origin,-key,exam,patient,unit,r,False)
     item=link(c,r,exam,user)
+    from .rastreio import tasy
+    tasy(c,origin,r.pedido,key)
     if reserved:
         c.execute("UPDATE dbo.IntegradorExameAssociado SET item=? WHERE origem=? AND item=? AND exame=?",item,origin,-key,exam)
     else:

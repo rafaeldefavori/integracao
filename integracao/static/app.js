@@ -610,6 +610,7 @@ function orderRow(r) {
     return tr;
   }
   const procedure = dom('td',r.procedimento || '—');
+  if(r.requisicaoIap)procedure.append(dom('small','R'+r.requisicaoIap+' · Frasco '+r.sequenciaFrasco+' · F'+r.frascoIap));
   if (isTasy() && r.clinica?.trim()) procedure.append(dom('small',r.clinica.trim()));
   if (r.medico) procedure.append(dom('small',r.medico));
   const status = dom('td');
@@ -1528,17 +1529,18 @@ async function manualInbox(antes) {
     actions.append(button('Visualizar',()=>manualDetail(r.id)),button('Receber',async()=>{
       await api(base+'/receber/'+r.id,'POST',{});$('status').value='pendentes';await finish('Requisição '+r.id+' recebida. Confira o paciente na fila.');
     },'primary'));
-    return [String(r.id),r.nome,r.tipo,r.procedencia,actions]
+    return ['R'+(r.numero||r.id),r.nome,r.tipo,r.procedencia,actions]
   })));
   if(rows.length===40)out.append(button('Mais antigas',()=>manualInbox(rows.at(-1).id)));
 }
 $('receber-manual').onclick=()=>action(()=>manualInbox());
 async function manualDetail(id) {
   const base='api/manual/'+source()+'/pedidos/'+id,detail=await api(base+'/completo'),d=detail.form;
-  const out=agendaList('Requisição nº '+id,d.tipo==='CITO'?'Citologia oncótica':'Anatomopatológico');$('dialogo').classList.add('order-detail');
+  const out=agendaList('Requisição nº '+(detail.numero||id),d.tipo==='CITO'?'Citologia oncótica':'Anatomopatológico');$('dialogo').classList.add('order-detail');
   orderSection(out,'Identificação',[['Nome',d.nome],['Nascimento',day(d.nascimento)],['Sexo',d.sexo],['CPF',d.cpf],['Celular',d.celular],['E-mail',d.email],['Cidade',d.cidade],
     ['Origem de pagamento',detail.origemNome||d.origem],['Procedência',d.procedencia],['Convênio',d.convenio],['Carteirinha',d.carteira]]);
   orderSection(out,'Solicitação',[['Médico',d.medico],['CRM',d.crm],['Data',day(d.data)],['Material',d.material],['Relatório clínico',d.clinica],...Object.entries(d.dados)]);
+  if(detail.frascos?.length)out.append(agendaTable('Materiais','import-table',['Item','Descrição','Frasco IAP','Exame'],detail.frascos.map(m=>[String(m.seq),m.descricao,'F'+m.frasco,m.exame||'A reservar'])));
   out.append(dom('h3','Documentos complementares'));
   if(!detail.documentos.length)out.append(dom('p','Nenhum documento anexado.'));
   for(const doc of detail.documentos){
@@ -1550,3 +1552,10 @@ async function manualDetail(id) {
     out.append(button('Importar novos documentos',async()=>{await api(base+'/anexos/importar','POST',{});await finish('Documentos na fila de cópia para a pasta oficial.');}));
   out.append(button('Atualizar',()=>manualDetail(id)));
 }
+
+$('rastrear').onclick=()=>action(async()=>{
+ const out=agendaList('Rastrear material','Todas as origens'),l=dom('label','Número IAP'),inp=dom('input'),result=dom('div');inp.placeholder='R123 ou F456';l.append(inp);
+ const buscar=async()=>{const term=inp.value.trim().toUpperCase();if(!/^[RF][1-9][0-9]{0,17}$/.test(term)){result.textContent='Informe R para requisição ou F para frasco, seguido do número.';return}
+ const rows=await api('api/rastreio/'+term);result.replaceChildren();if(!rows.length){result.textContent='Nenhum registro encontrado.';return}
+ result.append(agendaTable('Rastreabilidade','import-table',['Requisição','Origem','Pedido de origem','Procedência','Item','Frasco'],rows.map(r=>['R'+r.requisicao,r.origem,String(r.pedido),r.procedencia||'—',String(r.seq),'F'+r.frasco+(r.ativo===false?' · Removido':'')])))};
+ out.append(l,button('Localizar',buscar),result);inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();action(buscar)}};inp.focus()});

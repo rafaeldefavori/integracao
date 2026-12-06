@@ -1367,6 +1367,18 @@ class SQLTests(unittest.TestCase):
                 with docs.share(conf) as (smb,kw):
                     self.assertTrue(smb.path.isfile(str(docs.target(conf[0],exam,third,'pdf')),**kw))
                 self.assertFalse(docs.process(key))
+            multi=app.post(api+'/pedidos',json=form()|dict(frascos=[{'descricao':'Frasco proximal'},{'descricao':'Frasco distal'}])).json()
+            jars=multi['frascos']
+            self.assertEqual([j['seq'] for j in jars],[1,2]);self.assertNotEqual(jars[0]['frasco'],jars[1]['frasco'])
+            self.assertNotEqual(multi['numero'],resp.json()['numero'])
+            self.assertEqual(main.rastrear('F'+str(jars[1]['frasco']),'operador')[0]['requisicao'],multi['numero'])
+            main.manual_receive(298,multi['id'],'operador')
+            main.manual_conference(298,multi['id'],'conferir',check,'operador')
+            items=main.UnimedBatch(itens=[dict(item=j['item'],paciente=13) for j in jars],unidade=1,tipo=3)
+            exams=main.manual_reserve(298,items,'operador')
+            self.assertEqual(exams,main.manual_reserve(298,items,'operador'))
+            self.assertNotEqual(exams[0]['exame'],exams[1]['exame'])
+            self.assertEqual(len(main.orders('operador',298,'todos','R'+str(multi['numero']),1,None,None,None,'pedido',True)['items']),2)
             self.assertEqual(login('outra').status_code,200)
             self.assertEqual(app.get(url).status_code,404);self.assertEqual(app.get(url+'/anexos/'+doc).status_code,404)
             cyt=app.post(api+'/pedidos',json=form('CITO')|dict(dados={'Método':'Convencional','Exame atual':'Sangramento'}))
