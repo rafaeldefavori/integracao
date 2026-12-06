@@ -21,7 +21,7 @@ def run():
    if path=='/api/auth/me': data=dict(authenticated=session['logged'],name='Operador de teste')
    elif path=='/api/auth/csrf': data={'token':'ficticio'}
    elif path=='/api/auth/login': session['logged']=True;data={'authenticated':True}
-   elif path=='/api/contexto': data={'usuario':'teste','unidades':[{'id':1,'nome':'Unidade A'},{'id':2,'nome':'Unidade B'}],'origens':[{'id':7,'nome':'Clínica Limeira','situacao':'salutem'},{'id':8,'nome':'Unidade histórica','situacao':'inativa'},{'id':9,'nome':'Outro sistema','situacao':'outro'},{'id':85,'nome':'Unimed Piracicaba','situacao':'unimed'},{'id':96,'nome':'Hospital Sepaco','situacao':'tasy'}],'tipos':[{'id':3,'nome':'Anatomopatológico'}],'permissoes':{'operar':True,'cancelar':True,'agendar':True,'ler':True}}
+   elif path=='/api/contexto': data={'usuario':'teste','unidades':[{'id':1,'nome':'Unidade A'},{'id':2,'nome':'Unidade B'}],'origens':[{'id':7,'nome':'Clínica Limeira','situacao':'salutem'},{'id':8,'nome':'Unidade histórica','situacao':'inativa'},{'id':9,'nome':'Outro sistema','situacao':'outro'},{'id':85,'nome':'Unimed Piracicaba','situacao':'unimed'},{'id':96,'nome':'Hospital Sepaco','situacao':'tasy'},{'id':97,'nome':'Hospital Albert Sabin','situacao':'sabin'}],'tipos':[{'id':3,'nome':'Anatomopatológico'}],'permissoes':{'operar':True,'cancelar':True,'agendar':True,'ler':True}}
    elif path=='/api/configuracoes':
     data={'etiqueta':session.get('label_style',{'simbolo':'datamatrix','fonte':None,'lado':None}),
           'origens':[{'id':n,'nome':name,**session.get('policy'+str(n),{'conferir':False,'cadastrar':False})}
@@ -34,6 +34,17 @@ def run():
     base=dict(paciente='Paciente Tasy Fictício',pedido='5500',codigo='1',codigoPai='4',sequenciaId='4',conferido=True,vinculo=13,noPaciente=13,correspondencias=1,totalExames=2)
     data={'items':[dict(base,item='13',exame='B2688881'),dict(base,item='15',exame='B2688882'),
                    dict(base,item='10',codigo='2',sequenciaId='5',totalExames=0,exame=None)],'proxima':False}
+   elif path=='/api/sabin/97/pedidos':
+    item=dict(item='777',pedido=dict(codigoPedido=77,dataPedido='2026-12-05',paciente=dict(nome='Paciente Simulado'),
+              atendimento=dict(codigoAtendimento=33)),exame=dict(accessionNumber='777',descricaoExame='Anatomopatológico',
+              siglaModalidade='AP'),importadoEm='2026-12-05T15:00:00',sincronizado=True,laudoRecebido=session.get('sabin_pdf',False))
+    data=dict(items=[item] if session.get('sabin_import') else [],proxima=False)
+   elif path=='/api/sabin/97/importar':
+    session['sabin_import']=True;data=dict(importados=1,sincronizados=1,restantes=0)
+   elif path=='/api/sabin/97/itens/777/laudo-teste/aceite':
+    session['sabin_pdf']=True;data=dict(status='LAUDO_RECEBIDO')
+   elif path=='/api/sabin/97/itens/777/historico':
+    data=[dict(em_utc='2026-12-05T15:01:00',usuario='Operador',mensagem='Simulador retornou LAUDO_RECEBIDO.')]
    elif path=='/api/tasy/96/reservas':
     assert body['itens']==[dict(sequencia='4',paciente=13,quantidade=3)]
     data=[dict(exame='B2688883')]
@@ -572,6 +583,17 @@ def run():
   page.select_option('#origem','7')
   expect(grid.get_by_text('Paciente Tasy Fictício',exact=True)).to_have_count(0)
   expect(page.locator('#controle-etiquetas')).to_be_visible()
+  page.select_option('#origem','97')
+  sim=page.locator('#fila-sabin')
+  sim.get_by_role('button',name='Importar pendentes').click()
+  expect(sim).to_contain_text('Paciente Simulado')
+  sim.get_by_role('button',name='Enviar PDF de teste').click()
+  expect(sim).to_contain_text('Laudo de teste recebido')
+  sim.get_by_role('button',name='Abrir').click()
+  expect(dialog).to_contain_text('Simulador retornou LAUDO_RECEBIDO.')
+  page.locator('#fechar').click()
+  page.select_option('#origem','7')
+  expect(sim).to_be_hidden()
   assert not errs,errs
   browser.close();http.shutdown();http.server_close()
   print('OK · navegação em Chromium, sessão, importação, conferência, reserva, unidade, configurador de etiquetas e desassociação com motivo.')

@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import labels, operations, pacientes, laudos, agenda, agenda_importacao, unimed, importador, tasy, tasy_operacao, paciente_importacao
+from . import sabin, labels, operations, pacientes, laudos, agenda, agenda_importacao, unimed, importador, tasy, tasy_operacao, paciente_importacao
 from .db import ORIGENS, ORIGENS_CADASTRADAS, access, conflict, lock_source, origin_ok, queue_table, records, transaction
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -102,6 +102,51 @@ def context(user: User):
             SELECT Tipo_Geral FROM dbo.T_Tipos_Exame WHERE No_Tipo_Exame=3)) ORDER BY Nome_Tipo_Exame"""))
         tipos_tasy=records(c.execute("SELECT No_Tipo_Exame AS id,Nome_Tipo_Exame AS nome FROM dbo.T_Tipos_Exame WHERE Prefixo_Codigo LIKE '[A-Z]' ORDER BY Nome_Tipo_Exame"))
     return dict(usuario=user, unidades=units, origens=origins, tipos=types, tiposTasy=tipos_tasy, permissoes=rights)
+
+
+
+def sabin_access(origin, user, mode):
+    with transaction() as c:
+        access(c,user,mode)
+        sabin.check(c,origin,write=mode!='ler')
+
+
+@app.get('/api/sabin/{origem}/pedidos')
+def sabin_orders(origem: Positive, user: User, pagina: int=Query(1,ge=1,le=1000000), busca: str=Query('',max_length=80)):
+    with transaction() as c:
+        access(c,user)
+        sabin.check(c,origem)
+        return sabin.list_items(c,origem,busca.strip(),pagina)
+
+
+@app.post('/api/sabin/{origem}/importar')
+def sabin_import(origem: Positive,user: User):
+    sabin_access(origem,user,'operar')
+    with sabin.simulator_client() as client:
+        return sabin.import_pending(client,origem,user)
+
+
+@app.post('/api/sabin/{origem}/lote-teste')
+def sabin_batch(origem: Positive,user: User):
+    sabin_access(origem,user,'operar')
+    with sabin.simulator_client() as client:
+        return sabin.call(client,'POST','/_simulador/lotes')
+
+
+@app.post('/api/sabin/{origem}/itens/{item}/laudo-teste/{cenario}')
+def sabin_report(origem: Positive,item: Item,cenario: Literal['aceite','recusa'],user: User):
+    sabin_access(origem,user,'operar')
+    with sabin.simulator_client() as client:
+        return sabin.send_sample(client,origem,item,user,cenario=='recusa')
+
+
+@app.get('/api/sabin/{origem}/itens/{item}/historico')
+def sabin_history(origem: Positive,item: Item,user: User):
+    with transaction() as c:
+        access(c,user)
+        sabin.check(c,origem)
+        return records(c.execute("""SELECT TOP(100) operacao,usuario,em_utc,sucesso,mensagem FROM dbo.IntegradorSabinHistorico
+            WHERE origem=? AND item=? ORDER BY id DESC""",origem,item))
 
 
 class PatientPolicy(BaseModel,extra="forbid"):

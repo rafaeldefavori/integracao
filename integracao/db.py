@@ -103,6 +103,8 @@ ORIGENS_CADASTRADAS = """
         CASE
           WHEN s.nome=N'UNIMED PIRACICABA' AND s.sistema IN (N'MV',N'MYSQL',N'')
             THEN CASE WHEN c.ativo=1 THEN 'unimed' ELSE 'unimed_inativa' END
+          WHEN s.nome LIKE N'%ALBERT SABIN%' AND s.sistema IN (N'MV',N'CONNECTBIT',N'MV CONNECTBIT',N'')
+            THEN CASE WHEN c.ativo=1 THEN 'sabin' ELSE 'sabin_inativa' END
           WHEN s.nome LIKE N'%SEPACO%' AND (s.sistema LIKE N'%TASY%' OR s.sistema=N'')
             THEN CASE WHEN c.ativo=1 THEN 'tasy' ELSE 'tasy_inativa' END
           WHEN s.sistema LIKE N'%TASY%' OR s.sistema LIKE N'MV%' OR s.sistema LIKE N'%MYSQL%'
@@ -146,7 +148,7 @@ def origin_ok(c, origin, *, consulta=False, unimed=False, tasy=False):
         from .tasy import check_origin
         check_origin(c,origin,write=not consulta)
         return row.situacao
-    if row.situacao in ("outro", "unimed", "unimed_inativa", "tasy", "tasy_inativa"):
+    if row.situacao in ("outro", "unimed", "unimed_inativa", "tasy", "tasy_inativa", "sabin", "sabin_inativa"):
         raise HTTPException(409, "Esta origem utiliza outra integração.")
     if not consulta and row.situacao != "salutem":
         raise HTTPException(409, "A origem está disponível apenas para consultar os pedidos já importados.")

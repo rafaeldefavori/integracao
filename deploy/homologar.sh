@@ -26,11 +26,28 @@ if [[ -z "${IAP_NETWORK:-}" ]]; then
 fi
 export IAP_NETWORK=${IAP_NETWORK:?informe a rede Docker da API do IAP Web}
 dc() { docker compose --env-file "$stage/.env" -p iap-integracao-homologacao -f compose.yml "$@"; }
+export SABIN_TOKEN_PATH=${SABIN_TOKEN_PATH:-$stage/segredos-simulador-sabin/token}
+if [[ ! -e "$SABIN_TOKEN_PATH" ]]; then
+  if [[ ! -d "$(dirname "$SABIN_TOKEN_PATH")" ]]; then
+    install -d -m 0700 "$(dirname "$SABIN_TOKEN_PATH")"
+  fi
+  (umask 077; openssl rand -hex 32 > "$SABIN_TOKEN_PATH")
+  # O diretório pertence ao root. O arquivo montado como secret é legível pelo UID do container.
+  chmod 0444 "$SABIN_TOKEN_PATH"
+fi
+[[ -s "$SABIN_TOKEN_PATH" ]] || { echo "Token do simulador Sabin vazio."; exit 1; }
 dc config --quiet
 nginx -t
 dc build
 dc run --rm -T --no-deps integracao python -m integracao.schema
 dc up -d
+sabin_ready=false
+for _ in {1..20}; do
+  if dc exec -T integracao python -c "from integracao.sabin import simulator_client, call
+with simulator_client() as client: call(client, 'GET', '/api/v1/iap/pedidos-pendentes', params={'limite': 1})" >/dev/null 2>&1; then sabin_ready=true; break; fi
+  sleep 1
+done
+[[ $sabin_ready == true ]] || { echo "O simulador Sabin não respondeu à consulta autenticada."; exit 1; }
 for _ in {1..25}; do
   if curl -fsS --max-time 3 "http://127.0.0.1:$INTEGRACAO_PORT/" >/dev/null 2>&1; then break; fi
   sleep 1

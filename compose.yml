@@ -4,14 +4,28 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:${INTEGRACAO_PORT:-7140}:8080"
+    secrets: [sabin_token]
     environment: &ambiente
       Integracoes__PermitirOperacoesSalutem: ${Integracoes__PermitirOperacoesSalutem:-false}
+      SABIN_TOKEN_FILE: /run/secrets/sabin_token
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?origem HTTPS do IAP Web}
       MedicalPdf__BaseUrl: ${MedicalPdf__BaseUrl:-}
       IAP_INTERNAL_URL: ${IAP_INTERNAL_URL:-http://api:8080}
       INTEGRACAO_ODBC: ${INTEGRACAO_ODBC:-}
       SQLSERVER_CONNECTION_STRING: ${SQLSERVER_EXAMES2026_CONNECTION_STRING:-${SQLSERVER_CONNECTION_STRING:-}}
-    networks: [iap]
+    networks: [iap, sabin]
+  sabin-simulador:
+    build: .
+    command: ["uvicorn", "integracao.sabin_simulador:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SABIN_SIM_PORT:-7141}:8080"
+    environment:
+      SABIN_TOKEN_FILE: /run/secrets/sabin_token
+      SABIN_SIM_DB: /var/lib/sabin/simulador.sqlite3
+    secrets: [sabin_token]
+    volumes: [sabin_dados:/var/lib/sabin]
+    networks: [sabin]
   agendador:
     build: .
     command: ["python", "-m", "integracao.agendador"]
@@ -24,7 +38,13 @@ services:
     restart: unless-stopped
     environment: *ambiente
     networks: [iap]
+secrets:
+  sabin_token:
+    file: ${SABIN_TOKEN_PATH:-/opt/iap-web/staging/segredos-simulador-sabin/token}
+volumes:
+  sabin_dados:
 networks:
+  sabin:
   iap:
     external: true
     name: ${IAP_NETWORK:?rede Docker da API de homologação}

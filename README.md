@@ -2,6 +2,25 @@
 
 Aplicação web de entrada de material em `/integracao/`. Na fila Salutem o operador escolhe a unidade IAP e a origem, consulta os pedidos externos, importa, identifica o paciente, confere, reserva exames em lote, registra a entrada física e a execução, imprime etiquetas e consulta o histórico.
 
+## MV do Hospital Albert Sabin · simulador ConnectBit
+
+A homologação inclui um serviço REST local que reproduz o manual ConnectBit 1.0 de 31/08/2026. O instalador cria um Bearer Token aleatório persistente e inicia o serviço com dois pedidos fictícios e três exames. Os dados do simulador ficam no volume Docker `sabin_dados`. A consulta, confirmação e devolução passam por HTTP entre o integrador e o simulador. A aplicação de homologação usa exclusivamente esse destino para o Sabin.
+
+Para testar com o login do IAP Web, use uma única origem ativa em `t_config_integracoes` com **Albert Sabin** no nome e **MV** no sistema. Selecione a unidade e a origem e clique em **Importar pendentes**. Cada clique busca até 50 pedidos e informa se ainda há pedidos por importar. A recepção grava o cabeçalho e os itens em `IntegradorPedido` e `IntegradorPedidoItem`, conserva os campos originais e confirma os itens após a gravação. Repetir a importação recupera confirmações pendentes, inclusive após perda de resposta. Em **Abrir**, consulte os identificadores, os dados recebidos e o histórico com usuário e horário.
+
+No item sincronizado, clique em **Testar recusa** para enviar um accessionNumber divergente e verificar o HTTP 422. Depois clique em **Enviar PDF de teste** para obter `LAUDO_RECEBIDO`. O exemplo usa PDF identificado como fictício e registra a resposta no histórico de homologação. **Criar lote de teste** disponibiliza mais dois pedidos para repetir o fluxo.
+
+| Método | Caminho do gateway | Comportamento local |
+| --- | --- | --- |
+| GET | `/api/v1/iap/pedidos-pendentes` | Aceita dataInicial, dataFinal, modalidade, pagina e limite. A página conta pedidos e traz os exames pendentes de cada um. |
+| POST | `/api/v1/iap/exames-sincronizados` | Valida pedido, atendimento, paciente, item e accessionNumber. SINCRONIZADO libera o retorno do laudo, ERRO permite nova consulta e REJEITADO encerra o item no simulador. |
+| POST | `/api/v1/iap/laudos` | Aceita inclusão e alteração de PDF_BASE64 de item sincronizado. Repetir a mesma inclusão devolve o aceite anterior. |
+| POST | `/_simulador/lotes` | Recurso exclusivo do simulador para acrescentar pedidos de teste. |
+
+**Teste direto com Postman ou Swagger.** No host de homologação, o endereço é `http://127.0.0.1:7141` e os exemplos interativos ficam em `/docs`. De outra máquina, abra um túnel SSH para a porta 7141 do host e use o mesmo endereço local. Todas as chamadas de dados usam `Authorization: Bearer <token>` e JSON. O token está em `/opt/iap-web/staging/segredos-simulador-sabin/token` no servidor. A porta pode ser configurada com `SABIN_SIM_PORT`. O cadastro no IAP Web só é necessário para usar a fila do integrador.
+
+AP e CITO, limite máximo de 200 pedidos por página, tratamento de repetição e regras de alteração são convenções do simulador. A exclusão do laudo retorna 422 enquanto aguarda acordo com a ConnectBit. Para a conexão oficial, ainda é preciso homologar URL, token, modalidades, prestador executor, usuário digitador, formato e versionamento de laudo. O fluxo clínico com reserva e geração de laudo pelo Delphi é uma etapa posterior.
+
 ## Tasy do Hospital Sepaco
 
 Selecione a unidade de trabalho e a origem **Hospital Sepaco**. A fila lê as prescrições já importadas pelo Delphi em `dbo.T_Tasy_Prescricoes` e os números de exame em `dbo.T_Tasy_Exames_Vinculo`. A pesquisa aceita o início do nome, o número da prescrição, o atendimento ou o número do exame. A fila agrupa por prescrição e lista os exames e sequências que atendem aos filtros. Em **Ver pedido completo**, o operador consulta todas as sequências e os dados originais do pedido, inclusive médico e CRM.

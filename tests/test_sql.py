@@ -1275,6 +1275,43 @@ class SQLTests(unittest.TestCase):
         with self.assertRaises(HTTPException): main.import_now(96,'operador')
         with self.assertRaises(HTTPException): main.tasy_orders(7,'operador',None,'','todos')
 
+    def test_sabin_simulator_recovers_confirmation_and_retries_report(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from fastapi.testclient import TestClient
+        from integracao import sabin, sabin_simulador
+        with transaction() as c:
+            c.execute("INSERT t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo) VALUES(297,'Hospital Albert Sabin','MV',1)")
+        with TemporaryDirectory() as d, patch.dict(os.environ,SABIN_SIM_DB=d+'/sim.db',SABIN_TOKEN_FILE=d+'/token'):
+            Path(d+'/token').write_text('ficticio')
+            with TestClient(sabin_simulador.app,headers={'Authorization':'Bearer ficticio'}) as gateway:
+                actual=sabin.call
+                def lose_reply(client,method,path,**kw):
+                    result=actual(client,method,path,**kw)
+                    if path.endswith('exames-sincronizados'):
+                        raise HTTPException(502,'Conexão interrompida no teste.')
+                    return result
+                with patch.object(sabin,'call',side_effect=lose_reply),self.assertRaises(HTTPException):
+                    sabin.import_pending(gateway,297,'operador')
+                rows=main.sabin_orders(297,'operador',1,'')['items']
+                self.assertEqual(len(rows),3)
+                self.assertFalse(any(r['sincronizado'] for r in rows))
+                self.assertEqual(sabin.import_pending(gateway,297,'operador'),dict(importados=0,sincronizados=3,restantes=0))
+                self.assertEqual(sabin.import_pending(gateway,297,'operador')['sincronizados'],0)
+                with patch.object(sabin,'simulator_client',return_value=TestClient(sabin_simulador.app,headers={'Authorization':'Bearer ficticio'})):
+                    with self.assertRaises(HTTPException) as err:
+                        main.sabin_report(297,int(rows[0]['item']),'recusa','operador')
+                    self.assertEqual(err.exception.status_code,422)
+                item=int(rows[0]['item'])
+                self.assertEqual(sabin.send_sample(gateway,297,item,'operador',False)['status'],'LAUDO_RECEBIDO')
+                self.assertEqual(sabin.send_sample(gateway,297,item,'operador',False)['status'],'LAUDO_RECEBIDO')
+                self.assertTrue(main.sabin_orders(297,'operador',1,str(item))['items'][0]['laudoRecebido'])
+                history=main.sabin_history(297,item,'operador')
+                self.assertTrue(any(r['operacao']=='LAUDO_TESTE' and not r['sucesso'] for r in history))
+                self.assertTrue(all(r['usuario']=='operador' for r in history))
+                with self.assertRaises(HTTPException):
+                    main.sabin_orders(7,'operador',1,'')
+
     def exercise_tasy_operations(self):
         from types import SimpleNamespace
         from integracao import laudos

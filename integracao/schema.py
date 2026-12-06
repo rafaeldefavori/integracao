@@ -25,7 +25,8 @@ def main():
         print(f"Origens em EXAMES2026: {counts.get('salutem', 0)} Salutem habilitada(s), "
               f"{counts.get('unimed', 0)} Unimed Piracicaba habilitada(s), "
               f"{counts.get('tasy',0)} Tasy Sepaco habilitada(s), "
-              f"{counts.get('inativa', 0)+counts.get('unimed_inativa',0)+counts.get('tasy_inativa',0)} inativa(s), {counts.get('historica', 0)} só no histórico, "
+              f"{counts.get('sabin',0)} MV Albert Sabin em simulação, "
+              f"{counts.get('inativa', 0)+counts.get('unimed_inativa',0)+counts.get('tasy_inativa',0)+counts.get('sabin_inativa',0)} inativa(s), {counts.get('historica', 0)} só no histórico, "
               f"{counts.get('indefinida', 0)} com sistema a identificar, {counts.get('outro', 0)} de outros sistemas.")
 
     with transaction() as c:

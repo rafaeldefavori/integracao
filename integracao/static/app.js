@@ -33,7 +33,7 @@ const isTasy = () => ['tasy','tasy_inativa'].includes(originState());
 const groupedOrigin = () => isUnimed() || isTasy();
 const unimedOperator = () => originState()==='unimed' && Boolean(state.context?.permissoes.operar);
 let unimedCursors = [null];
-const statusNames = {tasy_inativa:'inativa',unimed_inativa:'inativa',inativa:'inativa', outro:'outro sistema', historica:'histórico', indefinida:'sistema a identificar'};
+const statusNames = {sabin_inativa:'inativa',tasy_inativa:'inativa',unimed_inativa:'inativa',inativa:'inativa', outro:'outro sistema', historica:'histórico', indefinida:'sistema a identificar'};
 const readOnlyNotes = {
   tasy_inativa:'Origem inativa. As prescrições importadas estão disponíveis para consulta.',
   unimed_inativa:'Origem inativa. Os pedidos importados estão disponíveis para consulta.',
@@ -67,6 +67,7 @@ function loginScreen() {
   state.selected.clear();
   $('linhas').replaceChildren();
   $('lista-unimed').replaceChildren();
+  $('fila-sabin').replaceChildren();
   $('conteudo').replaceChildren();
   $('usuario').textContent = '';
   document.body.classList.remove('signed-in');
@@ -207,6 +208,19 @@ async function load(page = 1) {
   $('fila-unimed').hidden=!mv || !state.remote;
   $('data-por').querySelector('[value="pedido"]').textContent=mv?'Recebimento na FastAPI':sepaco?'Data da prescrição':'Data do pedido no Salutem';
   $('lista-unimed').replaceChildren();
+  const sabin=['sabin','sabin_inativa'].includes(originState());
+  $('fila-sabin').hidden=!sabin;
+  $('controle-etiquetas').hidden=sabin;
+  $('busca').placeholder=sabin?'Paciente, pedido ou item do MV':'Paciente, pedido ou nº do exame';
+  if (sabin) {
+    $('fila-salutem').hidden=true;
+    $('externo').hidden=true;
+    $('sistema-atual').textContent='MV · Albert Sabin';
+    $('titulo-fila').textContent='Pedidos do Albert Sabin';
+    $('local').setAttribute('aria-pressed','true');
+    controls();
+    return loadSabin(page,generation);
+  }
   if (mv && state.remote) {
     controls();
     return loadUnimed(page,generation);
@@ -335,6 +349,67 @@ function orderSection(out,title,pairs) {
   const grid=fields(pairs.map(([k,v])=>[k,sourceText(v)]));
   grid.classList.add('order-fields');
   out.append(dom('h3',title),grid);
+}
+
+
+async function loadSabin(page,generation) {
+  const out=$('fila-sabin'), origin=source(), base='api/sabin/'+origin;
+  out.replaceChildren();
+  if (!unit()) {out.append(dom('p','Selecione a unidade de trabalho.'));return;}
+  const toolbar=dom('div',null,'toolbar'), canWrite=originState()==='sabin' && state.context.permissoes.operar;
+  toolbar.append(dom('strong','Simulador ConnectBit · dados fictícios'));
+  if (canWrite) {
+    toolbar.append(button('Importar pendentes',async()=>{
+      const result=await api(base+'/importar','POST',{});
+      await load();
+      say(result.importados+' item(ns) importado(s) · '+result.sincronizados+' confirmado(s).'+
+          (result.restantes?' Restam '+result.restantes+' pedido(s). Clique novamente para continuar.':''));
+    },'primary'),button('Criar lote de teste',async()=>{
+      const result=await api(base+'/lote-teste','POST',{});
+      say(result.pedidos+' pedidos fictícios disponíveis. Clique em Importar pendentes.');
+    }));
+  }
+  out.append(toolbar);
+  const query=new URLSearchParams({pagina:page,busca:$('busca').value.trim()});
+  const data=await api(base+'/pedidos?'+query);
+  if(generation!==state.generation) return;
+  if (!data.items.length) {out.append(dom('p','Nenhum item importado para esta consulta.','empty'));return;}
+  const wrap=dom('div',null,'tablewrap'), table=dom('table'), head=table.createTHead().insertRow();
+  for(const column of ['Pedido / paciente','Item / accession','Exame','Situação','Ações']) head.append(dom('th',column));
+  const body=table.createTBody();
+  for(const r of data.items) {
+    const p=r.pedido, e=r.exame, row=body.insertRow(), actions=dom('div',null,'row-actions');
+    row.insertCell().append(dom('strong',p.codigoPedido+' · '+p.paciente.nome),dom('small','Pedido '+day(p.dataPedido)+' · Importação '+importTime(r.importadoEm)));
+    row.insertCell().textContent=e.accessionNumber;
+    row.insertCell().append(dom('strong',e.descricaoExame),dom('small',e.siglaModalidade));
+    row.insertCell().textContent=r.laudoRecebido?'Laudo de teste recebido':r.sincronizado?'Sincronizado':'Confirmação pendente';
+    actions.append(button('Abrir',async()=>{
+      const panel=agendaList('Pedido '+p.codigoPedido,'Simulação · item '+r.item);
+      orderSection(panel,'Paciente e solicitação',[['Paciente',p.paciente.nome],['Nascimento',day(p.paciente.dataNascimento)],
+        ['Atendimento',p.atendimento.codigoAtendimento],['Solicitante',p.solicitante?.nomePrestador],
+        ['CRM',p.solicitante?.numeroConselho],['Dados clínicos',p.observacao],['Procedimento',e.descricaoExame],
+        ['Modalidade',e.siglaModalidade],['Accession number',e.accessionNumber]]);
+      const raw=dom('details'); raw.append(dom('summary','Dados completos recebidos'),dom('pre',JSON.stringify({...p,exames:[e]},null,2)));panel.append(raw);
+      const events=await api(base+'/itens/'+r.item+'/historico');
+      panel.append(dom('h3','Histórico do item'));
+      for(const log of events) panel.append(dom('p',importTime(log.em_utc)+' · '+log.usuario+' · '+log.mensagem));
+    }));
+    if(canWrite && r.sincronizado) {
+      for(const [label,scenario] of [['Testar recusa','recusa'],['Enviar PDF de teste','aceite']]) {
+        actions.append(button(label,async()=>{
+          await api(base+'/itens/'+r.item+'/laudo-teste/'+scenario,'POST',{});
+          await load(page);say('PDF de teste recebido pelo simulador.');
+        }));
+      }
+    }
+    row.insertCell().append(actions);
+  }
+  wrap.append(table);out.append(wrap);
+  const pager=dom('div',null,'pager');
+  if(page>1) pager.append(button('Anterior',()=>load(page-1)));
+  pager.append(dom('span','Página '+page));
+  if(data.proxima) pager.append(button('Próxima',()=>load(page+1)));
+  out.append(pager);
 }
 
 function unimedSourceFields(out,d) {

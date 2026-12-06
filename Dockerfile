@@ -10,5 +10,6 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY integracao/ integracao/
 COPY sql/ sql/
+RUN install -d -o 65534 -g 65534 -m 0700 /var/lib/sabin
 USER 65534:65534
 CMD ["uvicorn", "integracao.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]
