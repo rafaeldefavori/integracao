@@ -8,8 +8,8 @@ BEGIN TRANSACTION;
 
 DECLARE @id int, @total int, @ativos int;
 SELECT @total=COUNT(*), @id=MIN(id_origem_int),
-       @ativos=COUNT(CASE WHEN ativo=1 AND ISNULL(LTRIM(RTRIM(NOME_SISTEMA)),N'') COLLATE Latin1_General_CI_AI
-                          IN (N'MV',N'CONNECTBIT',N'MV CONNECTBIT',N'') THEN 1 END)
+       @ativos=SUM(CASE WHEN ativo=1 AND ISNULL(LTRIM(RTRIM(NOME_SISTEMA)),N'') COLLATE Latin1_General_CI_AI
+                        IN (N'MV',N'CONNECTBIT',N'MV CONNECTBIT',N'') THEN 1 ELSE 0 END)
 FROM dbo.t_config_integracoes WITH (UPDLOCK,HOLDLOCK)
 WHERE id_origem_int>0 AND NOME_INTEGRACAO COLLATE Latin1_General_CI_AI LIKE N'%ALBERT SABIN%';
 

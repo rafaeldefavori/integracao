@@ -1285,10 +1285,14 @@ class SQLTests(unittest.TestCase):
                 NOME_INTEGRACAO nvarchar(100),NOME_SISTEMA nvarchar(100),ativo bit)""")
             def configure():
                 c.execute(script.replace('dbo.t_config_integracoes','#origens'))
-                row=c.fetchone()
-                while c.nextset():
-                    pass
-                return tuple(row)
+                result=[]
+                while True:
+                    if c.description:
+                        result.extend(c.fetchall())
+                    if not c.nextset():
+                        break
+                self.assertEqual(len(result),1)
+                return tuple(result[0])
             expected=(31,'Hospital Albert Sabin','MV',True)
             self.assertEqual(configure(),expected)
             self.assertEqual(configure(),expected)
