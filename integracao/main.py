@@ -80,7 +80,7 @@ async def response_headers(request, call_next):
                 keys=('origem','item','pedido','exame','unidade')
                 refs=[f'{k}={request.query_params[k]}' for k in keys if k in request.query_params and re.fullmatch(r'(?:[0-9]{1,18}|[A-Z][0-9]{7,8})',request.query_params[k])]
                 size=request.headers.get('content-length','')
-                if request.method in ('POST','PUT','PATCH','DELETE') and route.path not in ('/api/acesso/login','/requisicoes/api/login') and size.isdigit() and int(size)<=65536 and request.headers.get('content-type','').split(';')[0]=='application/json':
+                if request.method in ('POST','PUT','PATCH','DELETE') and route.path not in ('/api/acesso/login','/requisicoes/api/login','/requisicoes/api/meus-dados','/requisicoes/api/meus-dados/senha') and size.isdigit() and int(size)<=65536 and request.headers.get('content-type','').split(';')[0]=='application/json':
                     try:refs.extend(auditoria.referencias(await request.json()))
                     except (ValueError,UnicodeDecodeError):pass
                 ref=' '.join(filter(None,[ref,*refs]))

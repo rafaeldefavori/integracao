@@ -303,3 +303,89 @@ def reserve(c,source,key,patient,unit,kind,user):
 def refresh_exam(c,pedido):
     c.execute('''UPDATE dbo.IntegradorReq SET travada=1,exame=(SELECT TOP(1) exame FROM dbo.IntegradorMaterialManual
        WHERE pedido=? AND ativo=1 AND exame IS NOT NULL ORDER BY seq) WHERE id=?''',pedido,pedido)
+
+# Os campos complementares variam entre versões do cadastro do Laudo Online.
+# Quando uma coluna textual existe no INTERNET, ela é a fonte oficial.
+def campos_perfil(c):
+    cols={r[0].lower() for r in c.execute("""SELECT c.name FROM INTERNET.sys.columns c
+        WHERE c.object_id=OBJECT_ID('INTERNET.dbo.t_usuarios_internet')
+        AND c.system_type_id IN (167,175,231,239) AND c.is_computed=0""")}
+    choices={'email':('email','e_mail','email_usuario'),'crm':('crm','nr_crm','crm_usuario'),
+             'telefone':('telefone','fone','telefone_usuario','celular')}
+    return {k:next((x for x in names if x in cols),None) for k,names in choices.items()}
+
+class PerfilClinica(BaseModel):
+    model_config=ConfigDict(extra='forbid',str_strip_whitespace=True)
+    nome:str=Field(min_length=2,max_length=100)
+    email:str=Field(default='',max_length=180)
+    crm:str=Field(default='',max_length=40)
+    telefone:str=Field(default='',max_length=35)
+    @field_validator('email')
+    @classmethod
+    def validar_email(cls,v):
+        import re
+        if v and not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',v):raise ValueError('E-mail inválido.')
+        return v
+
+def read_perfil(c,uid,cols):
+    projection=','.join((f'u.[{col}]' if col else f'p.{k}')+' AS '+k for k,col in cols.items())
+    return records(c.execute(f"""SELECT u.nome_usuario nome,{projection} FROM {USERS} u
+        LEFT JOIN dbo.IntegradorPerfilClinica p ON p.titular=u.no_usuario WHERE u.no_usuario=?""",uid))[0]
+
+@router.get('/requisicoes/api/meus-dados')
+def meus_dados(request:Request):
+    with transaction() as c:
+        u=identity(c,request)
+        return read_perfil(c,u.no_usuario,campos_perfil(c))
+
+@router.put('/requisicoes/api/meus-dados')
+def salvar_perfil(body:PerfilClinica,request:Request):
+    with transaction() as c:
+        u=identity(c,request);cols=campos_perfil(c)
+        shared={'nome_usuario':body.nome};local={}
+        for k,col in cols.items():
+            (shared if col else local)[col or k]=getattr(body,k)
+        try:
+            c.execute(f"UPDATE {USERS} SET "+','.join(f'[{k}]=?' for k in shared)+f" WHERE no_usuario=? AND {ACCESS}",*shared.values(),u.no_usuario)
+        except Exception as e:
+            if any(n in str(e) for n in ('(2628)','(8152)')):raise HTTPException(422,'Um campo excede o tamanho do cadastro do Laudo Online.') from None
+            raise
+        if local:
+            c.execute("IF NOT EXISTS(SELECT 1 FROM dbo.IntegradorPerfilClinica WITH(UPDLOCK,HOLDLOCK) WHERE titular=?) INSERT dbo.IntegradorPerfilClinica(titular) VALUES(?)",u.no_usuario,u.no_usuario)
+            c.execute('UPDATE dbo.IntegradorPerfilClinica SET '+','.join(k+'=?' for k in local)+' WHERE titular=?',*local.values(),u.no_usuario)
+        saved=read_perfil(c,u.no_usuario,cols)
+        if any((saved[k] or '').rstrip()!=v for k,v in body.model_dump().items()):
+            raise HTTPException(422,'O cadastro não comporta o valor informado.')
+        return saved
+
+class TrocaSenhaClinica(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    atual:str=Field(min_length=1,max_length=200)
+    nova:str=Field(min_length=8,max_length=200)
+    confirmacao:str=Field(min_length=8,max_length=200)
+
+@router.post('/requisicoes/api/meus-dados/senha')
+def trocar_senha_clinica(body:TrocaSenhaClinica,request:Request,response:Response):
+    with transaction() as c:
+        u=identity(c,request)
+        if body.nova!=body.confirmacao or body.nova!=body.nova.strip() or body.nova.lower()=='passiap' or body.nova==body.atual.strip():
+            raise HTTPException(422,'Confira a confirmação e use uma senha nova, sem espaços nas pontas.')
+        key=digest('troca-clinica:'+str(u.no_usuario))
+        if c.execute("SELECT COUNT(*) FROM dbo.IntegradorReqLogin WITH(UPDLOCK,HOLDLOCK) WHERE chave=? AND em>DATEADD(minute,-10,SYSUTCDATETIME())",key).fetchval()>=8:
+            raise HTTPException(429,'Aguarde dez minutos para tentar novamente.')
+        current=c.execute(f"SELECT senha FROM {USERS} WITH(UPDLOCK,HOLDLOCK) WHERE no_usuario=? AND {ACCESS}",u.no_usuario).fetchval()
+        ok=current and secrets.compare_digest(digest(current.rstrip()),digest(body.atual.strip()))
+        if not ok:
+            c.execute("INSERT dbo.IntegradorReqLogin(chave,ip) VALUES(?,?)",key,'perfil')
+        else:
+            try:c.execute(f'UPDATE {USERS} SET senha=? WHERE no_usuario=?',body.nova,u.no_usuario)
+            except Exception as e:
+                if any(n in str(e) for n in ('(2628)','(8152)')):raise HTTPException(422,'Senha maior do que o campo disponível no Laudo Online.') from None
+                raise
+            stored=c.execute(f'SELECT senha FROM {USERS} WHERE no_usuario=?',u.no_usuario).fetchval()
+            if not stored or not secrets.compare_digest(digest(stored.rstrip()),digest(body.nova)):raise HTTPException(422,'Senha incompatível com o cadastro.')
+            c.execute('DELETE dbo.IntegradorReqSessao WHERE titular=?',u.no_usuario)
+            c.execute('DELETE dbo.IntegradorReqLogin WHERE chave=?',key)
+    if not ok:raise HTTPException(400,'A senha atual não confere.')
+    response.delete_cookie(COOKIE,path='/',secure=True,httponly=True,samesite='strict')
+    return {'alterada':True}

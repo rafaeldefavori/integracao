@@ -201,3 +201,5 @@ Na ficha online de anatomopatológico, adicione uma descrição por frasco. Apó
 Os anexos da requisição são comuns aos materiais. O serviço grava um registro em **t_documentos** por anexo e exame confirmado, inclusive para reservas feitas em momentos diferentes. A migração 023 preenche os identificadores dos pedidos já importados e pode ser reaplicada.
 
 Para implantar o portal independente, consulte [Instalação de produção](deploy/PRODUCAO.md).
+
+Na área da clínica, **Meus dados** permite atualizar nome, e-mail, CRM e telefone da própria conta. Nome e senha são do cadastro do Laudo Online. Se os campos de contato ou CRM não existirem como colunas de texto reconhecidas em INTERNET, os respectivos valores ficam em IntegradorPerfilClinica (migração 025). A troca exige a senha atual, encerra as sessões do portal de requisições dessa conta e registra a operação sem valores de perfil ou senhas. A conta SQL precisa de UPDATE nos campos correspondentes de INTERNET.dbo.t_usuarios_internet.

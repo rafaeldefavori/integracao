@@ -10,6 +10,8 @@ def exercise(page,base):
         if p=='login':
             session['login']=True;data={}
         elif not session['login']:return route.fulfill(status=401,json={'detail':'Entre com sua conta do Laudo Online.'})
+        elif p=='meus-dados':data=req.post_data_json if req.method=='PUT' else {'nome':'Clínica fictícia'}
+        elif p=='meus-dados/senha':session['login']=False;data={'alterada':True}
         elif p=='contexto':data=dict(usuario='Clínica fictícia',tipos=['CITO','ANATO'],origens=[dict(id=17,nome='Origem A')],procedencias=['Procedência A'])
         elif p=='pedidos' and req.method=='GET':
             data=[] if not session['row'] else [dict(id=123,numero=123,nome='Paciente fictícia',tipo='CITO',criado='2026-12-06T10:00:00',materiais=[dict(seq=1,exame='C2600001',situacao='Com saída',saida='2026-12-06')])]
@@ -41,13 +43,13 @@ def exercise(page,base):
     for field,v in [('tipo','CITO'),('origem','17'),('procedencia','Procedência A'),('sexo','F')]:
         page.locator(f'#form select[name="{field}"]').select_option(v)
     for field,v in [('nome','Paciente fictícia'),('nascimento','1980-02-03'),('medico','Médico fictício'),('material','Colo')]:
-        page.locator(f'[name="{field}"]').fill(v)
+        page.locator(f'#form [name="{field}"]').fill(v)
     page.get_by_label('HPV de alto risco').check()
     page.get_by_role('button',name='Salvar requisição').click()
     expect(page.get_by_role('heading',name='Requisição nº 123')).to_be_visible()
     page.get_by_label('Descrição',exact=True).fill('Imagem de teste');page.locator('[type=file]').set_input_files(dict(name='teste.png',mimeType='image/png',buffer=b'fixture'))
     page.get_by_role('button',name='Anexar documento').click()
-    expect(page.locator('[name=nome]')).to_be_disabled();expect(page.get_by_role('button',name='Anexar documento')).to_be_enabled()
+    expect(page.locator('#form [name=nome]')).to_be_disabled();expect(page.get_by_role('button',name='Anexar documento')).to_be_enabled()
     page.get_by_role('link',name='Visualizar',exact=True).click()
     expect(page.locator('dialog.visualizador img')).to_be_visible()
     page.get_by_role('button',name='Fechar',exact=True).click()
@@ -58,3 +60,17 @@ def exercise(page,base):
         page.locator('#filtros').get_by_role('button',name='Pesquisar').click()
     expect(page.locator('#pedidos')).to_contain_text('C2600001 · Com saída · Saída 06/12/2026')
     expect(page.locator('#pedidos a')).to_have_count(0)
+
+    page.get_by_role('button',name='Meus dados').click()
+    profile=page.locator('#perfil')
+    profile.get_by_label('Nome',exact=True).fill('Clínica A')
+    profile.get_by_label('E-mail').fill('clinica@example.invalid')
+    profile.get_by_label('CRM').fill('123/SP')
+    profile.get_by_label('Telefone').fill('19 99999-0000')
+    profile.get_by_role('button',name='Salvar meus dados').click()
+    expect(page.locator('#conta')).to_have_text('Clínica A')
+    profile.locator('summary').click()
+    for k,v in [('atual','teste'),('nova','teste-novo'),('confirmacao','teste-novo')]:
+        profile.locator(f'[name="{k}"]').fill(v)
+    profile.get_by_role('button',name='Salvar nova senha').click()
+    expect(page.locator('#login')).to_be_visible()
