@@ -1,0 +1,5 @@
+dialog.visualizador[open]{box-sizing:border-box;width:min(96vw,1200px);max-width:98vw;height:min(92dvh,960px);max-height:95dvh;padding:0;border:1px solid #9baec2;border-radius:8px;background:white;color:#1c344a;display:flex;flex-direction:column;overflow:hidden}
+.visualizador::backdrop{background:rgb(15 26 40 / .7)}
+dialog.visualizador header{background:#f0f4f8;color:#173955;display:flex;flex-wrap:wrap;align-items:center;padding:8px 12px;gap:8px;flex:none}
+dialog.visualizador header strong{margin:0 auto 0 0;overflow-wrap:anywhere}
+.visualizador img,.visualizador iframe,.visualizador video{width:100%;min-height:0;flex:1;object-fit:contain;border:0}

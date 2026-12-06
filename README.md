@@ -169,3 +169,25 @@ Cada execução seleciona os **Prontos para envio** da origem e verifica novamen
 `python -m unittest discover -s tests -v` verifica as regras de acesso e entradas. Os testes SQL utilizam exclusivamente uma instância descartável local do SQL Server 2022 com compatibilidade 100. O arquivo de CI cria essa instância, usa pacientes sintéticos e um substituto da procedure legada para testar a transação, as unidades, a desassociação, o bloqueio por vínculo compartilhado e a emissão de etiquetas. A validação do fluxo completo com a procedure instalada, PostgreSQL, sessão do IAP Web e impressão física é feita na homologação do laboratório.
 
 A homologação contempla AME Salutem e MV Unimed Piracicaba com recebimento manual ou agendado e devolução simulada.
+
+## Requisição manual das clínicas
+
+O portal da clínica fica em `/integracao/requisicoes/`. O laboratório continua entrando em `/integracao/` pelo IAP Web. A migração cria a origem **Requisição online** com sistema **MANUAL WEB** quando o cadastro usa a chave de identidade padrão. Em um cadastro com numeração própria, use uma única origem ativa com esse sistema.
+
+O portal autentica no banco **INTERNET** da mesma instância SQL. A conta precisa estar ativa, ser do tipo **ATENDIMENTO** e ter `libera_requisicao_online=1`. Libere `libera_anato` e/ou `libera_cito` e associe ao menos uma origem de pagamento e uma procedência. A conta de serviço do integrador precisa de SELECT nas tabelas `INTERNET.dbo.t_usuarios_internet`, `t_usuarios_internet_perm` e `t_usuarios_internet_perm_procedencia`. Nenhuma senha desse cadastro é alterada. A sessão do portal é separada da sessão do operador.
+
+1. A clínica seleciona tipo, origem de pagamento e procedência, preenche o formulário e salva. Cada formulário representa uma requisição e recebe um número. Os campos do verso da citologia ficam reservados ao processo técnico do laboratório.
+2. A clínica anexa os documentos com uma descrição. PDF, JPEG, PNG, GIF, WebP e vídeos MP4, MOV e WebM são aceitos, até 100 MiB por arquivo e 100 arquivos por requisição. A reprodução de vídeo depende do codec do navegador. Cada conta vê suas próprias requisições dentro das permissões vigentes.
+3. O laboratório seleciona a unidade e **Requisição online → Receber requisições**. Pode visualizar antes de receber. Na fila de pedidos importados, identifica e confere o paciente e reserva um exame do tipo compatível. Alterações feitas pela clínica entre o recebimento e a reserva exigem nova conferência. Depois da reserva, a ficha permanece bloqueada para edição, inclusive se o exame for desassociado. Continua sendo possível anexar documentos.
+4. O serviço `documentos` lê a fila a cada 20 segundos. Copia apenas anexos de pedidos conferidos e com exame vinculado. Usa `t_config_geral.path_documentos\AA\LETRA\EXAME\`, com ano e letra extraídos do número do exame. Gera um nome de arquivo único, verifica o conteúdo por SHA-256 e só então grava em `t_documentos` o exame, caminho UNC, data/hora da inclusão original no horário de São Paulo, tipo, login responsável e descrição. A aplicação também registra quando a cópia foi concluída. O temporário fica no volume privado `req_temporarios` e só é removido após confirmação no SQL. Preserve esse volume nos backups enquanto houver documentos pendentes.
+5. Novos anexos seguem a mesma fila. Em caso de indisponibilidade do compartilhamento, o documento permanece pendente, com nova tentativa após cinco minutos. Em **Ver pedido completo → Importar novos documentos** o operador pode antecipar a próxima tentativa. As duas interfaces possuem visualizador.
+
+O integrador e o serviço de documentos precisam alcançar o compartilhamento por SMB (TCP 445). As credenciais são lidas de `EXAMES2026.dbo.t_config_geral`. Quando as colunas de autenticação têm nomes diferentes dos reconhecidos, configure **os nomes das colunas** em `REQ_COL_USER` e `REQ_COL_PASS` no .env de homologação e execute novamente o instalador. Não coloque as senhas nessas variáveis. A aplicação não utiliza um diretório alternativo se o caminho oficial estiver indisponível.
+
+Para verificar a instalação local sem exibir credenciais, execute:
+
+```bash
+docker exec "$(docker ps -q --filter label=com.docker.compose.project=iap-integracao-homologacao --filter label=com.docker.compose.service=documentos)" python -m integracao.verificar_requisicoes
+```
+
+A opção `--testar-escrita` acrescenta um teste de criação e remoção de um arquivo temporário no compartilhamento oficial.

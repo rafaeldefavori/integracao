@@ -154,6 +154,8 @@ def save(body:Form,request:Request,key:int|None=None):
                 OUTPUT inserted.id VALUES(?,?,?,?,CAST(? AS nvarchar(max)))""",u.no_usuario,body.origem,body.procedencia,body.tipo,payload(body)).fetchval()
         else:
             row=owned(c,u,key,True)
+            if row.importado and c.execute("SELECT 1 FROM dbo.IntegradorPedidoCancelado WHERE origem=? AND item=?",row.origem,key).fetchone():
+                conflict('Esta requisição está cancelada.')
             if row.travada or row.versao!=body.versao: conflict('A requisição foi reservada ou alterada. Atualize antes de continuar.')
             c.execute("""UPDATE dbo.IntegradorReq SET dados=CAST(? AS nvarchar(max)),tipo=?,origem_pagto=?,procedencia=?,versao=versao+1,
                 alterado=SYSUTCDATETIME(),paciente=NULL,conferido=NULL WHERE id=?""",payload(body),body.tipo,body.origem,body.procedencia,key)
@@ -191,6 +193,7 @@ def patient_row(c,source,key):
 
 def confirm(c,source,key,previous,patient,reason,user,checked=True):
     r=patient_row(c,source,key);f=json.loads(r.dados)
+    if c.execute('SELECT 1 FROM dbo.IntegradorPedidoCancelado WHERE origem=? AND item=?',source,key).fetchone(): conflict('Requisição cancelada.')
     if r.exame or (r.paciente or 0)!=previous or not checked and r.paciente!=patient:
         conflict('A identificação mudou ou o exame já está reservado.')
     row=one(c.execute("""SELECT CASE WHEN Nome_Paciente COLLATE Latin1_General_CI_AI=? AND CAST(Data_Nascimento AS date)=? THEN 1 ELSE 0 END

@@ -198,6 +198,7 @@ def run():
   class Static(SimpleHTTPRequestHandler):
    def do_GET(self):
     self.path=self.path.replace('/assets/', '/')
+    if self.path=='/requisicoes/': self.path='/requisicao.html'
     super().do_GET()
    def log_message(self,*args): pass
   http=ThreadingHTTPServer(('127.0.0.1',0),partial(Static,directory=str(site)))
@@ -628,6 +629,8 @@ def run():
   page.locator('#fechar').click()
   page.select_option('#origem','7')
   expect(sim).to_be_hidden()
+  from browser_requisicao import exercise
+  exercise(page,'http://127.0.0.1:'+str(http.server_port))
   assert not errs,errs
   browser.close();http.shutdown();http.server_close()
   print('OK · navegação em Chromium, sessão, importação, conferência, reserva, unidade, configurador de etiquetas e desassociação com motivo.')

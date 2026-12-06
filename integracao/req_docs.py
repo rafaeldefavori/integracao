@@ -5,7 +5,8 @@ import re
 import time
 import uuid
 from pathlib import Path, PureWindowsPath
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
+from starlette.background import BackgroundTask
 from uuid import UUID
 from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
@@ -56,8 +57,8 @@ def smb_config(c):
         for x in choices:
             if x.lower() in cols:return '['+cols[x.lower()].replace(']',']]')+']'
         raise RuntimeError('Coluna ausente: '+env)
-    names=[pick('REQ_COL_PATH',['path_documentos']),pick('REQ_COL_USER',['usuario_documentos','user_documentos','usuario_path_documentos','path_documentos_usuario','usuario_documento','usuario_rede','usuario']),
-           pick('REQ_COL_PASS',['senha_documentos','senha_path_documentos','path_documentos_senha','senha_documento','senha_rede','senha'])]
+    names=[pick('REQ_COL_PATH',['path_documentos']),pick('REQ_COL_USER',['usuario_documentos','user_documentos','usuario_path_documentos','path_documentos_usuario','usuario_documento','user_path_documentos','path_documentos_user','usr_documentos']),
+           pick('REQ_COL_PASS',['senha_documentos','senha_path_documentos','path_documentos_senha','senha_documento','pass_documentos','path_documentos_pass','password_documentos'])]
     rows=c.execute('SELECT TOP(2) '+','.join(names)+' FROM dbo.t_config_geral WHERE '+names[0]+' IS NOT NULL').fetchall()
     if len(rows)!=1:raise RuntimeError('Configuração UNC ambígua ou ausente')
     base,user,pwd=rows[0];base=PureWindowsPath(str(base).strip())
@@ -109,7 +110,7 @@ def process(key=None):
     did=None
     try:
         with transaction() as c:
-            q="""SELECT TOP(1) d.*,r.exame,r.origem FROM dbo.IntegradorReqDoc d WITH(UPDLOCK,READPAST,ROWLOCK)
+            q="""SELECT TOP(1) d.*,r.exame,r.origem FROM dbo.IntegradorReqDoc d WITH(UPDLOCK,ROWLOCK)
                 JOIN dbo.IntegradorReq r WITH(HOLDLOCK) ON d.pedido=r.id
                 WHERE d.id_doc IS NULL AND r.exame IS NOT NULL AND r.conferido=r.paciente AND r.conferido>0"""
             if key is None:q+=" AND (d.tentativa IS NULL OR d.tentativa<DATEADD(minute,-5,SYSUTCDATETIME()))"
@@ -125,13 +126,12 @@ def process(key=None):
         raise
 
 def preview(c,key,did,request):
-    r=c.execute('SELECT * FROM dbo.IntegradorReqDoc WHERE pedido=? AND id=?',key,str(did)).fetchone()
+    r=c.execute('SELECT * FROM dbo.IntegradorReqDoc WITH(HOLDLOCK) WHERE pedido=? AND id=?',key,str(did)).fetchone()
     if not r:raise HTTPException(404,'Anexo não encontrado.')
     headers={'Content-Disposition':'inline','Accept-Ranges':'bytes'}
     path=STAGE/str(did).lower()
-    if not r.oficial:return FileResponse(path,media_type=r.mime,headers=headers)
-    config=smb_config(c)
-    if PureWindowsPath(r.oficial).parent.parent.parent.parent!=config[0]:conflict('O diretório oficial mudou.')
+    config=smb_config(c) if r.oficial else None
+    if config and PureWindowsPath(r.oficial).parent.parent.parent.parent!=config[0]:conflict('O diretório oficial mudou.')
     start,end=0,r.bytes-1;partial=request.headers.get('range')
     if partial:
         m=re.fullmatch(r'bytes=(\d*)-(\d*)',partial)
@@ -141,14 +141,25 @@ def preview(c,key,did,request):
         if start>end:raise HTTPException(416,headers={'Content-Range':f'bytes */{r.bytes}'})
         headers['Content-Range']=f'bytes {start}-{end}/{r.bytes}'
     headers['Content-Length']=str(end-start+1)
+    # Abre antes de liberar a transação, inclusive se o worker estiver promovendo o arquivo.
+    stack=ExitStack()
+    try:
+        if config:
+            s,kw=stack.enter_context(share(config));f=stack.enter_context(s.open_file(r.oficial,'rb',**kw))
+        else:f=stack.enter_context(path.open('rb'))
+        f.seek(start)
+    except Exception:
+        stack.close();raise HTTPException(503,'O arquivo está indisponível. Confira o armazenamento de documentos.')
     def chunks():
-        with share(config) as (s,kw),s.open_file(r.oficial,'rb',**kw) as f:
-            f.seek(start);left=end-start+1
+        try:
+            left=end-start+1
             while left:
                 block=f.read(min(left,1024*1024))
                 if not block:break
                 left-=len(block);yield block
-    return StreamingResponse(chunks(),status_code=206 if partial else 200,media_type=r.mime,headers=headers)
+        finally:stack.close()
+    return StreamingResponse(chunks(),status_code=206 if partial else 200,media_type=r.mime,headers=headers,background=BackgroundTask(stack.close))
+
 
 @rq.router.get('/requisicoes/api/pedidos/{key}/anexos/{did}')
 def portal_doc(key:int,did:UUID,request:Request):

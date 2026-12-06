@@ -64,6 +64,8 @@ async def response_headers(request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
+    if "/anexos/" in request.url.path and request.method=="GET":
+        response.headers["Content-Security-Policy"]="default-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
     return response
 
 

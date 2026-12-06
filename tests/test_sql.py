@@ -1349,6 +1349,24 @@ class SQLTests(unittest.TestCase):
             self.assertEqual([d['situacao'] for d in main.manual_detail(298,key,'operador')['documentos']],['Importado','Importado'])
             with transaction() as c:
                 self.assertEqual(c.execute("SELECT COUNT(*) FROM dbo.t_documentos WHERE id_exame=? AND ult_resp='clinica' AND data IS NOT NULL AND Descricao='Laudo complementar'",exam).fetchval(),2)
+            if os.environ.get('SMB_CI_PASSWORD'):
+                # O mesmo worker e o mesmo driver SMB do container de homologação.
+                conf=(PureWindowsPath(r'\\127.0.0.1\DOCUMENTOS'),'fixture',os.environ['SMB_CI_PASSWORD'])
+                for attempt in range(45):
+                    try:
+                        with docs.share(conf) as (smb,kw): smb.stat(str(conf[0]),**kw)
+                        break
+                    except Exception:
+                        if attempt==44: raise
+                        time.sleep(3)
+                with transaction() as c:
+                    c.execute('CREATE TABLE dbo.t_config_geral(path_documentos nvarchar(255),usuario_documentos nvarchar(60),senha_documentos nvarchar(200))')
+                    c.execute('INSERT dbo.t_config_geral VALUES(?,?,?)',str(conf[0]),conf[1],conf[2])
+                third=upload().json()['id'];self.assertTrue(docs.process(key))
+                self.assertEqual(app.get(url+'/anexos/'+third).content,b'%PDF-1.4\nExemplo')
+                with docs.share(conf) as (smb,kw):
+                    self.assertTrue(smb.path.isfile(str(docs.target(conf[0],exam,third,'pdf')),**kw))
+                self.assertFalse(docs.process(key))
             self.assertEqual(login('outra').status_code,200)
             self.assertEqual(app.get(url).status_code,404);self.assertEqual(app.get(url+'/anexos/'+doc).status_code,404)
             self.assertEqual(app.post(api+'/pedidos',json=form('CITO')).status_code,200)

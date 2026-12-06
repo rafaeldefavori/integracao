@@ -1,3 +1,4 @@
+import {visualizar} from './visualizador.js';
 const $ = id => document.getElementById(id);
 const service = '/api/integracoes/salutem/';
 const state = {context: null, remote: false, page: 1, next: false, rows: [], selected: new Set(), generation: 0, saving: false};
@@ -1542,7 +1543,7 @@ async function manualDetail(id) {
   if(!detail.documentos.length)out.append(dom('p','Nenhum documento anexado.'));
   for(const doc of detail.documentos){
     const line=dom('div',null,'section'),link=dom('a','Visualizar documento');
-    link.href=base+'/anexos/'+doc.id;link.target='_blank';link.rel='noopener';
+    link.href=base+'/anexos/'+doc.id;link.target='_blank';link.rel='noopener';visualizar(link,doc);
     line.append(dom('strong',doc.titulo),dom('small',doc.nome+' · '+doc.autor+' · '+importTime(doc.criado)+' · '+doc.situacao),link);out.append(line);
   }
   if(detail.exame && permission('operar') && detail.documentos.some(d=>!d.copiado))

@@ -28,5 +28,6 @@ jobs:
           docker run -d --name sql-ci -e ACCEPT_EULA=Y -e "MSSQL_SA_PASSWORD=$pass" -p 127.0.0.1:1433:1433 mcr.microsoft.com/mssql/server:2022-latest
           docker run -d --name pg-ci -e "POSTGRES_PASSWORD=$pass" -p 127.0.0.1:5432:5432 postgres:16
           docker run -d --name mysql-ci -e "MYSQL_ROOT_PASSWORD=$pass" -e MYSQL_DATABASE=unimed_iap -e MYSQL_USER=origem_ci -e "MYSQL_PASSWORD=$pass" -p 127.0.0.1:3306:3306 mysql:8.4
+          bash tests/smb_ci.sh "$pass"
           docker build -t integrador-ci .
-          docker run --rm --network host -e "SQL_CI_PASSWORD=$pass" -e "PG_CI_PASSWORD=$pass" -e "MYSQL_CI_PASSWORD=$pass" -v "$PWD/tests:/app/tests:ro" -v "$PWD/deploy:/app/deploy:ro" integrador-ci python -m unittest discover -s tests -v
+          docker run --rm --network host -e "SQL_CI_PASSWORD=$pass" -e "PG_CI_PASSWORD=$pass" -e "MYSQL_CI_PASSWORD=$pass" -e "SMB_CI_PASSWORD=$pass" -v "$PWD/tests:/app/tests:ro" -v "$PWD/deploy:/app/deploy:ro" integrador-ci python -m unittest discover -s tests -v

@@ -72,12 +72,13 @@ UNIQUE_TASY = """(SELECT COUNT_BIG(*) FROM dbo.IntegradorFilaTasy other_order
 
 
 def exclusive(mv):
-    free=" AND NOT EXISTS(SELECT 1 FROM dbo.IntegradorSabinItem WHERE exame_iap=p.iap_id_exame)"
+    manual_free=" AND NOT EXISTS(SELECT 1 FROM dbo.IntegradorReq WHERE exame=p.iap_id_exame)"
+    free=manual_free+" AND NOT EXISTS(SELECT 1 FROM dbo.IntegradorSabinItem WHERE exame_iap=p.iap_id_exame)"
     if mv=="sabin":
         return """NOT EXISTS(SELECT 1 FROM dbo.t_pedidos_ame2 WHERE iap_id_exame=p.iap_id_exame)
             AND NOT EXISTS(SELECT 1 FROM dbo.T_Unimed_Exames_Vinculo WHERE IdExame=p.iap_id_exame)
             AND NOT EXISTS(SELECT 1 FROM dbo.T_Tasy_Exames_Vinculo WHERE Id_Exame=p.iap_id_exame)
-            AND NOT EXISTS(SELECT 1 FROM dbo.IntegradorSabinVinculoDiretoTasy WHERE exame=p.iap_id_exame)"""
+            AND NOT EXISTS(SELECT 1 FROM dbo.IntegradorSabinVinculoDiretoTasy WHERE exame=p.iap_id_exame)"""+manual_free
     return (UNIQUE_TASY if mv=="tasy" else UNIQUE_UNIMED if mv else UNIQUE_EXAM)+free
 
 
