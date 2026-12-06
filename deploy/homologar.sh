@@ -48,6 +48,10 @@ with simulator_client() as client: call(client, 'GET', '/api/v1/iap/pedidos-pend
   sleep 1
 done
 [[ $sabin_ready == true ]] || { echo "O simulador Sabin não respondeu à consulta autenticada."; exit 1; }
+sabin_url="http://$(dc port sabin-simulador 8080)"
+curl --noproxy '*' -fsS --max-time 5 "$sabin_url/openapi.json" >/dev/null || {
+  echo "O simulador Sabin não respondeu no endereço publicado: $sabin_url"; exit 1;
+}
 for _ in {1..25}; do
   if curl -fsS --max-time 3 "http://127.0.0.1:$INTEGRACAO_PORT/" >/dev/null 2>&1; then break; fi
   sleep 1
@@ -101,3 +105,4 @@ if [[ $verified != true ]]; then
   echo "Falha ao validar as rotas HTTPS e o login do IAP."; exit 1
 fi
 echo "Homologação: $PUBLIC_ORIGIN/integracao/"
+echo "Swagger do simulador Albert Sabin: $sabin_url/docs"

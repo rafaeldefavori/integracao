@@ -13,6 +13,7 @@ jobs:
           node --check integracao/static/app.js
           bash -n deploy/homologar.sh
           python -m compileall -q integracao tests
+          PUBLIC_ORIGIN=https://iap.invalid IAP_NETWORK=iap-ci docker compose config --format json | python -c 'import json,sys; p=json.load(sys.stdin)["services"]["sabin-simulador"]["ports"][0]; assert (p["host_ip"], str(p["published"]), p["target"]) == ("172.17.0.26","7141",8080)'
       - name: Navegação do operador no Chrome
         run: |
           python -m venv /tmp/iap-browser
@@ -28,4 +29,4 @@ jobs:
           docker run -d --name pg-ci -e "POSTGRES_PASSWORD=$pass" -p 127.0.0.1:5432:5432 postgres:16
           docker run -d --name mysql-ci -e "MYSQL_ROOT_PASSWORD=$pass" -e MYSQL_DATABASE=unimed_iap -e MYSQL_USER=origem_ci -e "MYSQL_PASSWORD=$pass" -p 127.0.0.1:3306:3306 mysql:8.4
           docker build -t integrador-ci .
-          docker run --rm --network host -e "SQL_CI_PASSWORD=$pass" -e "PG_CI_PASSWORD=$pass" -e "MYSQL_CI_PASSWORD=$pass" -v "$PWD/tests:/app/tests:ro" integrador-ci python -m unittest discover -s tests -v
+          docker run --rm --network host -e "SQL_CI_PASSWORD=$pass" -e "PG_CI_PASSWORD=$pass" -e "MYSQL_CI_PASSWORD=$pass" -v "$PWD/tests:/app/tests:ro" -v "$PWD/deploy:/app/deploy:ro" integrador-ci python -m unittest discover -s tests -v

@@ -1275,6 +1275,32 @@ class SQLTests(unittest.TestCase):
         with self.assertRaises(HTTPException): main.import_now(96,'operador')
         with self.assertRaises(HTTPException): main.tasy_orders(7,'operador',None,'','todos')
 
+    def test_sabin_registration_script(self):
+        from pathlib import Path
+        import pyodbc
+        script=(Path(__file__).resolve().parents[1]/'deploy'/'configurar-sabin.sql').read_text()
+        with pyodbc.connect(os.environ['INTEGRACAO_ODBC'],autocommit=True) as conn:
+            c=conn.cursor()
+            c.execute("""CREATE TABLE #origens(id_origem_int int IDENTITY(31,1) PRIMARY KEY,
+                NOME_INTEGRACAO nvarchar(100),NOME_SISTEMA nvarchar(100),ativo bit)""")
+            def configure():
+                c.execute(script.replace('dbo.t_config_integracoes','#origens'))
+                row=c.fetchone()
+                while c.nextset():
+                    pass
+                return tuple(row)
+            expected=(31,'Hospital Albert Sabin','MV',True)
+            self.assertEqual(configure(),expected)
+            self.assertEqual(configure(),expected)
+            c.execute("UPDATE #origens SET ativo=0,NOME_SISTEMA=NULL")
+            self.assertEqual(configure(),expected)
+            c.execute("INSERT #origens VALUES(N'Albert Sabin - antigo',N'MV',0)")
+            self.assertEqual(configure(),expected)
+            c.execute("UPDATE #origens SET ativo=1")
+            with self.assertRaises(pyodbc.Error):
+                configure()
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM #origens WHERE ativo=1").fetchval(),2)
+
     def test_sabin_simulator_recovers_confirmation_and_retries_report(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

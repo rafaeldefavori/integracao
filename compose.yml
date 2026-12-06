@@ -19,7 +19,7 @@ services:
     command: ["uvicorn", "integracao.sabin_simulador:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]
     restart: unless-stopped
     ports:
-      - "127.0.0.1:${SABIN_SIM_PORT:-7141}:8080"
+      - "${SABIN_SIM_IP:-172.17.0.26}:${SABIN_SIM_PORT:-7141}:8080"
     environment:
       SABIN_TOKEN_FILE: /run/secrets/sabin_token
       SABIN_SIM_DB: /var/lib/sabin/simulador.sqlite3
