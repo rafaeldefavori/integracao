@@ -1537,14 +1537,14 @@ async function manualDetail(id) {
   const base='api/manual/'+source()+'/pedidos/'+id,detail=await api(base+'/completo'),d=detail.form;
   const out=agendaList('Requisição nº '+id,d.tipo==='CITO'?'Citologia oncótica':'Anatomopatológico');$('dialogo').classList.add('order-detail');
   orderSection(out,'Identificação',[['Nome',d.nome],['Nascimento',day(d.nascimento)],['Sexo',d.sexo],['CPF',d.cpf],['Celular',d.celular],['E-mail',d.email],['Cidade',d.cidade],
-    ['Origem de pagamento',d.origem],['Procedência',d.procedencia],['Convênio',d.convenio],['Carteirinha',d.carteira]]);
+    ['Origem de pagamento',detail.origemNome||d.origem],['Procedência',d.procedencia],['Convênio',d.convenio],['Carteirinha',d.carteira]]);
   orderSection(out,'Solicitação',[['Médico',d.medico],['CRM',d.crm],['Data',day(d.data)],['Material',d.material],['Relatório clínico',d.clinica],...Object.entries(d.dados)]);
   out.append(dom('h3','Documentos complementares'));
   if(!detail.documentos.length)out.append(dom('p','Nenhum documento anexado.'));
   for(const doc of detail.documentos){
     const line=dom('div',null,'section'),link=dom('a','Visualizar documento');
     link.href=base+'/anexos/'+doc.id;link.target='_blank';link.rel='noopener';visualizar(link,doc);
-    line.append(dom('strong',doc.titulo),dom('small',doc.nome+' · '+doc.autor+' · '+importTime(doc.criado)+' · '+doc.situacao),link);out.append(line);
+    line.append(dom('strong',doc.titulo),dom('small',[doc.categoria,doc.nome,doc.autor].filter(Boolean).join(' · ')+' · '+importTime(doc.criado)+' · '+doc.situacao),link);out.append(line);
   }
   if(detail.exame && permission('operar') && detail.documentos.some(d=>!d.copiado))
     out.append(button('Importar novos documentos',async()=>{await api(base+'/anexos/importar','POST',{});await finish('Documentos na fila de cópia para a pasta oficial.');}));

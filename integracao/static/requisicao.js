@@ -46,7 +46,7 @@ function openForm(row=null){
  $('estado').textContent=row?.travada?'Ficha bloqueada após a reserva. Você ainda pode anexar documentos.':row?.importado?'Recebida pelo laboratório. Alterações exigirão nova conferência.':'Preencha os campos da solicitação.';
  $('upload').hidden=!row;$('documentos').replaceChildren();
  for(const d of row?.documentos||[]){
- const line=node('div');line.className='linha';const info=node('div',d.titulo);info.append(node('small',d.nome+' · '+d.autor+' · '+dateLocal(d.criado)+' · '+d.situacao));
+ const line=node('div');line.className='linha';const info=node('div',d.titulo);info.append(node('small',[d.categoria,d.nome,d.autor].filter(Boolean).join(' · ')+' · '+dateLocal(d.criado)+' · '+d.situacao));
  const a=node('a','Visualizar');a.href='api/pedidos/'+row.id+'/anexos/'+d.id;a.target='_blank';a.rel='noopener';visualizar(a,d);line.append(info,a);$('documentos').append(line)}
 }
 async function list(before){
@@ -63,5 +63,5 @@ form.onsubmit=e=>{e.preventDefault();act(async()=>{const data=Object.fromEntries
  data.versao=current?.versao||0;
  const row=await api(current?'pedidos/'+current.id:'pedidos',current?'PUT':'POST',data);openForm(row);msg('Requisição nº '+row.id+' salva. Os documentos podem ser anexados abaixo.')})};
 $('upload').onsubmit=e=>{e.preventDefault();act(async()=>{const f=e.target,key=current.id,file=f.arquivo.files[0];if(file.size>104857600)throw Error('Limite de 100 MiB por arquivo.');
- await api('pedidos/'+key+'/anexos?'+new URLSearchParams({nome:file.name,descricao:f.descricao.value}),'POST',file);f.reset();openForm(await api('pedidos/'+key));msg('Documento anexado.')})};
+ await api('pedidos/'+key+'/anexos?'+new URLSearchParams({nome:file.name,descricao:f.descricao.value,categoria:f.categoria.value}),'POST',file);f.reset();openForm(await api('pedidos/'+key));msg('Documento anexado.')})};
 start().catch(e=>{if(e.message!=='Entre com sua conta do Laudo Online.')msg(e.message,true)});

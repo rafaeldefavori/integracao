@@ -123,12 +123,13 @@ def owned(c,u,key,lock=False):
     return row
 
 def doclist(c,key):
-    return records(c.execute("""SELECT CONVERT(varchar(36),id) id,titulo,nome,mime,bytes,autor,criado,copiado,
+    return records(c.execute("""SELECT CONVERT(varchar(36),id) id,titulo,nome,categoria,mime,bytes,autor,criado,copiado,
         CASE WHEN id_doc IS NOT NULL THEN 'Importado' WHEN erro IS NOT NULL THEN 'A tentar novamente' ELSE 'Aguardando importação' END situacao
         FROM dbo.IntegradorReqDoc WHERE pedido=? ORDER BY criado,id""",key))
 
 def detail(c,row):
-    return dict(id=row.id,versao=row.versao,form=json.loads(row.dados),travada=bool(row.travada),importado=row.importado,
+    pay=c.execute('SELECT Denominacao FROM dbo.T_Origens_Pagto WHERE Id_Origem_Pagto=?',row.origem_pagto).fetchval()
+    return dict(id=row.id,versao=row.versao,origemNome=pay,form=json.loads(row.dados),travada=bool(row.travada),importado=row.importado,
                 exame=row.exame,criado=row.criado,documentos=doclist(c,row.id))
 
 @router.get('/requisicoes/api/pedidos/{key}')

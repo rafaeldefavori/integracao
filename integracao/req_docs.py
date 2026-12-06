@@ -8,6 +8,7 @@ from pathlib import Path, PureWindowsPath
 from contextlib import contextmanager, ExitStack
 from starlette.background import BackgroundTask
 from uuid import UUID
+from typing import Literal
 from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from . import requisicao as rq
@@ -27,7 +28,8 @@ def media(b):
     raise HTTPException(415,'Use PDF, JPEG, PNG, GIF, WebP, MP4, MOV ou WebM.')
 
 @rq.router.post('/requisicoes/api/pedidos/{key}/anexos')
-async def upload(key:int,request:Request,nome:str,descricao:str):
+async def upload(key:int,request:Request,nome:str,descricao:str,
+                 categoria:Literal['Outros Exames','Laudo imagem','Tomografia','Ressonância','Raio-X','Outros']='Outros Exames'):
     if not (0<len(nome.strip())<=180 and 0<len(descricao.strip())<=240): raise HTTPException(422,'Confira o nome e a descrição.')
     with transaction() as c: rq.owned(c,rq.identity(c,request),key)
     did=uuid.uuid4(); path=STAGE/str(did); total=0; h=hashlib.sha256();header=b''
@@ -43,8 +45,8 @@ async def upload(key:int,request:Request,nome:str,descricao:str):
         with transaction() as c:
             u=rq.identity(c,request);rq.owned(c,u,key,True)
             if c.execute('SELECT COUNT(*) FROM dbo.IntegradorReqDoc WHERE pedido=?',key).fetchval()>=100: conflict('Limite de 100 anexos por requisição.')
-            c.execute("""INSERT dbo.IntegradorReqDoc(id,pedido,titulo,nome,mime,bytes,hash,autor) VALUES(?,?,?,?,?,?,?,?)""",
-                str(did),key,descricao.strip(),nome.strip(),mime,total,h.hexdigest(),str(u.login)[:50])
+            c.execute("""INSERT dbo.IntegradorReqDoc(id,pedido,titulo,nome,mime,bytes,hash,autor,categoria) VALUES(?,?,?,?,?,?,?,?,?)""",
+                str(did),key,descricao.strip(),nome.strip(),mime,total,h.hexdigest(),str(u.login)[:50],categoria)
     except BaseException:
         path.unlink(missing_ok=True);raise
     return {'id':str(did)}
@@ -101,7 +103,7 @@ def promote(c,r,config):
                 if checksum(remote)!=r.hash:raise RuntimeError('Arquivo oficial inconsistente')
     docid=c.execute("""DECLARE @d TABLE(id numeric(18)); INSERT dbo.t_documentos(id_exame,path,data,tipo,ult_resp,Descricao)
         OUTPUT inserted.id_doc INTO @d VALUES(?,?,CONVERT(datetime,(CAST(? AS datetime2) AT TIME ZONE 'UTC') AT TIME ZONE 'E. South America Standard Time'),?,?,?);
-        SELECT id FROM @d""",r.exame,str(dest),r.criado,'Requisição online',r.autor,r.titulo).fetchval()
+        SELECT id FROM @d""",r.exame,str(dest),r.criado,r.categoria,r.autor,r.titulo).fetchval()
     c.execute('UPDATE dbo.IntegradorReqDoc SET id_doc=?,oficial=?,copiado=SYSUTCDATETIME(),erro=NULL WHERE id=?',docid,str(dest),str(r.id))
     rq.audit(c,r.pedido,'IMPORTA DOCUMENTO','SISTEMA',f'Documento {docid} · {r.autor}')
     return path

@@ -1315,7 +1315,7 @@ class SQLTests(unittest.TestCase):
             resp=app.post(api+'/pedidos',json=form());self.assertEqual(resp.status_code,200,resp.text)
             key=resp.json()['id'];url=f'{api}/pedidos/{key}'
             def upload(data=b'%PDF-1.4\nExemplo'):
-                return app.post(url+'/anexos',params=dict(nome='Teste.pdf',descricao='Laudo complementar'),content=data)
+                return app.post(url+'/anexos',params=dict(nome='Teste.pdf',descricao='Laudo complementar',categoria='Tomografia'),content=data)
             self.assertEqual(upload(b'<html>').status_code,415)
             doc=upload().json()['id']
             self.assertEqual(app.get(url+'/anexos/'+doc).content,b'%PDF-1.4\nExemplo')
@@ -1348,7 +1348,7 @@ class SQLTests(unittest.TestCase):
                 self.assertFalse((Path(temp)/second.lower()).exists())
             self.assertEqual([d['situacao'] for d in main.manual_detail(298,key,'operador')['documentos']],['Importado','Importado'])
             with transaction() as c:
-                self.assertEqual(c.execute("SELECT COUNT(*) FROM dbo.t_documentos WHERE id_exame=? AND ult_resp='clinica' AND data IS NOT NULL AND Descricao='Laudo complementar'",exam).fetchval(),2)
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM dbo.t_documentos WHERE id_exame=? AND ult_resp='clinica' AND data IS NOT NULL AND tipo='Tomografia' AND Descricao='Laudo complementar'",exam).fetchval(),2)
             if os.environ.get('SMB_CI_PASSWORD'):
                 # O mesmo worker e o mesmo driver SMB do container de homologação.
                 conf=(PureWindowsPath(r'\\127.0.0.1\DOCUMENTOS'),'fixture',os.environ['SMB_CI_PASSWORD'])
@@ -1369,7 +1369,21 @@ class SQLTests(unittest.TestCase):
                 self.assertFalse(docs.process(key))
             self.assertEqual(login('outra').status_code,200)
             self.assertEqual(app.get(url).status_code,404);self.assertEqual(app.get(url+'/anexos/'+doc).status_code,404)
-            self.assertEqual(app.post(api+'/pedidos',json=form('CITO')).status_code,200)
+            cyt=app.post(api+'/pedidos',json=form('CITO')|dict(dados={'Método':'Convencional','Exame atual':'Sangramento'}))
+            self.assertEqual(cyt.status_code,200,cyt.text)
+            ck=cyt.json()['id']
+            main.manual_receive(298,ck,'operador')
+            main.manual_conference(298,ck,'conferir',check,'operador')
+            wrong=main.UnimedBatch(itens=[dict(item=ck,paciente=13)],unidade=2,tipo=3)
+            with self.assertRaises(HTTPException):main.manual_reserve(298,wrong,'operador')
+            with transaction() as c:
+                c.execute("INSERT dbo.T_Tipos_Exame VALUES(882,'Cito teste','C',0)")
+            cyt_exam=main.manual_reserve(298,wrong.model_copy(update={'tipo':882}),'operador')[0]['exame']
+            self.assertTrue(cyt_exam.startswith('C'))
+            with transaction() as c:
+                self.assertEqual(tuple(c.execute("SELECT Tipo_Convenio,Procedencia,unidade_reserva FROM dbo.T_Exames WHERE Id_Exame=?",cyt_exam).fetchone()),(17,'Teste',2))
+                c.execute("DELETE FROM INTERNET.dbo.t_usuarios_internet_perm_procedencia WHERE id_usuario_internet=2")
+            self.assertEqual(app.get(api+'/pedidos/'+str(ck)).status_code,404)
             with transaction() as c:c.execute("UPDATE INTERNET.dbo.t_usuarios_internet SET libera_requisicao_online=0 WHERE no_usuario=2")
             self.assertEqual(app.get(api+'/contexto').status_code,401)
 
