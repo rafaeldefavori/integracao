@@ -392,7 +392,7 @@ async function loadSabin(page,generation) {
       const raw=dom('details'); raw.append(dom('summary','Dados completos recebidos'),dom('pre',JSON.stringify({...p,exames:[e]},null,2)));panel.append(raw);
       const events=await api(base+'/itens/'+r.item+'/historico');
       panel.append(dom('h3','Histórico do item'));
-      for(const log of events) panel.append(dom('p',importTime(log.em_utc)+' · '+log.usuario+' · '+log.mensagem));
+      for(const log of events) panel.append(dom('div',importTime(log.em_utc)+' · '+log.usuario+' · '+log.mensagem,'section'));
     }));
     if(canWrite && r.sincronizado) {
       for(const [label,scenario] of [['Testar recusa','recusa'],['Enviar PDF de teste','aceite']]) {

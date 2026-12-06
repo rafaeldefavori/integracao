@@ -11,6 +11,10 @@ def run():
   browser=p.chromium.launch(executable_path=shutil.which('google-chrome') or os.getenv('CHROME_BIN'),args=['--no-sandbox'])
   page=browser.new_page(viewport={'width':1360,'height':850}, locale="pt-BR")
   errs=[];page.on('pageerror',lambda e:errs.append(str(e)))
+  def stripe_colors(rows):
+   colors=rows.evaluate_all('(rows)=>rows.slice(0,3).map(r=>getComputedStyle(r).backgroundColor)')
+   assert len(colors)==3 and colors[0]==colors[2] and colors[0]!=colors[1],colors
+   return colors
   session={'logged':False,'exam':None,'confirmed':False,'entrada':None,'execucao':None,'events':[],'issued':False}
   list_reads=[]
   searches=[]
@@ -262,6 +266,7 @@ def run():
   results=dialog.get_by_role('region',name='Cadastros encontrados')
   cards=results.locator('.patient-card')
   expect(cards).to_have_count(41)
+  stripe_colors(results.locator('.birth-matches .patient-card'))
   for label in ['Paciente Fictício','01/02/2000','000.000.000-09','(19) 00000-0002','Masculino']:
    expect(rx).to_contain_text(label)
   for label in ['Cadastro Fictício','01/02/2000','000.000.000-00','(19) 00000-0001','Feminino']:
@@ -407,6 +412,8 @@ def run():
   dialog=page.get_by_role('dialog')
   def dlgbutton(name): return dialog.get_by_role('button',name=name,exact=True)
   expect(dialog.locator('tbody tr')).to_have_count(20)
+  page.mouse.move(0,0)
+  stripe_colors(dialog.locator('tbody tr'))
   dlgbutton('Próxima').click()
   expect(dialog.locator('tbody tr').first).to_contain_text('10:20')
   dlgbutton('Últimas execuções').click()
@@ -559,6 +566,19 @@ def run():
   expect(grid.get_by_text('Paciente Tasy Fictício',exact=True)).to_have_count(1)
   expect(grid).to_contain_text('B2688881')
   expect(grid).to_contain_text('B2688882')
+  materials=grid.locator('tr[data-item]')
+  light=stripe_colors(materials)
+  page.locator('#aparencia summary').click()
+  page.select_option('#tema','dark')
+  dark=stripe_colors(materials)
+  assert dark[0]!=light[0] and dark[1]!=light[1]
+  page.select_option('#tema','light')
+  page.locator('#aparencia summary').click()
+  selected=materials.nth(1)
+  selected.get_by_role('checkbox').check()
+  assert selected.evaluate('(r)=>getComputedStyle(r).backgroundColor') not in light
+  selected.get_by_role('checkbox').uncheck()
+  assert stripe_colors(materials)==light
   associate='Associar exame existente'
   expect(grid.get_by_role('button',name=associate,exact=True)).to_have_count(1)
   expect(grid.locator('tr[data-item="10"]').get_by_role('button',name=associate,exact=True)).to_be_visible()

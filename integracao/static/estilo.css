@@ -5,6 +5,7 @@
   color-scheme: light;
   --ui-canvas: #f5f6f8;
   --ui-surface: #fff;
+  --ui-row-alternate: #f0f4f9;
   --ui-sunken: #eef0f3;
   --ui-border: #e3e6eb;
   --ui-border-strong: #cdd2da;
@@ -29,6 +30,7 @@
   color-scheme: dark;
   --ui-canvas: #0d1015;
   --ui-surface: #141920;
+  --ui-row-alternate: #202936;
   --ui-sunken: #10141a;
   --ui-border: #252d37;
   --ui-border-strong: #333d4a;
@@ -116,6 +118,15 @@ label input, label select, label textarea { width: 100%; min-width: 0; font-weig
 .batch select { width: auto; max-width: 240px; }
 .tablewrap { position: relative; width: 100%; min-width: 0; overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; text-align: left; }
+:where(tbody > tr:not(.receipt-head), .patient-results .patient-card, .section) {
+  background-color: var(--ui-surface);
+}
+:where(tbody > tr:nth-child(even of tr:not(.receipt-head, [hidden])),
+       .patient-results .patient-card:nth-child(even of .patient-card:not([hidden])),
+       .section:nth-child(even of .section:not([hidden]))) {
+  background-color: var(--ui-row-alternate);
+}
+tbody > tr:has(> td input[type="checkbox"]:checked) { background-color: var(--ui-accent-soft); }
 th, td { padding: var(--row) 9px; border-bottom: 1px solid var(--ui-border); vertical-align: middle; }
 th { font-size: 12px; font-weight: 650; color: var(--ui-muted); background: var(--ui-sunken); text-align: left; }
 th:first-child, td:first-child { padding-left: 16px; }
