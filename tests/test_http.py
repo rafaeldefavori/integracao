@@ -8,6 +8,7 @@ from integracao import main
 
 class HttpTests(unittest.TestCase):
     def setUp(self):
+        log=patch.object(main.auditoria,"iniciar",return_value=None);log.start();self.addCleanup(log.stop)
         self.client = TestClient(main.app, base_url="https://homolog.test")
 
     def test_public_page_and_protected_actions(self):

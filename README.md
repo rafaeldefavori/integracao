@@ -199,3 +199,5 @@ A fila e o portal usam **R** para o número IAP da requisição e **F** para o n
 Na ficha online de anatomopatológico, adicione uma descrição por frasco. Após salvar, cada linha mostra o seu identificador. Um frasco removido não tem seu identificador reutilizado. A conferência do paciente vale para a requisição inteira. Na reserva, selecione os frascos desejados. O sistema cria um exame individual para cada um e mantém a ficha bloqueada desde a primeira reserva.
 
 Os anexos da requisição são comuns aos materiais. O serviço grava um registro em **t_documentos** por anexo e exame confirmado, inclusive para reservas feitas em momentos diferentes. A migração 023 preenche os identificadores dos pedidos já importados e pode ser reaplicada.
+
+Para implantar o portal independente, consulte [Instalação de produção](deploy/PRODUCAO.md).

@@ -1218,6 +1218,21 @@ class SQLTests(unittest.TestCase):
         with self.assertRaises(HTTPException): main.unimed_import(85,541,'operador')
         self.assertEqual(len(main.unimed_orders(85,'operador',None,'','todos')['items']),2)
 
+    def test_portal_autenticacao_independente(self):
+        from fastapi.testclient import TestClient
+        with transaction() as c:
+            c.execute("ALTER TABLE dbo.T_Usuarios ADD Nome_Usuario nvarchar(60),Senha_Usuario nvarchar(60)")
+            c.execute("UPDATE dbo.T_Usuarios SET Nome_Usuario='Operador',Senha_Usuario='Amostra' WHERE Id_Usuario='operador'")
+        base='https://portal.test'
+        with patch.dict(os.environ,PUBLIC_ORIGIN=base,INTEGRACAO_ISOLADA='1'),TestClient(main.app,base_url=base,headers={'Origin':base}) as app:
+            self.assertEqual(app.post('/api/acesso/login',json={'user':'operador','password':'Errada'}).status_code,401)
+            self.assertEqual(app.post('/api/acesso/login',json={'user':'operador','password':'Amostra'}).status_code,200)
+            self.assertTrue(app.get('/api/acesso/me').json()['authenticated'])
+            self.assertEqual(app.get('/api/contexto').status_code,200)
+            self.assertEqual(app.get('/api/auditoria',params={'busca':'operador'}).status_code,200)
+            self.assertEqual(app.post('/api/acesso/logout').status_code,200)
+            self.assertEqual(app.get('/api/contexto').status_code,401)
+
     def test_z_tasy_sepaco_importacao_e_vinculos(self):
         from integracao import tasy, agenda_importacao, importador
         from test_tasy import fixture, soap
@@ -1394,7 +1409,15 @@ class SQLTests(unittest.TestCase):
                 self.assertNotEqual(a[0],b[0]);self.assertNotEqual(a[1],b[1])
                 self.assertEqual(tuple(registrar(c,71,501,1)),a)
                 self.assertEqual([a[2],b[2]],[1,1])
+            with transaction() as c:
+                c.execute("UPDATE dbo.T_Exames SET Data_Saida='20261207' WHERE Id_Exame=?",exams[0]['exame'])
+            res=app.get(api+'/pedidos',params=dict(busca=exams[0]['exame'],situacao='Com saída',tipo='ANATO')).json()
+            self.assertEqual([r['id'] for r in res],[multi['id']])
+            self.assertEqual([(m['situacao'],m['saida']) for m in res[0]['materiais']],[('Com saída','2026-12-07'),('Em andamento',None)])
+            self.assertEqual(app.get(api+'/pedidos',params=dict(busca=exams[0]['exame'],tipo='CITO')).json(),[])
+            self.assertTrue(any(x['usuario']=='clinica' and x['http']==200 for x in main.audit_list('operador','pedidos','Clínica','Sucesso',None,None)['items']))
             self.assertEqual(login('outra').status_code,200)
+            self.assertEqual(app.get(api+'/pedidos',params=dict(busca=exams[0]['exame'])).json(),[])
             self.assertEqual(app.get(url).status_code,404);self.assertEqual(app.get(url+'/anexos/'+doc).status_code,404)
             cyt=app.post(api+'/pedidos',json=form('CITO')|dict(dados={'Método':'Convencional','Exame atual':'Sangramento'}))
             self.assertEqual(cyt.status_code,200,cyt.text)

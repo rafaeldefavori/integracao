@@ -5,7 +5,7 @@ import os
 import secrets
 from datetime import date
 from typing import Literal
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import Query, APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pathlib import Path
 from pydantic import BaseModel, Field, ConfigDict, field_validator
@@ -31,6 +31,7 @@ def identity(c,req):
     u=c.execute(f"""SELECT no_usuario,login,nome_usuario,libera_cito,libera_anato FROM {USERS} u
         JOIN dbo.IntegradorReqSessao s ON s.titular=u.no_usuario WHERE s.token=? AND s.expira>SYSUTCDATETIME() AND {ACCESS}""",digest(token)).fetchone()
     if not u: raise HTTPException(401,'Sessão expirada ou acesso desabilitado.')
+    req.state.usuario=u.login
     return u
 
 class Login(BaseModel):
@@ -43,6 +44,7 @@ def home(): return FileResponse(Path(__file__).with_name('static')/'requisicao.h
 @router.post('/requisicoes/api/login')
 def login(body:Login,request:Request,response:Response):
     same_site(request)
+    request.state.usuario=body.login.strip()
     key=digest(body.login.strip().casefold()); ip=request.headers.get('x-real-ip') or request.client.host
     with transaction() as c:
         c.execute("DELETE dbo.IntegradorReqLogin WHERE em<DATEADD(minute,-10,SYSUTCDATETIME()); DELETE dbo.IntegradorReqSessao WHERE expira<SYSUTCDATETIME()")
@@ -62,7 +64,9 @@ def login(body:Login,request:Request,response:Response):
 @router.post('/requisicoes/api/sair')
 def logout(request:Request,response:Response):
     same_site(request)
-    with transaction() as c: c.execute('DELETE dbo.IntegradorReqSessao WHERE token=?',digest(request.cookies.get(COOKIE,'')))
+    with transaction() as c:
+        identity(c,request)
+        c.execute('DELETE dbo.IntegradorReqSessao WHERE token=?',digest(request.cookies.get(COOKIE,'')))
     response.delete_cookie(COOKIE,path='/',secure=True,httponly=True,samesite='strict')
     return {'saiu':True}
 
@@ -179,11 +183,33 @@ def get(key:int,request:Request):
     with transaction() as c: return detail(c,owned(c,identity(c,request),key))
 
 @router.get('/requisicoes/api/pedidos')
-def listing(request:Request,antes:int=9223372036854775807):
+def listing(request:Request,antes:int=9223372036854775807,busca:str=Query('',max_length=100),
+            tipo:Literal['ANATO','CITO']|None=None,situacao:Literal['Aguardando recebimento','Recebido','Conferido','Em andamento','Com saída','Cancelado']|None=None,
+            inicio:date|None=None,fim:date|None=None):
+    from datetime import timedelta
+    if inicio and fim and inicio>fim:raise HTTPException(400,'Confira o período.')
     with transaction() as c:
         u=identity(c,request)
-        return records(c.execute(f"""SELECT TOP(40) (SELECT numero FROM dbo.IntegradorNumeroReq WHERE origem=-1 AND pedido=r.id) numero,id,tipo,JSON_VALUE(dados,'$.nome') nome,criado,importado,exame FROM dbo.IntegradorReq r
-        WHERE titular=? AND id<? AND {GRANTS} AND ((tipo='CITO' AND ?=1) OR (tipo='ANATO' AND ?=1)) ORDER BY id DESC""",u.no_usuario,antes,u.no_usuario,u.no_usuario,int(bool(u.libera_cito)),int(bool(u.libera_anato))))
+        where=[f"r.titular=? AND r.id<? AND {GRANTS} AND ((r.tipo='CITO' AND ?=1) OR (r.tipo='ANATO' AND ?=1))"]
+        args=[u.no_usuario,antes,u.no_usuario,u.no_usuario,int(bool(u.libera_cito)),int(bool(u.libera_anato))]
+        if tipo:where.append('r.tipo=?');args.append(tipo)
+        if situacao:where.append('EXISTS(SELECT 1 FROM dbo.IntegradorPortalSituacao s WHERE s.pedido=r.id AND s.situacao=?)');args.append(situacao)
+        for d,op in [(inicio,'>='),(fim+timedelta(days=1) if fim and fim<date.max else None,'<')]:
+            if d:where.append("r.criado "+op+" CONVERT(datetime2,(CAST(? AS datetime2) AT TIME ZONE 'E. South America Standard Time') AT TIME ZONE 'UTC')");args.append(d)
+        term=busca.strip()
+        if term:
+            like='%'+term.replace('[','[[]').replace('%','[%]').replace('_','[_]')+'%'
+            where.append("""(JSON_VALUE(r.dados,'$.nome') COLLATE Latin1_General_CI_AI LIKE ? OR CONVERT(varchar(20),n.numero)=?
+                OR EXISTS(SELECT 1 FROM dbo.IntegradorMaterialManual m WHERE m.pedido=r.id AND m.ativo=1 AND m.exame=?))""")
+            args.extend([like,term.upper().removeprefix('R'),term])
+        rows=records(c.execute("""SELECT TOP(40) n.numero,r.id,r.tipo,JSON_VALUE(r.dados,'$.nome') nome,r.criado,r.importado,r.exame
+            FROM dbo.IntegradorReq r JOIN dbo.IntegradorNumeroReq n ON n.origem=-1 AND n.pedido=r.id WHERE """+' AND '.join(where)+' ORDER BY r.id DESC',*args))
+        groups={r['id']:r for r in rows}
+        for r in rows:r['materiais']=[]
+        if rows:
+            for m in records(c.execute('SELECT pedido,seq,exame,saida,situacao FROM dbo.IntegradorPortalSituacao WHERE pedido IN ('+','.join('?' for _ in rows)+') ORDER BY pedido,seq',*groups)):
+                groups[m['pedido']]['materiais'].append(m)
+        return rows
 
 @router.post('/requisicoes/api/pedidos')
 @router.put('/requisicoes/api/pedidos/{key}')

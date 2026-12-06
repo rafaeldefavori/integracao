@@ -13,12 +13,15 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from . import sabin_operacao, sabin, labels, operations, pacientes, laudos, agenda, agenda_importacao, unimed, importador, tasy, tasy_operacao, paciente_importacao
-from . import requisicao, req_docs
+from . import requisicao, req_docs, acesso, auditoria
+from starlette.routing import Match
+from starlette.concurrency import run_in_threadpool
 from .db import one, mode
 from .db import ORIGENS, ORIGENS_CADASTRADAS, access, conflict, lock_source, origin_ok, queue_table, records, transaction
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(requisicao.router)
+app.include_router(acesso.router)
 assets = Path(__file__).with_name("static")
 app.mount("/assets", StaticFiles(directory=assets), name="assets")
 Positive = Annotated[int, Field(gt=0, le=2147483647)]
@@ -39,6 +42,12 @@ def iap_get(path, cookie):
 
 
 def actor(request: Request):
+    if request.cookies.get(acesso.COOKIE) or os.getenv('INTEGRACAO_ISOLADA')=='1':
+        if request.method!='GET':requisicao.same_site(request)
+        if not request.cookies.get(acesso.COOKIE):raise HTTPException(401,'Entre no portal de integrações.')
+        with transaction() as c:u=acesso.session(c,request)
+        if not u:raise HTTPException(401,'Sessão expirada.')
+        return u[0]
     cookie = request.cookies.get("__Host-iap-session")
     if not cookie:
         raise HTTPException(401, "Entre com sua conta do IAP Web.")
@@ -51,6 +60,7 @@ def actor(request: Request):
         raise HTTPException(401, "Sessão expirada. Entre pelo IAP Web.")
     if identity.get("mustChangePassword"):
         raise HTTPException(403, "Conclua a troca de senha no IAP Web.")
+    request.state.usuario=identity["id"]
     return identity["id"]
 
 
@@ -59,7 +69,25 @@ User = Annotated[str, Depends(actor)]
 
 @app.middleware("http")
 async def response_headers(request, call_next):
-    response = await call_next(request)
+    audit_id=None
+    path=request.url.path
+    if path.startswith(('/api/','/requisicoes/api/')):
+        # O modelo da rota impede gravar texto livre ou dados clínicos de URLs inválidas.
+        for route in [*requisicao.router.routes,*acesso.router.routes,*request.app.routes]:
+            match,scope=route.matches(request.scope)
+            if match==Match.FULL and getattr(route,'path',None):
+                ref=' '.join(f'{k}={v}' for k,v in scope.get('path_params',{}).items() if re.fullmatch(r'[A-Za-z0-9-]{1,48}',str(v)))
+                keys=('origem','item','pedido','exame','unidade')
+                refs=[f'{k}={request.query_params[k]}' for k in keys if k in request.query_params and re.fullmatch(r'(?:[0-9]{1,18}|[A-Z][0-9]{7,8})',request.query_params[k])]
+                ref=' '.join(filter(None,[ref,*refs]))
+                audit_id=await run_in_threadpool(auditoria.iniciar,'Clínica' if path.startswith('/requisicoes') else 'Laboratório',request.method,route.path,ref[:400])
+                break
+    status=500
+    try:
+        response = await call_next(request)
+        status=response.status_code
+    finally:
+        if audit_id:await run_in_threadpool(auditoria.finalizar,audit_id,getattr(request.state,'usuario',None),status)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
@@ -1303,3 +1331,11 @@ def rastrear(codigo:str,user:User):
           LEFT JOIN dbo.IntegradorReq a ON r.origem=-1 AND a.id=r.pedido
           LEFT JOIN dbo.IntegradorMaterialManual m ON m.frasco=f.numero
           WHERE """+('r.numero' if m[1]=='R' else 'f.numero')+"=? ORDER BY f.seq",int(m[2])))
+
+@app.get('/api/auditoria')
+def audit_list(user:User,busca:str=Query('',max_length=100),canal:Literal['Clínica','Laboratório']|None=None,
+              resultado:Literal['Sucesso','Falha','Iniciada']|None=None,inicio:date|None=None,fim:date|None=None,antes:int=9223372036854775807):
+    with transaction() as c:
+        access(c,user,'agendar')
+        rows=auditoria.pesquisar(c,busca,canal,resultado,inicio,fim,antes)
+    return {'items':rows[:50],'mais':len(rows)>50}

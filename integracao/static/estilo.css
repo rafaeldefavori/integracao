@@ -342,3 +342,7 @@ dialog.order-detail[open] { box-sizing: border-box; max-width: calc(100vw - 16px
 .raw-order pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
 .sabin-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .sabin-feedback { color: var(--ui-text); border-inline-start: 3px solid var(--ui-accent); padding: 6px 10px; }
+
+:root{--ui-accent:#1063a9;--ui-accent-hover:#083b65;--ui-accent-soft:#eaf3fa}.brand img{background:white;padding:5px;border-radius:5px;height:auto;max-width:100%}.topbar{border-bottom:3px solid #f1b4cd}.sidebar nav button[aria-pressed=true]{border-inline-start:3px solid #1063a9}
+
+.login-marca{width:150px;height:auto;max-width:100%;background:#fff;border-radius:5px}.login>a{display:grid;padding:10px 12px;border:1px solid var(--ui-border);border-radius:7px;text-decoration:none;color:var(--ui-accent)}.login small{color:var(--ui-muted)}.login a:hover{border-color:var(--ui-accent)}

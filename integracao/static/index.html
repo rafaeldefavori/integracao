@@ -5,27 +5,27 @@
 <body>
 <div class="layout">
 <aside class="sidebar" aria-label="Navegação principal">
-  <a class="brand" href="/"><span class="mark" aria-hidden="true">I</span><span><strong>IAP Web</strong><small>Gestão laboratorial</small></span></a>
-  <span class="env">Homologação</span>
+  <div class="brand"><img src="assets/iap.png" alt="IAP Anatomia Patológica" width="125"></div>
+  <strong class="env">Central de integrações</strong>
   <nav aria-label="Listagem">
     <button id="local" aria-pressed="true">Pedidos importados</button>
     <button id="externo" aria-pressed="false">Buscar no Salutem</button>
     <button id="controle-etiquetas" aria-pressed="false">Controle de etiquetas</button>
     <button id="agenda-importacao">Agendador de importação</button>
     <button id="agenda">Agendador de laudos</button>
-    <button hidden id="configuracoes">Configurações</button>
+    <button hidden id="auditoria">Log de operações</button><button hidden id="configuracoes">Configurações</button>
   </nav>
-  <a class="back" href="/">Voltar ao IAP Web</a>
+  <a class="back" href="requisicoes/">Portal de requisições da clínica</a>
 </aside>
 <header class="topbar">
-  <div class="crumb"><a href="/">IAP Web</a><span aria-hidden="true">/</span> Integrações <span aria-hidden="true">/</span> <strong id="sistema-atual">Salutem</strong></div>
+  <div class="crumb"><a href="./">Central IAP</a><span aria-hidden="true">/</span> Integrações <span aria-hidden="true">/</span> <strong id="sistema-atual">Salutem</strong></div>
   <div class="account"><details id="aparencia"><summary>Aparência</summary><div class="prefs">
     <label>Tema<select id="tema"><option value="light">Claro</option><option value="dark">Escuro</option><option value="system">Sistema</option></select></label>
     <label>Densidade<select id="densidade"><option value="comfortable">Confortável</option><option value="compact">Compacta</option></select></label>
   </div></details><span id="usuario"></span><button hidden id="sair" class="link">Sair</button></div>
 </header>
 <main class="frame">
-<form id="login" class="panel login" hidden><h1>Entrar no IAP Web</h1><label>Usuário<input id="login-id" autocomplete="username" maxlength="20" required></label><label>Senha<input id="senha" type="password" autocomplete="current-password" required></label><button class="primary">Entrar</button><a href="/" id="troca" hidden>Trocar senha no IAP Web</a></form>
+<form id="login" class="panel login" hidden><img class="login-marca" src="assets/iap.png" width="150" alt="IAP Anatomia Patológica"><h1>Acesso do laboratório</h1><label>Usuário<input id="login-id" autocomplete="username" maxlength="20" required></label><label>Senha<input id="senha" type="password" autocomplete="current-password" required></label><button class="primary">Entrar</button><small id="troca" hidden>Solicite a troca de senha ao administrador.</small><a href="requisicoes/"><strong>Acesso da clínica</strong><small>Criar e acompanhar requisições online →</small></a></form>
 <div id="app" hidden>
 <div class="heading"><div><h1 id="titulo-fila">Entrada de material</h1></div><label class="workunit">Unidade de trabalho<select id="unidade"></select></label></div>
 <div class="panel workspace"><div class="toolbar"><label>Origem<select id="origem"></select></label><label class="grow">Pesquisar<input id="busca" type="search" placeholder="Paciente, pedido ou nº do exame"></label><button id="buscar">Pesquisar</button><button id="rastrear">Rastrear R/F</button><button id="importar-tasy" hidden>Executar agora</button></div>

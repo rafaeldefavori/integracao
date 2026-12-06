@@ -1,0 +1,17 @@
+name: iap-integracao-producao
+services:
+  integracao:
+    build: .
+    restart: unless-stopped
+    env_file: ["${AMBIENTE_PRODUCAO:?arquivo de ambiente}"]
+    environment: {INTEGRACAO_ISOLADA: "1"}
+    ports: ["127.0.0.1:7142:8080"]
+    volumes: [documentos_temporarios:/var/lib/requisicoes]
+  documentos:
+    build: .
+    restart: unless-stopped
+    command: ["python","-m","integracao.req_docs"]
+    env_file: ["${AMBIENTE_PRODUCAO:?arquivo de ambiente}"]
+    volumes: [documentos_temporarios:/var/lib/requisicoes]
+volumes:
+  documentos_temporarios:

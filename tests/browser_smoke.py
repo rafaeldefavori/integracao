@@ -22,9 +22,9 @@ def run():
    req=r.request
    from urllib.parse import urlparse,parse_qs
    u=urlparse(req.url);path=u.path;q=parse_qs(u.query);body=req.post_data_json if req.method!='GET' else None
-   if path=='/api/auth/me': data=dict(authenticated=session['logged'],name='Operador de teste')
+   if path=='/api/acesso/me': data=dict(authenticated=session['logged'],name='Operador de teste')
    elif path=='/api/auth/csrf': data={'token':'ficticio'}
-   elif path=='/api/auth/login': session['logged']=True;data={'authenticated':True}
+   elif path=='/api/acesso/login': session['logged']=True;data={'authenticated':True}
    elif path=='/api/contexto': data={'usuario':'teste','unidades':[{'id':1,'nome':'Unidade A'},{'id':2,'nome':'Unidade B'}],'origens':[{'id':7,'nome':'Clínica Limeira','situacao':'salutem'},{'id':8,'nome':'Unidade histórica','situacao':'inativa'},{'id':9,'nome':'Outro sistema','situacao':'outro'},{'id':85,'nome':'Unimed Piracicaba','situacao':'unimed'},{'id':96,'nome':'Hospital Sepaco','situacao':'tasy'},{'id':97,'nome':'Hospital Albert Sabin','situacao':'sabin'}],'tipos':[{'id':3,'nome':'Anatomopatológico'}],'permissoes':{'operar':True,'cancelar':True,'agendar':True,'ler':True}}
    elif path=='/api/configuracoes':
     data={'etiqueta':session.get('label_style',{'simbolo':'datamatrix','fonte':None,'lado':None}),

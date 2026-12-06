@@ -68,10 +68,14 @@ function openForm(row=null){
  const line=node('div');line.className='linha';const info=node('div',d.titulo);info.append(node('small',[d.categoria,d.nome,d.autor].filter(Boolean).join(' · ')+' · '+dateLocal(d.criado)+' · '+d.situacao));
  const a=node('a','Visualizar');a.href='api/pedidos/'+row.id+'/anexos/'+d.id;a.target='_blank';a.rel='noopener';visualizar(a,d);line.append(info,a);$('documentos').append(line)}
 }
+let filtros=new URLSearchParams();
+$('filtros').onsubmit=e=>{e.preventDefault();filtros=new URLSearchParams([...new FormData(e.target)].filter(([,v])=>v));act(()=>list())};
+$('limpar').onclick=()=>{$('filtros').reset();filtros=new URLSearchParams();act(()=>list())};
 async function list(before){
  $('folha').hidden=true;$('historico').hidden=false;const box=$('pedidos');if(!before)box.replaceChildren();
- const rows=await api('pedidos'+(before?'?antes='+before:''));box.querySelector('.mais')?.remove();
- for(const r of rows){const line=node('div');line.className='linha';const info=node('div','R'+(r.numero||r.id)+' · '+r.nome);info.append(node('small',r.tipo+' · '+dateLocal(r.criado)+' · '+(r.exame|| (r.importado?'Recebida':'Aguardando recebimento'))));const b=node('button','Abrir');b.onclick=()=>act(async()=>openForm(await api('pedidos/'+r.id)));line.append(info,b);box.append(line)}
+ const params=new URLSearchParams(filtros);if(before)params.set('antes',before);const rows=await api('pedidos'+(params.size?'?'+params:''));box.querySelector('.mais')?.remove();
+ for(const r of rows){const line=node('div');line.className='linha';const info=node('div','R'+(r.numero||r.id)+' · '+r.nome);info.append(node('small',r.tipo+' · '+dateLocal(r.criado)+' · '+(r.materiais?.length?r.materiais.length+' material(is)':r.exame||(r.importado?'Recebida':'Aguardando recebimento'))));for(const m of r.materiais||[]){const small=node('small','Frasco '+m.seq+' · '+(m.exame||'Sem exame associado')+' · '+m.situacao+(m.saida?' · Saída '+m.saida.slice(0,10).split('-').reverse().join('/'):''));
+ info.append(small)}const b=node('button','Abrir');b.onclick=()=>act(async()=>openForm(await api('pedidos/'+r.id)));line.append(info,b);box.append(line)}
  if(!before&&!rows.length)box.append(node('p','Nenhuma requisição disponível.'));
  if(rows.length===40){const b=node('button','Carregar mais');b.className='mais';b.onclick=()=>act(()=>list(rows.at(-1).id));box.append(b)}
 }

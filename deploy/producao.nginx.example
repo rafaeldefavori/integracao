@@ -1,0 +1,17 @@
+# Vhost dedicado, substitua nome e certificados.
+server {
+    listen 443 ssl;
+    server_name integracao.exemplo.com.br;
+    ssl_certificate /etc/nginx/tls/integracao.fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/integracao.key;
+    location = / { return 302 /integracao/; }
+    location = /integracao { return 301 /integracao/; }
+    location /integracao/ {
+        proxy_pass http://127.0.0.1:7142/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        client_max_body_size 101m;
+        proxy_read_timeout 180s;
+    }
+    location / { return 404; }
+}

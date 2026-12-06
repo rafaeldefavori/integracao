@@ -83,7 +83,7 @@ async function api(url, method = 'GET', payload, official = false) {
   const headers = {};
   if (method !== 'GET') {
     headers['Content-Type'] = 'application/json';
-    if (official) {
+    if (official && !url.startsWith("api/acesso/")) {
       csrfToken ??= (await api('/api/auth/csrf')).token;
       headers['X-CSRF-TOKEN'] = csrfToken;
     }
@@ -105,7 +105,7 @@ function options(el, list, placeholder, chosen) {
 }
 async function start() {
   csrfToken = undefined;
-  const me = await api('/api/auth/me');
+  const me = await api('api/acesso/me');
   if (!me.authenticated || me.mustChangePassword) {
     loginScreen();
     $('troca').hidden = !me.mustChangePassword;
@@ -118,6 +118,7 @@ async function start() {
   $('app').hidden = false;
   $('sair').hidden = false;
   $('configuracoes').hidden = !state.context.permissoes.agendar;
+  $('auditoria').hidden=!state.context.permissoes.agendar;
   $('usuario').textContent = me.name || state.context.usuario;
   options($('unidade'), state.context.unidades, 'Selecione a unidade', sessionStorage.getItem('integracao-unidade'));
   const catalog = state.context.origens;
@@ -1084,10 +1085,10 @@ function batch(rows=state.rows.filter(r=>state.selected.has(r.item))) {
 }
 
 $('login').onsubmit=e=>{ e.preventDefault();action(async()=>{
-  try { await api('/api/auth/login','POST',{user:$('login-id').value.trim(),password:$('senha').value},true); }
+  try { await api('api/acesso/login','POST',{user:$('login-id').value.trim(),password:$('senha').value},true); }
   finally { $('senha').value=''; } await start();
 }); };
-$('sair').onclick=()=>action(async()=>{await api('/api/auth/logout','POST',{},true);loginScreen();});
+$('sair').onclick=()=>action(async()=>{await api('api/acesso/logout','POST',{},true);loginScreen();});
 $('unidade').onchange=()=>action(async()=>{sessionStorage.setItem('integracao-unidade',$('unidade').value);if (groupedOrigin() || !$('unidade').value || !$('pagina').textContent) await load();});
 $('origem').onchange=()=>action(async()=>{sessionStorage.setItem('integracao-origem',$('origem').value);state.remote=false;$('status').value='abertos';await load();});
 $('importar-tasy').onclick=()=>action(async()=>{
@@ -1559,3 +1560,17 @@ $('rastrear').onclick=()=>action(async()=>{
  const rows=await api('api/rastreio/'+term);result.replaceChildren();if(!rows.length){result.textContent='Nenhum registro encontrado.';return}
  result.append(agendaTable('Rastreabilidade','import-table',['Requisição','Origem','Pedido de origem','Procedência','Item','Frasco'],rows.map(r=>['R'+r.requisicao,r.origem,String(r.pedido),r.procedencia||'—',String(r.seq),'F'+r.frasco+(r.ativo===false?' · Removido':'')])))};
  out.append(l,button('Localizar',buscar),result);inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();action(buscar)}};inp.focus()});
+
+$('auditoria').onclick=()=>action(async()=>{
+ const out=agendaList('Log de operações','Requisições online e operações do laboratório');
+ const form=dom('form',null,'dialog-fields'),results=dom('div');out.append(form,results);
+ function input(title,key,opts){const l=dom('label',title),i=dom(opts?'select':'input');i.name=key;
+ if(opts){i.append(new Option('Todos',''),...opts.map(v=>new Option(v,v)))}else i.type=key==='busca'?'search':'date';l.append(i);form.append(l)}
+ input('Usuário, operação ou referência','busca');input('Interface','canal',['Clínica','Laboratório']);input('Resultado','resultado',['Sucesso','Falha','Iniciada']);input('De','inicio');input('Até','fim');
+ const submit=dom('button','Pesquisar');form.append(submit);let filtros;
+ async function page(antes){if(!antes){filtros=new URLSearchParams([...new FormData(form)].filter(([,v])=>v));results.replaceChildren()}
+ const q=new URLSearchParams(filtros);if(antes)q.set('antes',antes);const data=await api('api/auditoria?'+q);
+ results.querySelector('.mais-log')?.remove();if(!data.items.length){results.append(dom('p','Nenhuma operação encontrada.'));return}
+ results.append(agendaTable('Operações','import-table',['Data e hora','Usuário','Interface','Operação','Referência','Resultado'],data.items.map(r=>[importTime(r.em),r.usuario||'Não identificado',r.canal,r.metodo+' '+r.operacao,r.referencia||'—',r.http==null?'Iniciada':r.http<400?'Sucesso ('+r.http+')':'Falha ('+r.http+')'])));
+ if(data.mais){const b=button('Mais antigas',()=>page(data.items.at(-1).id));b.classList.add('mais-log');results.append(b)}}
+ form.onsubmit=e=>{e.preventDefault();action(()=>page())};await page()});
