@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from fastapi import HTTPException
 
 from . import agenda, laudos
-from .db import access, origin_ok, queue_table, transaction
+from .db import mode, access, origin_ok, queue_table, transaction
 
 
 def enqueue_due(c,now):
@@ -34,7 +34,6 @@ def prepare(c,run):
         c.execute("UPDATE dbo.IntegradorAgendaExecucao SET erro=?,encerrada=SYSUTCDATETIME() WHERE id=?",
                   error.detail,run.id)
         return
-    from .db import mode
     mv=mode(situation)
     ready=laudos.ready_to_send(mv)
     if situation=="tasy" and getattr(run,"tasy_modo","unitario")=="concatenado":

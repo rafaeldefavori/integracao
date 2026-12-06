@@ -855,7 +855,7 @@ async function deliveryDialog(r) {
       }
       if (format?.value==='concatenado') await finish(result.mensagem);
       else await refreshItem(r,result.mensagem);
-      if (result.estado==='FALHA') say(result.mensagem,true);
+      if (result.estado==='FALHA' && !(isSabin() && cenario==='negativo' && result.http_status===422)) say(result.mensagem,true);
     },cenario==='positivo'?'primary':''));
   }
   out.append(actions);

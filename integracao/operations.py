@@ -282,7 +282,7 @@ def associate(c,origin,item,exam,patient,reserved,unit,user,mv):
         c.execute("""INSERT dbo.IntegradorExameAssociado(origem,item,exame,paciente,reservado) VALUES(?,?,?,?,0)""",
                   origin,item,exam,patient)
     if mv=="sabin":
-        c.execute("UPDATE dbo.IntegradorSabinItem SET exame_iap=? WHERE origem=? AND item=? AND exame_iap IS NULL",exam,origin,item)
+        one(c.execute("UPDATE dbo.IntegradorSabinItem SET exame_iap=? OUTPUT inserted.item WHERE origem=? AND item=? AND exame_iap IS NULL",exam,origin,item),"O vínculo mudou. Atualize a lista.")
     elif mv:
         c.execute("INSERT dbo.T_Unimed_Exames_Vinculo(IdExame,IdItem,Usuario) VALUES(?,?,?)",exam,item,user)
     else:
@@ -360,8 +360,8 @@ def unlink(c, origin, item, exam, reason, user, mv=False):
                         origin,item,exam).fetchone()
         if proof and mv=="sabin":
             if not c.execute("""SELECT 1 FROM dbo.IntegradorFilaSabin f JOIN dbo.T_Exames_Anato a ON a.Id_Exame=f.iap_id_exame
-                WHERE f.id_origem_int=? AND f.id_item_pedido=? AND ISNULL(CONVERT(nvarchar(max),a.Dados_Clinicos),N'')=
-                      ISNULL(f.observacao_pedido,N'')""",origin,item).fetchone():
+                WHERE f.id_origem_int=? AND f.id_item_pedido=? AND ISNULL(CONVERT(nvarchar(max),a.Dados_Clinicos),N'') COLLATE Latin1_General_BIN2=
+                      ISNULL(f.observacao_pedido,N'') COLLATE Latin1_General_BIN2""",origin,item).fetchone():
                 conflict("Os dados clínicos foram alterados. Confira antes de desassociar.")
             c.execute("UPDATE dbo.IntegradorSabinItem SET exame_iap=NULL WHERE origem=? AND item=? AND exame_iap=?",origin,item,exam)
         elif proof:

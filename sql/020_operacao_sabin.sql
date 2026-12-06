@@ -8,6 +8,11 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.Integrad
 IF OBJECT_ID('dbo.IntegradorSabinAmostra','U') IS NULL CREATE TABLE dbo.IntegradorSabinAmostra(
  origem int NOT NULL,pedido bigint NOT NULL,nome nvarchar(100) NOT NULL,nascimento date NOT NULL,sexo char(1) NULL,
  PRIMARY KEY(origem,pedido));
+-- A homologação pode operar sem as tabelas opcionais das prescrições do Sepaco.
+IF COL_LENGTH('dbo.T_Tasy_Prescricoes','ID_EXAME') IS NULL
+ EXEC(N'CREATE OR ALTER VIEW dbo.IntegradorSabinVinculoDiretoTasy AS SELECT CAST(NULL AS nvarchar(9)) AS exame WHERE 1=0');
+ELSE
+ EXEC(N'CREATE OR ALTER VIEW dbo.IntegradorSabinVinculoDiretoTasy AS SELECT ID_EXAME AS exame FROM dbo.T_Tasy_Prescricoes WHERE ID_EXAME IS NOT NULL');
 EXEC(N'CREATE OR ALTER VIEW dbo.IntegradorFilaSabin AS
 SELECT s.origem AS id_origem_int,s.item AS id_item_pedido,s.pedido,s.pedido AS codigo_pai,s.item AS codigo,p.atendimento,
  COALESCE(d.nome,p.nome) AS nm_paciente,COALESCE(d.nascimento,CONVERT(date,JSON_VALUE(s.cabecalho,''$.paciente.dataNascimento''),23)) AS dt_nascimento,

@@ -1390,6 +1390,53 @@ class SQLTests(unittest.TestCase):
             main.operations.unlink(c,origin,int(first['item']),first['exame'],'Teste de desassociação','operador',mv='sabin')
             self.assertEqual(c.execute('SELECT No_Paciente FROM dbo.T_Exames WHERE Id_Exame=?',first['exame']).fetchval(),0)
         self.assertEqual(len(queue('desassociados',str(key))),1)
+        # Reutiliza a ficha reservada e depois um exame do próprio paciente que já teve saída.
+        binding=dict(origem=origin,item=first['item'],exame=first['exame'])
+        def associate(reserved):
+            return main.associate_exam(main.ExistingExam(**binding,paciente=patient,reservado=reserved,unidade=1),'operador')
+        associate(True)
+        main.unlink(main.Unlink(**binding,motivo='Teste de número reservado'),'operador')
+        with transaction() as c:
+            c.execute('UPDATE T_Exames SET No_Paciente=?,No_Medico=0,Data_Saida=GETDATE(),Laudo_Liberado=1 WHERE Id_Exame=?',patient,first['exame'])
+            c.execute("UPDATE T_Usuarios SET Senha_Usuario='ficticia' WHERE Id_Usuario='operador'")
+        associate(False)
+        self.assertEqual([r['exame'] for r in queue('prontos',str(key))],[first['exame']])
+        with patch.object(main.laudos,'generate',return_value=b'%PDF-SABIN-SIMULADO') as generator:
+            for outcome,expected in [('negativo','FALHA'),('positivo','ENVIADO')]:
+                result=main.simulate_report(main.SimulateReport(**binding,cenario=outcome),'operador')
+                self.assertEqual(result['estado'],expected)
+                self.assertTrue(result['simulado'])
+            self.assertEqual(generator.call_args.args[-1],'Albert Sabin')
+        self.assertEqual(len(queue('enviados',str(key))),1)
+        self.assertEqual(main.sent_report('operador',origin,int(first['item']),first['exame']).body,b'%PDF-SABIN-SIMULADO')
+        with transaction() as c:
+            main.sabin_operacao.batch(c,gateway,origin,True)
+        main.save_patient_policy(origin,main.PatientPolicy(conferir=True,cadastrar=False),'operador')
+        sabin.import_pending(gateway,origin,'operador')
+        self.assertTrue(any(r['conferido'] and r['vinculo']==patient for r in queue('pendentes')))
+        # Agenda com os mesmos controles da importação manual. Cada item aparece uma vez.
+        from types import SimpleNamespace
+        from fastapi.testclient import TestClient
+        from integracao import importador,sabin_simulador
+        main.save_patient_policy(origin,main.PatientPolicy(conferir=True,cadastrar=True),'operador')
+        with transaction() as c:
+            fake=sabin_operacao.batch(c,gateway,origin,False)
+        job=main.import_now(origin,'operador')
+        self.assertFalse(main.import_now(origin,'operador')['nova'])
+        run=SimpleNamespace(origem=origin,id=job['id'],solicitante='operador')
+        with patch.object(sabin,'simulator_client',side_effect=lambda:TestClient(sabin_simulador.app,headers={'Authorization':'Bearer ficticio'})):
+            importador.import_orders(run)
+            importador.import_orders(run)
+        tracked=main.import_items(run.id,'operador',0)['items']
+        self.assertEqual(len(tracked),3)
+        self.assertTrue(all(i['data'] and i['importadoEm'] for i in tracked))
+        new=queue('pendentes',str(fake['codigosPedidos'][0]))
+        self.assertEqual(len(new),2)
+        self.assertTrue(all(r['pacienteNovo'] and r['conferido'] and r['vinculo']>0 for r in new))
+        self.assertEqual(len({r['vinculo'] for r in new}),1)
+        with transaction() as c:
+            c.execute('UPDATE dbo.IntegradorImportacaoExecucao SET fim=SYSUTCDATETIME() WHERE id=?',run.id)
+
 
 
     def exercise_tasy_operations(self):

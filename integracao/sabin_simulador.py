@@ -6,7 +6,7 @@ import os
 import secrets
 import sqlite3
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
@@ -85,7 +85,7 @@ def seed(db):
             atendimento=dict(codigoAtendimento=pedido+100, codigoAtendimentoDePara=None, enfermaria='Teste',
                             leito=101, descLeito='Leito de teste',descLeitoResumido='101'),
             paciente=dict(codigoPaciente=pedido+200, codigoPacienteDePara=None, nome=f'Paciente Simulado {pedido}',
-                          dataNascimento='1980-01-02', sexo='F', peso=None, altura=None, carteira=None, dataValidadeCarteira=None),
+                          dataNascimento=(date(1970,1,1)+timedelta(days=(2*batch+i)%14610)).isoformat(), sexo='F' if i==0 else 'M', peso=None, altura=None, carteira=None, dataValidadeCarteira=None),
             convenio=dict(codigoConvenio=10, codigoConvenioDePara=None, descricaoConvenio='Convênio fictício',
                           codigoPlano=20, codigoPlanoDePara=None, descricaoPlano='Plano de teste'),
             solicitante=dict(codigoPrestador=123, codigoPrestadorDePara=None, nomePrestador='Solicitante de teste',
