@@ -1,0 +1,60 @@
+const $=id=>document.getElementById(id), form=$('form'), el=form.elements;
+let ctx, current, busy=false;
+const node=(tag,txt)=>{const e=document.createElement(tag);if(txt!=null)e.textContent=txt;return e};
+function msg(s='',error=false){$('aviso').textContent=s;$('aviso').classList.toggle('erro',error)}
+function dateLocal(x){return new Date(x+'Z').toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'})}
+async function api(path,method='GET',body){
+ const file=body instanceof File;
+ const r=await fetch('api/'+path,{method,headers:body&&!file?{'Content-Type':'application/json'}:{},body:file?body:body?JSON.stringify(body):undefined,cache:'no-store'});
+ let d=await r.json().catch(()=>({}));
+ if(!r.ok){if(r.status===401){$('painel').hidden=true;$('login').hidden=false;current=null}
+ throw Error(typeof d.detail==='string'?d.detail:Array.isArray(d.detail)?'Confira os campos da requisição.':'Operação indisponível.')}
+ return d;
+}
+async function act(fn){if(busy)return;busy=true;msg();try{await fn()}catch(e){msg(e.message,true)}finally{busy=false}}
+const option=(label,value)=>new Option(label,value);
+function choices(input,values){input.replaceChildren(option('Selecione',''),...values.map(([v,t])=>option(t,v)))}
+const specifics={
+ ANATO:{'AP anterior':['Não informado','Não','Sim'],'Diagnóstico anterior':null,'Radioterapia / quimioterapia / cirurgia prévia':null},
+ CITO:{'Método':['Não informado','Convencional','Em meio líquido'],'Pesquisa':null,'DUM':'date','Gestação / puerpério / menopausa':null,'Citologia anterior':null,'Medicação / DIU':null,'Rádio / quimioterapia prévia':null,'Exame atual':null,'Macroscopia do colo':null}};
+function fields(vals={}){
+ const t=el.tipo.value;$('pedido-titulo').textContent=t==='CITO'?'Citologia oncótica':'Solicitação de anatomopatológico';
+ $('material-label').firstElementChild.textContent=t==='CITO'?'Material coletado (cérvico-vaginal, colo, vagina, vulva ou outro)':'Procedimento · órgão ou tecido';
+ const box=$('especificos');box.replaceChildren();
+ for(const [k,opts] of Object.entries(specifics[t]||{})){
+ const label=node('label',k),v=node(Array.isArray(opts)?'select':'input');v.dataset.campo=k;
+ if(Array.isArray(opts)){v.replaceChildren(...opts.map(x=>option(x,x)))}else{v.type=opts==='date'?'date':'text';v.maxLength=1000}
+ if(vals[k])v.value=vals[k];label.append(v);box.append(label)}
+}
+el.tipo.onchange=()=>fields();
+function openForm(row=null){
+ current=row;form.reset();$('ficha').disabled=!!row?.travada;$('gravar').hidden=!!row?.travada;
+ $('historico').hidden=true;$('folha').hidden=false;
+ choices(el.tipo,ctx.tipos.map(x=>[x,x==='ANATO'?'Anatomopatológico':'Citologia oncótica']));
+ choices(el.origem,ctx.origens.map(x=>[x.id,x.nome]));choices(el.procedencia,ctx.procedencias.map(x=>[x,x]));
+ if(ctx.tipos.length===1)el.tipo.value=ctx.tipos[0];
+ const today=new Date();el.data.value=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'}).format(today);
+ if(row)for(const [k,v] of Object.entries(row.form)){if(el.namedItem(k))el.namedItem(k).value=v}
+ fields(row?.form?.dados);
+ $('numero').textContent=row?'Requisição nº '+row.id:'Nova requisição';
+ $('estado').textContent=row?.travada?'Ficha bloqueada após a reserva. Você ainda pode anexar documentos.':row?.importado?'Recebida pelo laboratório. Alterações exigirão nova conferência.':'Preencha os campos da solicitação.';
+ $('upload').hidden=!row;$('documentos').replaceChildren();
+ for(const d of row?.documentos||[]){
+ const line=node('div');line.className='linha';const info=node('div',d.titulo);info.append(node('small',d.nome+' · '+d.autor+' · '+dateLocal(d.criado)+' · '+d.situacao));
+ const a=node('a','Visualizar');a.href='api/pedidos/'+row.id+'/anexos/'+d.id;a.target='_blank';a.rel='noopener';line.append(info,a);$('documentos').append(line)}
+}
+async function list(before){
+ $('folha').hidden=true;$('historico').hidden=false;const box=$('pedidos');if(!before)box.replaceChildren();
+ const rows=await api('pedidos'+(before?'?antes='+before:''));box.querySelector('.mais')?.remove();
+ for(const r of rows){const line=node('div');line.className='linha';const info=node('div','#'+r.id+' · '+r.nome);info.append(node('small',r.tipo+' · '+dateLocal(r.criado)+' · '+(r.exame|| (r.importado?'Recebida':'Aguardando recebimento'))));const b=node('button','Abrir');b.onclick=()=>act(async()=>openForm(await api('pedidos/'+r.id)));line.append(info,b);box.append(line)}
+ if(!before&&!rows.length)box.append(node('p','Nenhuma requisição disponível.'));
+ if(rows.length===40){const b=node('button','Carregar mais');b.className='mais';b.onclick=()=>act(()=>list(rows.at(-1).id));box.append(b)}
+}
+async function start(){ctx=await api('contexto');$('conta').textContent=ctx.usuario;$('login').hidden=true;$('painel').hidden=false;$('nova').disabled=!(ctx.tipos.length&&ctx.origens.length&&ctx.procedencias.length);await list();if($('nova').disabled)msg('Solicite a liberação do tipo, da origem e da procedência para criar requisições.')}
+$('entrar').onsubmit=e=>{e.preventDefault();act(async()=>{const f=e.target;try{await api('login','POST',{login:f.login.value,senha:f.senha.value})}finally{f.senha.value=''}await start()})};
+$('sair').onclick=()=>act(async()=>{await api('sair','POST',{});location.reload()});$('nova').onclick=()=>openForm();$('lista').onclick=()=>act(()=>list());
+form.onsubmit=e=>{e.preventDefault();act(async()=>{const data=Object.fromEntries(new FormData(form));data.origem=Number(data.origem);data.dados=Object.fromEntries([...$('especificos').querySelectorAll('[data-campo]')].map(x=>[x.dataset.campo,x.value]));data.versao=current?.versao||0;
+ const row=await api(current?'pedidos/'+current.id:'pedidos',current?'PUT':'POST',data);openForm(row);msg('Requisição nº '+row.id+' salva. Os documentos podem ser anexados abaixo.')})};
+$('upload').onsubmit=e=>{e.preventDefault();act(async()=>{const f=e.target,key=current.id,file=f.arquivo.files[0];if(file.size>104857600)throw Error('Limite de 100 MiB por arquivo.');
+ await api('pedidos/'+key+'/anexos?'+new URLSearchParams({nome:file.name,descricao:f.descricao.value}),'POST',file);f.reset();openForm(await api('pedidos/'+key));msg('Documento anexado.')})};
+start().catch(e=>{if(e.message!=='Entre com sua conta do Laudo Online.')msg(e.message,true)});

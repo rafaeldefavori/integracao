@@ -101,6 +101,7 @@ ORIGENS_CADASTRADAS = """
     SELECT c.id_origem_int AS id,
         COALESCE(NULLIF(LTRIM(RTRIM(c.NOME_INTEGRACAO)),N''),N'Origem #'+CONVERT(nvarchar(12),c.id_origem_int)) AS nome,
         CASE
+          WHEN s.sistema=N'MANUAL WEB' THEN CASE WHEN c.ativo=1 THEN 'manual' ELSE 'manual_inativa' END
           WHEN s.nome=N'UNIMED PIRACICABA' AND s.sistema IN (N'MV',N'MYSQL',N'')
             THEN CASE WHEN c.ativo=1 THEN 'unimed' ELSE 'unimed_inativa' END
           WHEN s.nome LIKE N'%ALBERT SABIN%' AND s.sistema IN (N'MV',N'CONNECTBIT',N'MV CONNECTBIT',N'')
@@ -134,7 +135,7 @@ ORIGENS = ORIGENS_CADASTRADAS + """
 """
 
 
-def origin_ok(c, origin, *, consulta=False, unimed=False, tasy=False, sabin=False):
+def origin_ok(c, origin, *, consulta=False, unimed=False, tasy=False, sabin=False, manual=False):
     row = c.execute(ORIGENS_CADASTRADAS + " AND c.id_origem_int=?", origin).fetchone()
     if not row:
         if c.execute("SELECT TOP (1) 1 FROM dbo.t_pedidos_ame2 WHERE id_origem_int=?", origin).fetchone():
@@ -142,6 +143,9 @@ def origin_ok(c, origin, *, consulta=False, unimed=False, tasy=False, sabin=Fals
                 return "historica"
             raise HTTPException(409, "Esta origem histórica está disponível apenas para consulta.")
         raise HTTPException(404, "Origem não localizada no cadastro ou nos pedidos AME.")
+    if row.situacao.startswith("manual"):
+        if manual and (consulta or row.situacao=="manual"): return row.situacao
+        raise HTTPException(409,"Operação indisponível para a requisição online.")
     if sabin and (row.situacao=="sabin" or (consulta and row.situacao=="sabin_inativa")):
         from .sabin import check
         if not consulta:
@@ -172,12 +176,13 @@ def event(c, origin, item, exam, action, unit, user, reason=None):
 
 def mode(situation):
     system=situation.removesuffix("_inativa")
-    return system if system in ("sabin","tasy") else system=="unimed"
+    return system if system in ("sabin","tasy","manual") else system=="unimed"
 
 
 def queue_table(situation):
     if situation is True or situation is False:
         situation="unimed" if situation else "salutem"
+    if situation.startswith("manual"): return "dbo.IntegradorFilaManual"
     if situation.startswith("sabin"):
         return "dbo.IntegradorFilaSabin"
     if situation.startswith("tasy"):

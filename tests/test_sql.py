@@ -1275,6 +1275,86 @@ class SQLTests(unittest.TestCase):
         with self.assertRaises(HTTPException): main.import_now(96,'operador')
         with self.assertRaises(HTTPException): main.tasy_orders(7,'operador',None,'','todos')
 
+    def test_manual_portal_receive_reserve_document_and_supplement(self):
+        from fastapi.testclient import TestClient
+        from pathlib import Path,PureWindowsPath
+        from contextlib import contextmanager
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        import pyodbc
+        from integracao import requisicao as rq, req_docs as docs,labels
+        with pyodbc.connect(os.environ['INTEGRACAO_ODBC'],autocommit=True) as cn:
+            c=cn.cursor()
+            c.execute('CREATE DATABASE INTERNET')
+            c.execute("""CREATE TABLE INTERNET.dbo.t_usuarios_internet(no_usuario int,login varchar(40),senha varchar(40),nome_usuario nvarchar(50),
+                tipo varchar(20),ativo bit,libera_requisicao_online bit,libera_cito bit,libera_anato bit);
+                CREATE TABLE INTERNET.dbo.t_usuarios_internet_perm(id_usuario_internet int,id_origens_pagto int);
+                CREATE TABLE INTERNET.dbo.t_usuarios_internet_perm_procedencia(id_usuario_internet int,id_procedencia nvarchar(50));
+                INSERT INTERNET.dbo.t_usuarios_internet VALUES(1,'clinica','teste','Clínica A','ATENDIMENTO',1,1,0,1),
+                 (2,'outra','teste','Clínica B','ATENDIMENTO',1,1,1,1),(3,'bloqueado','teste','Médico','MEDICO',1,1,1,1),
+                 (4,'sem','teste','Sem liberação','ATENDIMENTO',1,0,1,1);
+                INSERT INTERNET.dbo.t_usuarios_internet_perm VALUES(1,17),(2,17);
+                INSERT INTERNET.dbo.t_usuarios_internet_perm_procedencia VALUES(1,'Teste'),(2,'Teste');
+                CREATE TABLE dbo.T_Procedencia_Entrega(Denominacao nvarchar(50));
+                INSERT dbo.T_Procedencia_Entrega VALUES('Teste');
+                ALTER TABLE dbo.T_Origens_Pagto ADD Denominacao nvarchar(50);
+                ALTER TABLE dbo.t_documentos ADD id_doc int IDENTITY, path nvarchar(4000),data datetime,tipo nvarchar(50),ult_resp nvarchar(50),Descricao nvarchar(250);
+                INSERT dbo.t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo) VALUES(298,'Requisição online','MANUAL WEB',1);""")
+            c.execute("UPDATE dbo.T_Origens_Pagto SET Denominacao='Origem teste' WHERE Id_Origem_Pagto=17")
+        base='https://teste.local';api='/requisicoes/api'
+        with TemporaryDirectory() as temp,patch.dict(os.environ,PUBLIC_ORIGIN=base),patch.object(docs,'STAGE',Path(temp)),TestClient(main.app,base_url=base,headers={'Origin':base}) as app:
+            def login(name):return app.post(api+'/login',json={'login':name,'senha':'teste'})
+            def form(t='ANATO'):
+                return dict(tipo=t,origem=17,procedencia='Teste',nome='Paciente Teste',nascimento='2000-01-01',sexo='F',medico='Médico Teste',material='Material de teste',clinica='Hipótese',data='2026-12-06')
+            self.assertEqual(login('bloqueado').status_code,401)
+            self.assertEqual(login('sem').status_code,401)
+            self.assertEqual(login('clinica').status_code,200)
+            self.assertEqual(app.get(api+'/contexto').json()['tipos'],['ANATO'])
+            for f in [form('CITO'),form()|dict(origem=99),form()|dict(procedencia='Outra')]:
+                self.assertEqual(app.post(api+'/pedidos',json=f).status_code,403)
+            resp=app.post(api+'/pedidos',json=form());self.assertEqual(resp.status_code,200,resp.text)
+            key=resp.json()['id'];url=f'{api}/pedidos/{key}'
+            def upload(data=b'%PDF-1.4\nExemplo'):
+                return app.post(url+'/anexos',params=dict(nome='Teste.pdf',descricao='Laudo complementar'),content=data)
+            self.assertEqual(upload(b'<html>').status_code,415)
+            doc=upload().json()['id']
+            self.assertEqual(app.get(url+'/anexos/'+doc).content,b'%PDF-1.4\nExemplo')
+            main.manual_receive(298,key,'operador');main.manual_receive(298,key,'operador')
+            rows=main.orders('operador',298,'pendentes','',1,None,None,None,'pedido',True)['items']
+            self.assertEqual(len(rows),1)
+            check=main.UnimedPatient(anterior=0,paciente=13)
+            main.manual_conference(298,key,'conferir',check,'operador')
+            self.assertEqual(app.put(url,json=form()|dict(versao=1)).status_code,200)
+            batch=main.UnimedBatch(itens=[dict(item=key,paciente=13)],unidade=1,tipo=3)
+            with self.assertRaises(HTTPException):main.manual_reserve(298,batch,'operador')
+            main.manual_conference(298,key,'conferir',check,'operador')
+            exam=main.manual_reserve(298,batch,'operador')[0]['exame']
+            self.assertEqual(main.manual_reserve(298,batch,'operador')[0]['exame'],exam)
+            self.assertEqual(app.put(url,json=form()|dict(versao=2)).status_code,409)
+            second=upload().json()['id']
+            layout=labels.Layout(modelo='0925',esquerda=0,topo=0,intervalo_x=0,intervalo_y=0,posicao=1)
+            lot=main.label_run(main.LabelRun(origem=298,pedidos=[dict(origem=298,item=key,exame=exam)],layout=layout),'operador')
+            main.confirm_labels(main.Confirmation(origem=298,lote=lot.headers['x-lote']),'operador')
+            remote=Path(temp)/'oficial';remote.mkdir()
+            def local(p):return remote.joinpath(*PureWindowsPath(p).parts[1:])
+            @contextmanager
+            def fixture(cfg):
+                yield SimpleNamespace(makedirs=lambda p,**k:local(p).mkdir(parents=True,exist_ok=True),open_file=lambda p,m,**k:local(p).open(m),
+                      rename=lambda a,b,**k:local(a).rename(local(b)),path=SimpleNamespace(exists=lambda p,**k:local(p).exists())),{}
+            with patch.object(docs,'smb_config',return_value=(PureWindowsPath(r'\\servidor\DOCUMENTOS'),'conta','teste')),patch.object(docs,'share',fixture):
+                self.assertTrue(docs.process(key));self.assertTrue(docs.process(key));self.assertFalse(docs.process(key))
+                self.assertEqual(app.get(url+'/anexos/'+second).content,b'%PDF-1.4\nExemplo')
+                self.assertEqual(app.get(url+'/anexos/'+second,headers={'Range':'bytes=0-3'}).content,b'%PDF')
+                self.assertFalse((Path(temp)/second.lower()).exists())
+            self.assertEqual([d['situacao'] for d in main.manual_detail(298,key,'operador')['documentos']],['Importado','Importado'])
+            with transaction() as c:
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM dbo.t_documentos WHERE id_exame=? AND ult_resp='clinica' AND data IS NOT NULL AND Descricao='Laudo complementar'",exam).fetchval(),2)
+            self.assertEqual(login('outra').status_code,200)
+            self.assertEqual(app.get(url).status_code,404);self.assertEqual(app.get(url+'/anexos/'+doc).status_code,404)
+            self.assertEqual(app.post(api+'/pedidos',json=form('CITO')).status_code,200)
+            with transaction() as c:c.execute("UPDATE INTERNET.dbo.t_usuarios_internet SET libera_requisicao_online=0 WHERE no_usuario=2")
+            self.assertEqual(app.get(api+'/contexto').status_code,401)
+
     def test_sabin_registration_script(self):
         from pathlib import Path
         import pyodbc

@@ -13,10 +13,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from . import sabin_operacao, sabin, labels, operations, pacientes, laudos, agenda, agenda_importacao, unimed, importador, tasy, tasy_operacao, paciente_importacao
-from .db import mode
+from . import requisicao, req_docs
+from .db import one, mode
 from .db import ORIGENS, ORIGENS_CADASTRADAS, access, conflict, lock_source, origin_ok, queue_table, records, transaction
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(requisicao.router)
 assets = Path(__file__).with_name("static")
 app.mount("/assets", StaticFiles(directory=assets), name="assets")
 Positive = Annotated[int, Field(gt=0, le=2147483647)]
@@ -226,7 +228,7 @@ def orders(user: User, origem: Positive, status: Literal["abertos","reservados",
            dataPor: Literal["pedido","importacao","impressao"]="pedido", agrupar: bool=False):
     with transaction() as c:
         access(c,user)
-        situation=origin_ok(c,origem,consulta=True,unimed=True,tasy=True,sabin=True)
+        situation=origin_ok(c,origem,consulta=True,unimed=True,tasy=True,sabin=True,manual=True)
         return order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor,agrupar)
 
 
@@ -429,7 +431,7 @@ def existing_exams(origem: Positive,item: Item,paciente: Positive,user: User,
                    busca: str=Query("",max_length=9,pattern="^[A-Za-z0-9]*$"),antes: Exam | None=None):
     with transaction() as c:
         access(c,user,"operar")
-        situation=origin_ok(c,origem,unimed=True,tasy=True,sabin=True)
+        situation=origin_ok(c,origem,unimed=True,tasy=True,sabin=True,manual=True)
         if situation=="tasy":
             seq=tasy_operacao.sequence(c,origem,item,paciente)
             if tasy_operacao.linked_exams(c,seq):
@@ -459,7 +461,7 @@ def associate_exam(body: ExistingExam,user: User):
     with transaction() as c:
         c.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
         access(c,user,"operar")
-        situation=origin_ok(c,body.origem,unimed=True,tasy=True,sabin=True)
+        situation=origin_ok(c,body.origem,unimed=True,tasy=True,sabin=True,manual=True)
         if situation=="tasy":
             tasy_operacao.associate(c,body.origem,body.item,body.exame,body.paciente,body.reservado,body.unidade,user)
             return {"exame":body.exame}
@@ -502,7 +504,7 @@ def reserve(body: Reserve, request: Request, user: User):
 def change(body: UnitChange, user: User):
     with transaction() as c:
         access(c,user,"operar")
-        situation=origin_ok(c,body.origem,unimed=True,tasy=True,sabin=True)
+        situation=origin_ok(c,body.origem,unimed=True,tasy=True,sabin=True,manual=True)
         mv=mode(situation)
         operations.register_unit(c,body.origem,body.item,body.exame,body.etapa,body.unidade,body.anterior,user,mv=mv)
     return {"gravado":True}
@@ -512,7 +514,7 @@ def change(body: UnitChange, user: User):
 def unlink(body: Unlink, user: User):
     with transaction() as c:
         access(c,user,"cancelar")
-        situation=origin_ok(c,body.origem,unimed=True,tasy=True,sabin=True)
+        situation=origin_ok(c,body.origem,unimed=True,tasy=True,sabin=True,manual=True)
         if situation=="tasy":
             tasy_operacao.unlink(c,body.origem,body.item,body.exame,body.motivo,user)
         else:
@@ -549,7 +551,7 @@ class Cancelamento(BaseModel, extra="forbid"):
 def cancel_orders(body: Cancelamento, user: User):
     with transaction() as c:
         access(c,user,"cancelar")
-        situation=origin_ok(c,body.origem,unimed=True,tasy=True,sabin=True)
+        situation=origin_ok(c,body.origem,unimed=True,tasy=True,sabin=True,manual=True)
         expected={r.item:r.exame for r in body.pedidos}
         if situation=="tasy":
             return tasy_operacao.cancel(c,body.origem,expected,body.motivo,user)
@@ -562,7 +564,7 @@ def cancel_orders(body: Cancelamento, user: User):
 def history(user: User, origem: Positive, item: Item):
     with transaction() as c:
         access(c,user)
-        situation=origin_ok(c,origem,consulta=True,unimed=True,tasy=True,sabin=True)
+        situation=origin_ok(c,origem,consulta=True,unimed=True,tasy=True,sabin=True,manual=True)
         if situation.startswith("tasy"):
             return tasy_operacao.history(c,origem,item)
         mv=mode(situation)
@@ -576,11 +578,15 @@ def history(user: User, origem: Positive, item: Item):
             NULL,NULL,a.usuario,a.detalhe+CASE WHEN a.novo=1 AND a.conferido=1 THEN N' Conferido automaticamente.'
             ELSE N'' END,a.em_utc FROM dbo.IntegradorPacienteImportacao a WHERE a.origem=? AND a.pedido="""+order_key
         extra_args.extend([origem,origem,item] if mv else [origem,item])
+        if mv=="manual":
+            conference+=""" UNION ALL SELECT acao,NULL,NULL,usuario,detalhe,em FROM dbo.IntegradorReqHistorico WHERE pedido=?
+                UNION ALL SELECT N'ANEXO RECEBIDO',NULL,NULL,autor,titulo,criado FROM dbo.IntegradorReqDoc WHERE pedido=?"""
+            extra_args.extend([item,item])
         if mv=="sabin":
             conference+=""" UNION ALL SELECT operacao,NULL,NULL,usuario,mensagem,em_utc FROM dbo.IntegradorSabinHistorico
                 WHERE origem=? AND item=?"""
             extra_args.extend([origem,item])
-        elif mv:
+        elif mv is True:
             conference += """ UNION ALL SELECT N'IMPORTAÇÃO',NULL,NULL,p.importado_por,NULL,p.importado_utc
                 FROM dbo.IntegradorPedido p JOIN dbo.IntegradorPedidoItem i ON i.origem=p.origem AND i.pedido=p.pedido
                 WHERE i.origem=? AND i.item_legado=?"""
@@ -645,7 +651,7 @@ def label_run(body: LabelRun, user: User):
         raise HTTPException(400,"A nova via precisa pertencer à seleção.")
     with transaction() as c:
         access(c,user,"operar")
-        situation=origin_ok(c,body.origem,unimed=True,tasy=True,sabin=True)
+        situation=origin_ok(c,body.origem,unimed=True,tasy=True,sabin=True,manual=True)
         table=queue_table(situation)
         contents=labels.pdf(list(expected.values()),body.layout,estilo=labels.style(c))
         lock_source(c,body.origem)
@@ -684,7 +690,7 @@ def label_run(body: LabelRun, user: User):
 def confirm_labels(body: Confirmation, user: User):
     with transaction() as c:
         access(c,user,"operar")
-        situation=origin_ok(c,body.origem,unimed=True,tasy=True,sabin=True)
+        situation=origin_ok(c,body.origem,unimed=True,tasy=True,sabin=True,manual=True)
         table=queue_table(situation)
         lock_source(c,body.origem)
         selection="lote=? AND origem=? AND usuario=?"
@@ -1179,3 +1185,82 @@ def sabin_reserve(origem: Positive,body: UnimedBatch,user: User):
         if len({i.item for i in body.itens})!=len(body.itens):
             conflict('Há itens repetidos na seleção.')
         return [sabin_operacao.reserve(c,origem,i.item,i.paciente,body.unidade,body.tipo,user) for i in body.itens]
+
+@app.post('/api/manual/{origem}/pedidos/{pedido}/{acao}')
+def manual_conference(origem: Positive,pedido: Item,acao: Literal['conferir','retirar-conferencia','paciente'],
+                    body: UnimedPatient | NewPatient,user: User):
+    with transaction() as c:
+        access(c,user,'operar')
+        requisicao.verify(c,origem)
+        lock_source(c,origem)
+        if acao=='paciente' and isinstance(body,NewPatient):
+            if not date(1900,1,1)<=body.nascimento<=date.today():
+                conflict('Confira a data de nascimento.')
+            name=" ".join(body.nome.split()).title()
+            cpf="".join(ch for ch in (body.cpf or '') if ch.isdigit())
+            if len(name)<3 or len(name.encode('utf-16-le'))>160 or (cpf and (len(cpf)!=11 or len(set(cpf))==1)):
+                conflict('Confira os dados do novo cadastro.')
+            number=paciente_importacao.insert_if_absent(c,name,body.nascimento,body.sexo,cpf,body.celular,user)
+            if not number:
+                conflict('Há um cadastro semelhante. Selecione o paciente existente.')
+            requisicao.confirm(c,origem,pedido,0,number,body.justificativa,user)
+            return {'noPaciente':number}
+        if acao=='paciente' or not isinstance(body,UnimedPatient):
+            raise HTTPException(422,'Dados incompatíveis com a operação.')
+        requisicao.confirm(c,origem,pedido,body.anterior,body.paciente,body.justificativa,user,acao=='conferir')
+    return {'gravado':True}
+
+
+
+@app.post('/api/manual/{origem}/reservas')
+def manual_reserve(origem: Positive,body: UnimedBatch,user: User):
+    with transaction() as c:
+        access(c,user,'operar')
+        requisicao.verify(c,origem)
+        lock_source(c,origem)
+        if len({i.item for i in body.itens})!=len(body.itens):
+            conflict('Há itens repetidos na seleção.')
+        return [requisicao.reserve(c,origem,i.item,i.paciente,body.unidade,body.tipo,user) for i in body.itens]
+
+@app.get('/api/manual/{origem}/receber')
+def manual_inbox(origem:Positive,user:User,antes:int=9223372036854775807):
+    with transaction() as c:
+        access(c,user);requisicao.verify(c,origem)
+        return records(c.execute("""SELECT TOP(40) id,tipo,procedencia,JSON_VALUE(dados,'$.nome') nome,criado
+            FROM dbo.IntegradorReq WHERE importado IS NULL AND id<? ORDER BY id DESC""",antes))
+
+@app.post('/api/manual/{origem}/receber/{key}')
+def manual_receive(origem:Positive,key:Item,user:User):
+    with transaction() as c:
+        access(c,user,'operar');requisicao.receive(c,origem,key,user)
+    return {'recebido':True}
+
+@app.get('/api/manual/{origem}/pedidos/{key}/pacientes')
+def manual_candidates(origem:Positive,key:Item,user:User,busca:str=Query('',max_length=80)):
+    with transaction() as c:
+        access(c,user,'operar');r=requisicao.patient_row(c,origem,key)
+        f=requisicao.json.loads(r.dados)
+        return pacientes.candidates(c,f['nome'],date.fromisoformat(f['nascimento']),f['cpf'],r.paciente,busca)
+
+def manual_row(c,origem,key,user,op='ler'):
+    access(c,user,op);origin_ok(c,origem,consulta=op=='ler',manual=True)
+    if not c.execute("SELECT 1 FROM dbo.t_config_integracoes WHERE id_origem_int=? AND NOME_SISTEMA='MANUAL WEB'",origem).fetchone():
+        raise HTTPException(404,'Origem inválida.')
+    return one(c.execute("SELECT * FROM dbo.IntegradorReq WHERE id=? AND (origem=? OR (origem IS NULL AND importado IS NULL))",key,origem),'Requisição não localizada.')
+
+@app.get('/api/manual/{origem}/pedidos/{key}/completo')
+def manual_detail(origem:Positive,key:Item,user:User):
+    with transaction() as c:return requisicao.detail(c,manual_row(c,origem,key,user))
+
+@app.get('/api/manual/{origem}/pedidos/{key}/anexos/{did}')
+def manual_preview(origem:Positive,key:Item,did:UUID,request:Request,user:User):
+    with transaction() as c:
+        manual_row(c,origem,key,user);return req_docs.preview(c,key,did,request)
+
+@app.post('/api/manual/{origem}/pedidos/{key}/anexos/importar')
+def manual_documents(origem:Positive,key:Item,user:User):
+    with transaction() as c:
+        r=manual_row(c,origem,key,user,'operar')
+        if not r.exame or not r.conferido: conflict('Confira e reserve o exame primeiro.')
+        c.execute('UPDATE dbo.IntegradorReqDoc SET erro=NULL,tentativa=NULL WHERE pedido=? AND id_doc IS NULL',key)
+    return {'agendado':True}

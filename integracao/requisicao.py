@@ -1,0 +1,222 @@
+"""Portal das clínicas, isolado da sessão interna do laboratório."""
+import hashlib
+import json
+import os
+import secrets
+from datetime import date
+from typing import Literal
+from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import FileResponse
+from pathlib import Path
+from pydantic import BaseModel, Field, ConfigDict, field_validator
+from .db import transaction, records, conflict, lock_source, one, event
+
+router=APIRouter()
+COOKIE='__Host-iap-requisicao'
+ACCESS="tipo='ATENDIMENTO' AND ativo=1 AND libera_requisicao_online=1"
+USERS='INTERNET.dbo.t_usuarios_internet'
+GRANTS="""EXISTS(SELECT 1 FROM INTERNET.dbo.t_usuarios_internet_perm g WHERE g.id_usuario_internet=? AND g.id_origens_pagto=r.origem_pagto)
+ AND EXISTS(SELECT 1 FROM INTERNET.dbo.t_usuarios_internet_perm_procedencia g WHERE g.id_usuario_internet=? AND g.id_procedencia=r.procedencia)"""
+
+def same_site(req):
+    if req.headers.get('origin')!=os.environ['PUBLIC_ORIGIN']:
+        raise HTTPException(403,'Origem da operação inválida.')
+
+def digest(value): return hashlib.sha256(value.encode()).digest()
+
+def identity(c,req):
+    if req.method!='GET': same_site(req)
+    token=req.cookies.get(COOKIE,'')
+    if len(token)!=64: raise HTTPException(401,'Entre com sua conta do Laudo Online.')
+    u=c.execute(f"""SELECT no_usuario,login,nome_usuario,libera_cito,libera_anato FROM {USERS} u
+        JOIN dbo.IntegradorReqSessao s ON s.titular=u.no_usuario WHERE s.token=? AND s.expira>SYSUTCDATETIME() AND {ACCESS}""",digest(token)).fetchone()
+    if not u: raise HTTPException(401,'Sessão expirada ou acesso desabilitado.')
+    return u
+
+class Login(BaseModel):
+    login:str=Field(min_length=1,max_length=100)
+    senha:str=Field(min_length=1,max_length=200)
+
+@router.get('/requisicoes/')
+def home(): return FileResponse(Path(__file__).with_name('static')/'requisicao.html')
+
+@router.post('/requisicoes/api/login')
+def login(body:Login,request:Request,response:Response):
+    same_site(request)
+    key=digest(body.login.strip().casefold()); ip=request.headers.get('x-real-ip') or request.client.host
+    with transaction() as c:
+        c.execute("DELETE dbo.IntegradorReqLogin WHERE em<DATEADD(minute,-10,SYSUTCDATETIME()); DELETE dbo.IntegradorReqSessao WHERE expira<SYSUTCDATETIME()")
+        if c.execute("SELECT COUNT(*) FROM dbo.IntegradorReqLogin WITH(UPDLOCK,HOLDLOCK) WHERE chave=? OR ip=?",key,ip[:64]).fetchval()>=30:
+            raise HTTPException(429,'Aguarde para tentar novamente.')
+        c.execute('INSERT dbo.IntegradorReqLogin(chave,ip) VALUES(?,?)',key,ip[:64])
+        users=c.execute(f"SELECT TOP(2) no_usuario FROM {USERS} WHERE {ACCESS} AND login=? AND senha COLLATE Latin1_General_100_BIN2=?",body.login.strip(),body.senha.strip()).fetchall()
+        ok=len(users)==1 and body.senha.strip().lower()!='passiap'
+        if ok:
+            token=secrets.token_hex(32)
+            c.execute("INSERT dbo.IntegradorReqSessao VALUES(?,?,DATEADD(hour,8,SYSUTCDATETIME()))",digest(token),users[0][0])
+            c.execute('DELETE dbo.IntegradorReqLogin WHERE chave=? AND ip=?',key,ip[:64])
+    if not ok: raise HTTPException(401,'Login inválido ou requisição online não liberada.')
+    response.set_cookie(COOKIE,token,secure=True,httponly=True,samesite='strict',path='/',max_age=28800)
+    return {'autenticado':True}
+
+@router.post('/requisicoes/api/sair')
+def logout(request:Request,response:Response):
+    same_site(request)
+    with transaction() as c: c.execute('DELETE dbo.IntegradorReqSessao WHERE token=?',digest(request.cookies.get(COOKIE,'')))
+    response.delete_cookie(COOKIE,path='/',secure=True,httponly=True,samesite='strict')
+    return {'saiu':True}
+
+def options(c,u):
+    return dict(usuario=u.nome_usuario,tipos=[k for k,ok in [('ANATO',u.libera_anato),('CITO',u.libera_cito)] if ok],
+        origens=records(c.execute("""SELECT DISTINCT a.Id_Origem_Pagto id,a.Denominacao nome FROM dbo.T_Origens_Pagto a
+          JOIN INTERNET.dbo.t_usuarios_internet_perm p ON a.Id_Origem_Pagto=p.id_origens_pagto WHERE p.id_usuario_internet=? ORDER BY nome""",u.no_usuario)),
+        procedencias=[i[0] for i in c.execute("""SELECT DISTINCT a.Denominacao FROM dbo.T_Procedencia_Entrega a
+          JOIN INTERNET.dbo.t_usuarios_internet_perm_procedencia p ON a.Denominacao=p.id_procedencia WHERE p.id_usuario_internet=? ORDER BY a.Denominacao""",u.no_usuario)])
+
+@router.get('/requisicoes/api/contexto')
+def context(request:Request):
+    with transaction() as c: return options(c,identity(c,request))
+
+class Form(BaseModel):
+    model_config=ConfigDict(str_strip_whitespace=True,extra='forbid')
+    tipo:Literal['ANATO','CITO']
+    origem:int=Field(gt=0)
+    procedencia:str=Field(min_length=1,max_length=50)
+    nome:str=Field(min_length=3,max_length=80)
+    nascimento:date
+    sexo:Literal['F','M','Outro']
+    medico:str=Field(min_length=2,max_length=80)
+    material:str=Field(min_length=1,max_length=500)
+    clinica:str=Field(default='',max_length=3500)
+    crm:str=Field(default='',max_length=30)
+    cpf:str=Field(default='',max_length=16)
+    celular:str=Field(default='',max_length=25)
+    convenio:str=Field(default='',max_length=80)
+    carteira:str=Field(default='',max_length=80)
+    email:str=Field(default='',max_length=180)
+    cidade:str=Field(default='',max_length=100)
+    data:date
+    dados:dict[str,str]=Field(default_factory=dict,max_length=22)
+    versao:int=Field(default=0,ge=0)
+    @field_validator('nascimento')
+    @classmethod
+    def dob(cls,v):
+        if not date(1900,1,1)<=v<=date.today(): raise ValueError('Nascimento inválido.')
+        return v
+    @field_validator('dados')
+    @classmethod
+    def extra_fields(cls,v):
+        allowed={'AP anterior','Diagnóstico anterior','Radioterapia / quimioterapia / cirurgia prévia','Método','Pesquisa','DUM','Gestação / puerpério / menopausa','Citologia anterior','Medicação / DIU','Rádio / quimioterapia prévia','Exame atual','Macroscopia do colo'}
+        if set(v)-allowed or any(len(s)>1000 for s in v.values()): raise ValueError('Campo complementar inválido.')
+        return v
+
+def audit(c,key,acao,user,detalhe=None):
+    c.execute('INSERT dbo.IntegradorReqHistorico(pedido,acao,usuario,detalhe) VALUES(?,?,?,?)',key,acao,user,detalhe)
+
+def payload(body): return json.dumps(body.model_dump(mode='json',exclude={'versao'}),ensure_ascii=False)
+
+def owned(c,u,key,lock=False):
+    hint=' WITH(UPDLOCK,HOLDLOCK)' if lock else ''
+    row=c.execute(f"""SELECT r.* FROM dbo.IntegradorReq r{hint} WHERE r.id=? AND r.titular=? AND {GRANTS}
+        AND ((r.tipo='CITO' AND ?=1) OR (r.tipo='ANATO' AND ?=1))""",key,u.no_usuario,u.no_usuario,u.no_usuario,int(bool(u.libera_cito)),int(bool(u.libera_anato))).fetchone()
+    if not row: raise HTTPException(404,'Requisição não localizada.')
+    return row
+
+def doclist(c,key):
+    return records(c.execute("""SELECT CONVERT(varchar(36),id) id,titulo,nome,mime,bytes,autor,criado,copiado,
+        CASE WHEN id_doc IS NOT NULL THEN 'Importado' WHEN erro IS NOT NULL THEN 'A tentar novamente' ELSE 'Aguardando importação' END situacao
+        FROM dbo.IntegradorReqDoc WHERE pedido=? ORDER BY criado,id""",key))
+
+def detail(c,row):
+    return dict(id=row.id,versao=row.versao,form=json.loads(row.dados),travada=bool(row.travada),importado=row.importado,
+                exame=row.exame,criado=row.criado,documentos=doclist(c,row.id))
+
+@router.get('/requisicoes/api/pedidos/{key}')
+def get(key:int,request:Request):
+    with transaction() as c: return detail(c,owned(c,identity(c,request),key))
+
+@router.get('/requisicoes/api/pedidos')
+def listing(request:Request,antes:int=9223372036854775807):
+    with transaction() as c:
+        u=identity(c,request)
+        return records(c.execute(f"""SELECT TOP(40) id,tipo,JSON_VALUE(dados,'$.nome') nome,criado,importado,exame FROM dbo.IntegradorReq r
+        WHERE titular=? AND id<? AND {GRANTS} AND ((tipo='CITO' AND ?=1) OR (tipo='ANATO' AND ?=1)) ORDER BY id DESC""",u.no_usuario,antes,u.no_usuario,u.no_usuario,int(bool(u.libera_cito)),int(bool(u.libera_anato))))
+
+@router.post('/requisicoes/api/pedidos')
+@router.put('/requisicoes/api/pedidos/{key}')
+def save(body:Form,request:Request,key:int|None=None):
+    with transaction() as c:
+        u=identity(c,request); opts=options(c,u)
+        if body.tipo not in opts['tipos'] or body.origem not in [i['id'] for i in opts['origens']] or body.procedencia not in opts['procedencias']:
+            raise HTTPException(403,'Tipo, origem ou procedência não liberados.')
+        if key is None:
+            key=c.execute("""INSERT dbo.IntegradorReq(titular,origem_pagto,procedencia,tipo,dados)
+                OUTPUT inserted.id VALUES(?,?,?,?,CAST(? AS nvarchar(max)))""",u.no_usuario,body.origem,body.procedencia,body.tipo,payload(body)).fetchval()
+        else:
+            row=owned(c,u,key,True)
+            if row.travada or row.versao!=body.versao: conflict('A requisição foi reservada ou alterada. Atualize antes de continuar.')
+            c.execute("""UPDATE dbo.IntegradorReq SET dados=CAST(? AS nvarchar(max)),tipo=?,origem_pagto=?,procedencia=?,versao=versao+1,
+                alterado=SYSUTCDATETIME(),paciente=NULL,conferido=NULL WHERE id=?""",payload(body),body.tipo,body.origem,body.procedencia,key)
+            if row.importado:
+                c.execute('UPDATE dbo.IntegradorPedido SET nome=?,paciente_conferido=NULL WHERE origem=? AND pedido=?',body.nome,row.origem,key)
+                c.execute('UPDATE dbo.IntegradorPedidoItem SET descricao=? WHERE origem=? AND pedido=?',body.material[:100],row.origem,key)
+        audit(c,key,'SALVAR',u.login,f'Revisão {body.versao+1}.')
+        return detail(c,owned(c,u,key))
+
+def origin(c):
+    ids=c.execute("SELECT id_origem_int FROM dbo.t_config_integracoes WHERE ativo=1 AND NOME_SISTEMA='MANUAL WEB'").fetchall()
+    if len(ids)!=1: conflict('Configure uma única origem ativa MANUAL WEB.')
+    return ids[0][0]
+
+def verify(c,source):
+    if origin(c)!=source: conflict('Selecione a origem de requisições online.')
+
+def receive(c,source,key,user):
+    verify(c,source);lock_source(c,source)
+    r=one(c.execute('SELECT * FROM dbo.IntegradorReq WITH(UPDLOCK,HOLDLOCK) WHERE id=?',key),'Requisição não encontrada.')
+    if r.importado:
+        if r.origem!=source: conflict('Requisição já recebida em outra origem.')
+        return
+    f=json.loads(r.dados)
+    c.execute("""INSERT dbo.IntegradorPedido(origem,pedido,atendimento,nome,recebido_utc,importado_por) VALUES(?,?,?,?,?,?)""",
+              source,key,key,f['nome'],r.criado,user)
+    c.execute('INSERT dbo.IntegradorPedidoItem(origem,pedido,codigo_pai,codigo,descricao,item_legado) VALUES(?,?,?,?,?,?)',
+              source,key,key,key,f['material'][:100],key)
+    c.execute('UPDATE dbo.IntegradorReq SET origem=?,importado=SYSUTCDATETIME() WHERE id=?',source,key)
+    audit(c,key,'IMPORTACAO',user)
+
+def patient_row(c,source,key):
+    verify(c,source);lock_source(c,source)
+    return one(c.execute('SELECT * FROM dbo.IntegradorReq WITH(UPDLOCK,HOLDLOCK) WHERE origem=? AND id=?',source,key),'Requisição não recebida.')
+
+def confirm(c,source,key,previous,patient,reason,user,checked=True):
+    r=patient_row(c,source,key);f=json.loads(r.dados)
+    if r.exame or (r.paciente or 0)!=previous or not checked and r.paciente!=patient:
+        conflict('A identificação mudou ou o exame já está reservado.')
+    row=one(c.execute("""SELECT CASE WHEN Nome_Paciente COLLATE Latin1_General_CI_AI=? AND CAST(Data_Nascimento AS date)=? THEN 1 ELSE 0 END
+        FROM dbo.T_Pacientes WHERE No_Paciente=? AND No_Paciente>0""",f['nome'],date.fromisoformat(f['nascimento']),patient),'Paciente não encontrado.')
+    if checked and not row[0] and not reason.strip(): conflict('Justifique a divergência de nome ou nascimento.')
+    c.execute('UPDATE dbo.IntegradorReq SET paciente=?,conferido=? WHERE id=?',patient,patient if checked else None,key)
+    audit(c,key,'CONFERENCIA' if checked else 'RETIRA CONFERENCIA',user,reason or None)
+
+def reserve(c,source,key,patient,unit,kind,user):
+    from .db import unit_ok
+    from .tasy_operacao import app_lock
+    from .numeracao import ALOCAR_E_CRIAR_FICHAS
+    r=patient_row(c,source,key);f=json.loads(r.dados)
+    if r.conferido!=patient or r.paciente!=patient or c.execute('SELECT 1 FROM dbo.IntegradorPedidoCancelado WHERE origem=? AND item=?',source,key).fetchone():
+        conflict('Confira o paciente e a situação desta requisição.')
+    if r.exame: return dict(item=str(key),exame=r.exame)
+    unit_ok(c,unit)
+    prefix=one(c.execute("""SELECT Prefixo_Codigo FROM dbo.T_Tipos_Exame WHERE No_Tipo_Exame=? AND Tipo_Geral=?
+        AND Prefixo_Codigo LIKE '[A-Z]'""",kind,int(r.tipo=='ANATO')),'Selecione um tipo de exame compatível com a requisição.')[0].strip()
+    yr=c.execute('SELECT YEAR(GETDATE())').fetchval();app_lock(c,f'IAP_ID_EXAME_{prefix}{yr%100:02}')
+    doctor=c.execute('SELECT CASE WHEN COUNT(*)=1 THEN MAX(No_Medico) END FROM dbo.T_Medicos WHERE No_Medico>0 AND Nome_Medico COLLATE Latin1_General_CI_AI=?',f['medico']).fetchval()
+    clinical='\n'.join(x for x in [f['material'],f['clinica'],*(f'{k}: {v}' for k,v in f['dados'].items() if v)] if x)
+    exam=c.execute("""DECLARE @pac int=?,@tipo int=?,@med int=?,@pag int=?,@proced nvarchar(255)=?,@unidade int=?,
+        @data datetime2=?,@clinica nvarchar(max)=?,@prefixo char(1)=?,@ano smallint=?,@restam int=1;
+        DECLARE @nums TABLE(exame nvarchar(9) PRIMARY KEY);
+        """+ALOCAR_E_CRIAR_FICHAS+"SELECT exame FROM @nums",patient,kind,doctor or 0,r.origem_pagto,r.procedencia,unit,date.fromisoformat(f['data']),clinical,prefix,yr).fetchval()
+    c.execute('UPDATE dbo.IntegradorReq SET exame=?,travada=1 WHERE id=?',exam,key)
+    event(c,source,key,exam,'RESERVA',unit,user)
+    return dict(item=str(key),exame=exam)

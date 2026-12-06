@@ -4,16 +4,26 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:${INTEGRACAO_PORT:-7140}:8080"
+    volumes: [req_temporarios:/var/lib/requisicoes]
     secrets: [sabin_token]
     environment: &ambiente
       Integracoes__PermitirOperacoesSalutem: ${Integracoes__PermitirOperacoesSalutem:-false}
       SABIN_TOKEN_FILE: /run/secrets/sabin_token
+      REQ_COL_USER: ${REQ_COL_USER:-}
+      REQ_COL_PASS: ${REQ_COL_PASS:-}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?origem HTTPS do IAP Web}
       MedicalPdf__BaseUrl: ${MedicalPdf__BaseUrl:-}
       IAP_INTERNAL_URL: ${IAP_INTERNAL_URL:-http://api:8080}
       INTEGRACAO_ODBC: ${INTEGRACAO_ODBC:-}
       SQLSERVER_CONNECTION_STRING: ${SQLSERVER_EXAMES2026_CONNECTION_STRING:-${SQLSERVER_CONNECTION_STRING:-}}
     networks: [iap, sabin]
+  documentos:
+    build: .
+    command: ["python", "-m", "integracao.req_docs"]
+    restart: unless-stopped
+    environment: *ambiente
+    volumes: [req_temporarios:/var/lib/requisicoes]
+    networks: [iap]
   sabin-simulador:
     build: .
     command: ["uvicorn", "integracao.sabin_simulador:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]
@@ -44,6 +54,7 @@ secrets:
     file: ${SABIN_TOKEN_PATH:-/opt/iap-web/staging/segredos-simulador-sabin/token}
 volumes:
   sabin_dados:
+  req_temporarios:
 networks:
   sabin:
   iap:

@@ -72,6 +72,8 @@ block=f"""{start}
     location /integracao/ {{
         proxy_pass http://127.0.0.1:{port}/;
         proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        client_max_body_size 101m;
         proxy_read_timeout 180s;
     }}
 {end}

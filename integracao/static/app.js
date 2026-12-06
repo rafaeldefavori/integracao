@@ -27,11 +27,12 @@ function received(r, remote=false) {
 const source = () => Number($('origem').value);
 const unit = () => Number($('unidade').value);
 const originState = () => state.context?.origens.find(o => o.id === source())?.situacao;
-const permission = name => Boolean(state.context?.permissoes[name]) && ['salutem','unimed','tasy','sabin'].includes(originState());
+const permission = name => Boolean(state.context?.permissoes[name]) && ['salutem','unimed','tasy','sabin','manual'].includes(originState());
 const isUnimed = () => ['unimed','unimed_inativa'].includes(originState());
 const isTasy = () => ['tasy','tasy_inativa'].includes(originState());
 const isSabin = () => ['sabin','sabin_inativa'].includes(originState());
-const groupedOrigin = () => isUnimed() || isTasy() || isSabin();
+const isManual = () => ['manual','manual_inativa'].includes(originState());
+const groupedOrigin = () => isUnimed() || isTasy() || isSabin() || isManual();
 const unimedOperator = () => originState()==='unimed' && Boolean(state.context?.permissoes.operar);
 let unimedCursors = [null];
 const statusNames = {sabin_inativa:'inativa',tasy_inativa:'inativa',unimed_inativa:'inativa',inativa:'inativa', outro:'outro sistema', historica:'histórico', indefinida:'sistema a identificar'};
@@ -200,7 +201,7 @@ async function load(page = 1) {
   $('linhas').replaceChildren(); $('pagina').textContent = '';
   const mv = isUnimed(), sepaco=isTasy();
   $('importar-tasy').hidden=!sepaco || !$('unidade').value || originState()!=='tasy' || !(state.context.permissoes.operar || state.context.permissoes.agendar);
-  const kinds=(sepaco || isSabin())?(state.context.tiposTasy||state.context.tipos):state.context.tipos;
+  const kinds=(sepaco || isSabin() || isManual())?(state.context.tiposTasy||state.context.tipos):state.context.tipos;
   options($('tipo'),kinds,'Selecione o tipo',Number($('tipo').value)||3);
   $('fila-salutem').classList.toggle('unimed-queue',groupedOrigin());
   $('sistema-atual').textContent=sepaco?'Tasy · Sepaco':mv?'MV · Unimed Piracicaba':'Salutem';
@@ -213,6 +214,12 @@ async function load(page = 1) {
   $('fila-sabin').hidden=!isSabin();
   $('controle-etiquetas').hidden=false;
   $('busca').placeholder='Paciente, pedido ou nº do exame';
+  $('manual-tools').hidden=!isManual();
+  if (isManual()) {
+    $('sistema-atual').textContent='Requisição online'; $('externo').hidden=true;
+    $('receber-manual').hidden=!permission('operar');
+    $('data-por').querySelector('[value="pedido"]').textContent='Data da requisição';
+  }
   if (isSabin()) {
     $('externo').hidden=true;
     $('sistema-atual').textContent='MV · Albert Sabin';
@@ -234,9 +241,9 @@ async function load(page = 1) {
   $('controle-etiquetas').setAttribute('aria-pressed',String(labels));
   const headers = labels ? ['Exame / Pedido','Paciente','Último PDF gerado','Impressão','Ações']
     : ['Paciente / Pedido','Procedimento / Médico','Dados clínicos','Conferência / Exame IAP','Ações'];
-  if ((mv || isSabin()) && labels) headers.splice(0,2,'Exame IAP','Código pai / Item');
-  else if (mv || isSabin()) headers.splice(0,4,'Código pai / Item','Procedimento / material','Situação','Exame IAP');
-  if (isSabin()) headers[labels?1:0]='Item do pedido';
+  if ((mv || isSabin() || isManual()) && labels) headers.splice(0,2,'Exame IAP','Código pai / Item');
+  else if (mv || isSabin() || isManual()) headers.splice(0,4,'Código pai / Item','Procedimento / material','Situação','Exame IAP');
+  if (isSabin() || isManual()) headers[labels?1:0]=isManual()?'Requisição':'Item do pedido';
   if (sepaco) {
     if (labels) headers[1]='Sequência';
     else headers.splice(0,4,'Sequência','Procedimento / Médico','Situação','Exame IAP');
@@ -287,7 +294,7 @@ async function load(page = 1) {
   $('vazio').hidden = Boolean(state.rows.length);
   renderRows(); controls();
 }
-const prescriptionPath = r => 'api/'+(isSabin()?'sabin':isTasy()?'tasy':'unimed')+'/'+source()+'/pedidos/'+r.pedido;
+const prescriptionPath = r => 'api/'+(isManual()?'manual':isSabin()?'sabin':isTasy()?'tasy':'unimed')+'/'+source()+'/pedidos/'+r.pedido;
 const orderName = r => (r.sequenciaId || r.tasy)?r.pedido+' · Seq. '+r.codigo:r.pedido ? r.pedido+' · Item '+r.codigoPai+'/'+r.codigo : r.item;
 
 async function loadUnimed(page,generation) {
@@ -399,7 +406,7 @@ async function sabinDetail(r) {
   }
   const raw=dom('details',null,'raw-order');raw.append(dom('summary','Dados completos recebidos'),dom('pre',JSON.stringify(p,null,2)));out.append(raw);
 }
-function completeOrder(r) { return isSabin()?sabinDetail(r):isTasy()?tasyDetail(r):unimedReceipt(r); }
+function completeOrder(r) { return isManual()?manualDetail(r.pedido):isSabin()?sabinDetail(r):isTasy()?tasyDetail(r):unimedReceipt(r); }
 
 function unimedSourceFields(out,d) {
   const shown=new Set();
@@ -535,7 +542,7 @@ function receiptHeader(r,canEdit) {
   line.append(dom('span',r.conferido?'Paciente conferido':identified(r)?'Paciente a conferir':'Paciente a identificar','tag '+(r.conferido?'ok':'warn')));
   const actions=dom('div',null,'receipt-actions');
   if (canEdit && !r.conferido && !inLabelQueue()) actions.append(button('Identificar paciente',()=>patient(r),'primary'));
-  if ((isTasy() || isSabin()) && canEdit && identified(r) && !inLabelQueue() && (!r.conferido || !r.exame))
+  if ((isTasy() || isSabin() || isManual()) && canEdit && identified(r) && !inLabelQueue() && (!r.conferido || !r.exame))
     actions.append(button(r.conferido?'Retirar conferência':'Confirmar conferência',()=>confer(r)));
   actions.append(button('Ver pedido completo',()=>completeOrder(r)));
   line.append(actions);
@@ -577,7 +584,7 @@ function orderRow(r) {
     check.disabled=!permission('operar');
     const exam=dom('td'); exam.append(dom('strong',r.exame));
     const patient=dom('td');
-    if (r.pedido) patient.textContent=(isTasy() || isSabin())?r.codigo:r.codigoPai+' / '+r.codigo;
+    if (r.pedido) patient.textContent=(isTasy() || isSabin() || isManual())?r.codigo:r.codigoPai+' / '+r.codigo;
     else {
       exam.append(dom('small','Pedido '+orderName(r)));
       patient.append(dom('strong',r.paciente||'Sem identificação',identified(r)?'identified-name':''));
@@ -629,18 +636,18 @@ function orderRow(r) {
       pdf.target = '_blank'; pdf.rel = 'noopener'; actions.append(pdf);
     } else if (r.envioEstado==='A_CONFIRMAR' && permission('cancelar')) {
       actions.append(button('Conferir entrega',()=>deliveryReview(r)));
-    } else if (r.laudoDisponivel && r.statusEnvio==null && permission('operar')) {
+    } else if (!isManual() && r.laudoDisponivel && r.statusEnvio==null && permission('operar')) {
       actions.append(button(r.envioEstado==='FALHA'?'Repetir simulação':'Simular envio',()=>deliveryDialog(r),'primary'));
     }
   }
   if (isTasy() && r.conferido && canConfirm(r)) actions.append(button(r.exame?'Ajustar quantidade':'Reservar exames',()=>batch([r])));
-  if ((isUnimed() || isSabin()) && r.conferido && !r.exame && canConfirm(r))
+  if ((isUnimed() || isSabin() || isManual()) && r.conferido && !r.exame && canConfirm(r))
     actions.append(button('Reservar exame',()=>batch([r])));
   if (canCancel(r)) actions.append(button(isUnimed()?'Cancelar item':'Cancelar pedido',()=>orderCancelDialog([r])));
   actions.append(button('Abrir',()=>details(r))); last.append(actions);
   if (r.pedido) {
     if (!r.exame) exam.textContent='—';
-    tr.append(td,dom('td',(isTasy() || isSabin())?r.codigo:r.codigoPai+' / '+r.codigo,'material-code'),procedure,status,exam,last);
+    tr.append(td,dom('td',(isTasy() || isSabin() || isManual())?r.codigo:r.codigoPai+' / '+r.codigo,'material-code'),procedure,status,exam,last);
   } else {
     const who=dom('td');
     who.append(dom('strong',r.paciente || 'Sem identificação',identified(r)?'identified-name':''),
@@ -790,7 +797,7 @@ async function details(r) {
       ['Material biológico',d.material_biologico],['Dados clínicos',d.observacao_pedido??r.clinica],['Nº do exame IAP',r.exame],
       ['ID IAP na origem',d.id_iap],['Importado na origem',d.importado]]);
   } else {
-    out.append(fields([[isSabin()?'Data do pedido':isTasy()?'Data da prescrição':'Recebimento na FastAPI',day(r.data)],['Importação no IAP',received(r,state.remote)],
+    out.append(fields([[(isManual() || isSabin())?'Data do pedido':isTasy()?'Data da prescrição':'Recebimento na FastAPI',day(r.data)],['Importação no IAP',received(r,state.remote)],
       ['Procedimento',r.procedimento],['Nascimento',day(r.nascimento)],['Nº do exame',r.exame]]),
       button('Ver pedido completo',()=>completeOrder(r)));
   }
@@ -1066,7 +1073,7 @@ function batch(rows=state.rows.filter(r=>state.selected.has(r.item))) {
       await api('api/salutem/'+source()+'/importar','POST',{itens:ids});
       state.remote=false; $('status').value='pendentes'; state.page=1; await finish('Pedidos importados para conferência.');
     }else{
-      const items=(isUnimed() || isSabin())?await api('api/'+(isSabin()?'sabin':'unimed')+'/'+source()+'/reservas','POST',{
+      const items=(isUnimed() || isSabin() || isManual())?await api('api/'+(isManual()?'manual':isSabin()?'sabin':'unimed')+'/'+source()+'/reservas','POST',{
         itens:rows.map(r=>({item:r.item,paciente:r.noPaciente})),unidade:unit(),tipo:Number($('tipo').value)})
         :await api('api/reservas','POST',{origem:source(),itens:ids,unidade:unit(),tipo:Number($('tipo').value)});
       $('status').value='reservados';state.page=1;await finish('Exames reservados: '+items.map(x=>x.exame).join(', '));
@@ -1510,3 +1517,35 @@ async function showImportItems(run,back,cursors=['0']) {
       page.proxima?()=>showImportItems(run,back,[...cursors,page.items.at(-1).item]):null));
 }
 $('agenda-importacao').onclick=()=>action(()=>showImports());
+
+async function manualInbox(antes) {
+  const base='api/manual/'+source(),rows=await api(base+'/receber'+(antes?'?antes='+antes:''));
+  const out=agendaList('Receber requisições online','Enviadas pelas clínicas');$('dialogo').classList.add('order-detail');
+  if(!rows.length)out.append(dom('p','Nenhuma requisição aguardando recebimento.'));
+  else out.append(agendaTable('Requisições disponíveis','import-table',['Requisição','Paciente','Tipo','Procedência','Ações'],rows.map(r=>{
+    const actions=dom('div',null,'row-actions');
+    actions.append(button('Visualizar',()=>manualDetail(r.id)),button('Receber',async()=>{
+      await api(base+'/receber/'+r.id,'POST',{});$('status').value='pendentes';await finish('Requisição '+r.id+' recebida. Confira o paciente na fila.');
+    },'primary'));
+    return [String(r.id),r.nome,r.tipo,r.procedencia,actions]
+  })));
+  if(rows.length===40)out.append(button('Mais antigas',()=>manualInbox(rows.at(-1).id)));
+}
+$('receber-manual').onclick=()=>action(()=>manualInbox());
+async function manualDetail(id) {
+  const base='api/manual/'+source()+'/pedidos/'+id,detail=await api(base+'/completo'),d=detail.form;
+  const out=agendaList('Requisição nº '+id,d.tipo==='CITO'?'Citologia oncótica':'Anatomopatológico');$('dialogo').classList.add('order-detail');
+  orderSection(out,'Identificação',[['Nome',d.nome],['Nascimento',day(d.nascimento)],['Sexo',d.sexo],['CPF',d.cpf],['Celular',d.celular],['E-mail',d.email],['Cidade',d.cidade],
+    ['Origem de pagamento',d.origem],['Procedência',d.procedencia],['Convênio',d.convenio],['Carteirinha',d.carteira]]);
+  orderSection(out,'Solicitação',[['Médico',d.medico],['CRM',d.crm],['Data',day(d.data)],['Material',d.material],['Relatório clínico',d.clinica],...Object.entries(d.dados)]);
+  out.append(dom('h3','Documentos complementares'));
+  if(!detail.documentos.length)out.append(dom('p','Nenhum documento anexado.'));
+  for(const doc of detail.documentos){
+    const line=dom('div',null,'section'),link=dom('a','Visualizar documento');
+    link.href=base+'/anexos/'+doc.id;link.target='_blank';link.rel='noopener';
+    line.append(dom('strong',doc.titulo),dom('small',doc.nome+' · '+doc.autor+' · '+importTime(doc.criado)+' · '+doc.situacao),link);out.append(line);
+  }
+  if(detail.exame && permission('operar') && detail.documentos.some(d=>!d.copiado))
+    out.append(button('Importar novos documentos',async()=>{await api(base+'/anexos/importar','POST',{});await finish('Documentos na fila de cópia para a pasta oficial.');}));
+  out.append(button('Atualizar',()=>manualDetail(id)));
+}
