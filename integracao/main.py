@@ -542,12 +542,15 @@ class Unlink(Binding):
 
 @app.post("/api/reservas")
 def reserve(body: Reserve, request: Request, user: User):
-    ready = iap_get("/api/integracoes/salutem/operacao", request.cookies["__Host-iap-session"])
-    if not ready.get("reservaPronta"):
-        raise HTTPException(409, "A reserva Salutem está desabilitada ou incompleta no IAP Web.")
     with transaction() as c:
         access(c,user,"operar")
         origin_ok(c,body.origem)
+        if not all(os.getenv(k,'false').lower() in ('1','true') for k in ('Integracoes__PermitirOperacoesSalutem','Integracoes__PermitirReservas')):
+            conflict('A reserva Salutem está desabilitada na configuração das integrações.')
+        importador.sql_fields(c)
+        if not c.execute("""SELECT 1 WHERE OBJECT_ID('dbo.Web_Integracao_AlocarFaixa','P') IS NOT NULL AND
+          HAS_PERMS_BY_NAME('dbo.Web_Integracao_ReservarSalutem','OBJECT','EXECUTE')=1 AND EXISTS(SELECT 1 FROM sys.parameters
+          WHERE object_id=OBJECT_ID('dbo.Web_Integracao_ReservarSalutem') AND name='@ItensXml')""").fetchone():conflict('Confira as procedures e permissões de reserva Salutem.')
         return operations.reserve(c,body.origem,body.itens,body.unidade,body.tipo,user)
 
 
@@ -1339,3 +1342,66 @@ def audit_list(user:User,busca:str=Query('',max_length=100),canal:Literal['Clín
         access(c,user,'agendar')
         rows=auditoria.pesquisar(c,busca,canal,resultado,inicio,fim,antes)
     return {'items':rows[:50],'mais':len(rows)>50}
+
+class SalutemItem(BaseModel):
+    integracaoId:Positive
+    idItemPedido:Item
+
+class SalutemConf(SalutemItem):
+    conferido:bool
+
+class SalutemPaciente(SalutemItem):
+    noPaciente:Positive
+    justificativa:str|None=Field(None,max_length=300)
+
+class SalutemNovo(SalutemItem):
+    nome:str=Field(min_length=3,max_length=80)
+    nascimento:date
+    sexo:Literal[1,2]
+    cpf:str|None=Field(None,max_length=20)
+    celular:str|None=Field(None,max_length=20)
+    justificativa:str|None=Field(None,max_length=300)
+
+def salutem_write(c,user,body):
+    access(c,user,'operar');origin_ok(c,body.integracaoId)
+    if os.getenv('Integracoes__PermitirOperacoesSalutem','false').lower() not in ('1','true'):conflict('Operações Salutem desabilitadas.')
+    lock_source(c,body.integracaoId)
+
+@app.put('/api/integracoes/salutem/conferir')
+def salutem_confirm(body:SalutemConf,user:User):
+    with transaction() as c:
+        salutem_write(c,user,body)
+        if not c.execute("""UPDATE dbo.t_pedidos_ame2 SET iap_conferido=?,iap_data_conf=CASE WHEN ?=1 THEN SYSDATETIME() END,
+          iap_resp_conferencia=CASE WHEN ?=1 THEN ? END WHERE id_origem_int=? AND id_item_pedido=? AND ISNULL(iap_entregue,0)=0
+          AND iap_status IS NULL AND NULLIF(LTRIM(RTRIM(iap_id_exame)),'') IS NULL;SELECT @@ROWCOUNT""",
+          body.conferido,int(body.conferido),int(body.conferido),user,body.integracaoId,body.idItemPedido).fetchval():conflict('Pedido indisponível para conferência.')
+    return {'conferido':body.conferido}
+
+@app.post('/api/integracoes/salutem/pacientes/associar')
+def salutem_associar(body:SalutemPaciente,user:User):
+    with transaction() as c:
+        salutem_write(c,user,body)
+        no=c.execute('EXEC dbo.Web_Salutem_AssociarPaciente @IntegracaoId=?,@IdItemPedido=?,@Usuario=?,@NoPaciente=?,@Justificativa=?',
+                body.integracaoId,body.idItemPedido,user,body.noPaciente,body.justificativa).fetchval()
+    return {'noPaciente':no}
+
+@app.post('/api/integracoes/salutem/pacientes/cadastrar')
+def salutem_cadastrar(body:SalutemNovo,user:User):
+    with transaction() as c:
+        salutem_write(c,user,body)
+        if not date(1900,1,1)<=body.nascimento<=date.today():conflict('Nascimento inválido.')
+        no=c.execute('EXEC dbo.Web_Salutem_CadastrarPaciente @IntegracaoId=?,@IdItemPedido=?,@Usuario=?,@Nome=?,@Nascimento=?,@Sexo=?,@CPF=?,@Celular=?,@Justificativa=?',
+                body.integracaoId,body.idItemPedido,user,body.nome.strip().title(),body.nascimento,body.sexo,body.cpf,body.celular,body.justificativa).fetchval()
+    return {'noPaciente':no}
+
+@app.get('/api/integracoes/salutem/pedidos')
+def salutem_externos(integracaoId:Positive,user:User,busca:str=Query('',max_length=100),pagina:int=Query(1,ge=1,le=1000000)):
+    with transaction() as c:
+        access(c,user);origin_ok(c,integracaoId)
+        ids=[r[0] for r in c.execute('SELECT id_item_pedido FROM dbo.t_pedidos_ame2 WHERE id_origem_int=?',integracaoId)]
+    with importador.salutem_source(integracaoId,leitura=True) as (pg,cols):
+        clause=" AND (strpos(lower(nm_paciente),lower(%s))>0 OR CAST(id_item_pedido AS text)=%s)" if busca.strip() else ""
+        rows=pg.execute("SELECT "+",".join(cols)+" FROM public.vw_patologia WHERE "+importador.PENDING+
+          " AND id_item_pedido<>ALL(%s::bigint[])"+clause+" ORDER BY id_item_pedido DESC LIMIT 41 OFFSET %s",
+          (ids,*([busca.strip()]*2 if clause else []),(pagina-1)*40)).fetchall()
+    return {'items':[dict(zip(cols,row)) for row in rows[:40]],'proxima':len(rows)>40}

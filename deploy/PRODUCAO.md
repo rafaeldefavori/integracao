@@ -12,3 +12,5 @@ O serviço escuta em 127.0.0.1:7142. O portal da clínica fica em /integracao/re
 5. Verifique com contas de teste a busca por requisição e exame, a cópia de anexos e o log. Nenhum link ou rota de laudo é publicado no portal da clínica. Os anexos enviados pela própria clínica continuam disponíveis para os usuários autorizados.
 
 A implantação inicia a aplicação e o importador de documentos. O simulador Sabin e os agendadores de consulta e envio hospitalar ficam desligados neste perfil inicial. Preserve o volume de documentos e mantenha backup do SQL e dos arquivos.
+
+A consulta ao PostgreSQL, a conferência, a identificação do paciente e a reserva Salutem são atendidas pela própria aplicação. Para habilitar gravações Salutem, configure Integracoes__PermitirOperacoesSalutem=true. A reserva também requer Integracoes__PermitirReservas=true e as procedures legadas de reserva e identificação instaladas. Essas opções não habilitam envio de laudo.

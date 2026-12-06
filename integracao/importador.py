@@ -182,9 +182,9 @@ def import_unimed(run,cfg):
 
 
 @contextmanager
-def salutem_source(origin):
+def salutem_source(origin,leitura=False):
     import psycopg
-    if os.getenv("Integracoes__PermitirOperacoesSalutem","false").lower() not in ("true","1"):
+    if not leitura and os.getenv("Integracoes__PermitirOperacoesSalutem","false").lower() not in ("true","1"):
         raise ImportProblem("Importação desabilitada na configuração de homologação do IAP Web.")
     with transaction() as c:
         origin_ok(c,origin)

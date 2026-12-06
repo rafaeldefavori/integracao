@@ -8,6 +8,7 @@ services:
     secrets: [sabin_token]
     environment: &ambiente
       Integracoes__PermitirOperacoesSalutem: ${Integracoes__PermitirOperacoesSalutem:-false}
+      Integracoes__PermitirReservas: ${Integracoes__PermitirReservas:-false}
       SABIN_TOKEN_FILE: /run/secrets/sabin_token
       REQ_COL_USER: ${REQ_COL_USER:-}
       REQ_COL_PASS: ${REQ_COL_PASS:-}

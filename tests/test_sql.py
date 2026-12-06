@@ -1221,7 +1221,7 @@ class SQLTests(unittest.TestCase):
     def test_portal_autenticacao_independente(self):
         from fastapi.testclient import TestClient
         with transaction() as c:
-            c.execute("ALTER TABLE dbo.T_Usuarios ADD Nome_Usuario nvarchar(60),Senha_Usuario nvarchar(60)")
+            c.execute("ALTER TABLE dbo.T_Usuarios ADD Nome_Usuario nvarchar(60)")
             c.execute("UPDATE dbo.T_Usuarios SET Nome_Usuario='Operador',Senha_Usuario='Amostra' WHERE Id_Usuario='operador'")
         base='https://portal.test'
         with patch.dict(os.environ,PUBLIC_ORIGIN=base,INTEGRACAO_ISOLADA='1'),TestClient(main.app,base_url=base,headers={'Origin':base}) as app:
@@ -1229,6 +1229,11 @@ class SQLTests(unittest.TestCase):
             self.assertEqual(app.post('/api/acesso/login',json={'user':'operador','password':'Amostra'}).status_code,200)
             self.assertTrue(app.get('/api/acesso/me').json()['authenticated'])
             self.assertEqual(app.get('/api/contexto').status_code,200)
+            self.prepare(794)
+            with patch.dict(os.environ,Integracoes__PermitirOperacoesSalutem='true',Integracoes__PermitirReservas='true'),patch.object(main,'iap_get',side_effect=AssertionError('Dependência do IAP Web')):
+                self.assertEqual(app.put('/api/integracoes/salutem/conferir',json=dict(integracaoId=7,idItemPedido=794,conferido=True)).status_code,200)
+                reserve=app.post('/api/reservas',json=dict(origem=7,itens=[794],unidade=1,tipo=3))
+                self.assertEqual(reserve.status_code,200,reserve.text)
             self.assertEqual(app.get('/api/auditoria',params={'busca':'operador'}).status_code,200)
             self.assertEqual(app.post('/api/acesso/logout').status_code,200)
             self.assertEqual(app.get('/api/contexto').status_code,401)

@@ -1,6 +1,6 @@
 import {visualizar} from './visualizador.js';
 const $ = id => document.getElementById(id);
-const service = '/api/integracoes/salutem/';
+const service = 'api/integracoes/salutem/';
 const state = {context: null, remote: false, page: 1, next: false, rows: [], selected: new Set(), generation: 0, saving: false};
 const dom = (tag, value, cls) => {
   const el = document.createElement(tag);
@@ -83,10 +83,7 @@ async function api(url, method = 'GET', payload, official = false) {
   const headers = {};
   if (method !== 'GET') {
     headers['Content-Type'] = 'application/json';
-    if (official && !url.startsWith("api/acesso/")) {
-      csrfToken ??= (await api('/api/auth/csrf')).token;
-      headers['X-CSRF-TOKEN'] = csrfToken;
-    }
+
   }
   const r = await fetch(url, {method, headers, credentials: 'same-origin', cache: 'no-store',
     body: payload == null ? undefined : JSON.stringify(payload)});
