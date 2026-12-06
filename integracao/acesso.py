@@ -38,12 +38,17 @@ def login(body:Login,request:Request,response:Response):
         c.execute('INSERT dbo.IntegradorReqLogin(chave,ip) VALUES(?,?)',key,ip[:64])
         u=c.execute('SELECT Id_Usuario,Senha_Usuario,trocar_senha FROM dbo.T_Usuarios WHERE Id_Usuario=? AND ativo=1',user).fetchone()
         ok=u and u[1] and hmac.compare_digest(digest(u[1]),digest(body.password))
-        if ok and u[2]:raise HTTPException(403,'Solicite a troca da senha ao administrador.')
-        if ok:
-            access(c,u[0]);reqtoken=secrets.token_hex(32)
+        expired=bool(ok and u[2]);denied=False
+        if ok and not expired:
+            try:access(c,u[0])
+            except HTTPException:denied=True
+        if ok and not expired and not denied:
+            reqtoken=secrets.token_hex(32)
             c.execute('DELETE dbo.IntegradorSessao WHERE token=?',digest(request.cookies.get(COOKIE,'')))
             c.execute('INSERT dbo.IntegradorSessao VALUES(?,?,DATEADD(hour,8,SYSUTCDATETIME()))',digest(reqtoken),u[0])
             c.execute('DELETE dbo.IntegradorReqLogin WHERE chave=? AND ip=?',key,ip[:64])
+    if expired:raise HTTPException(403,'Solicite a troca da senha ao administrador.')
+    if denied:raise HTTPException(403,'Acesso às integrações não autorizado.')
     if not ok:raise HTTPException(401,'Usuário ou senha inválidos.')
     response.set_cookie(COOKIE,reqtoken,secure=True,httponly=True,samesite='strict',max_age=28800,path='/')
     return {'authenticated':True}

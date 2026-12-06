@@ -11,7 +11,8 @@ def exercise(page,base):
             session['login']=True;data={}
         elif not session['login']:return route.fulfill(status=401,json={'detail':'Entre com sua conta do Laudo Online.'})
         elif p=='contexto':data=dict(usuario='Clínica fictícia',tipos=['CITO','ANATO'],origens=[dict(id=17,nome='Origem A')],procedencias=['Procedência A'])
-        elif p=='pedidos' and req.method=='GET': data=[]
+        elif p=='pedidos' and req.method=='GET':
+            data=[] if not session['row'] else [dict(id=123,numero=123,nome='Paciente fictícia',tipo='CITO',criado='2026-12-06T10:00:00',materiais=[dict(seq=1,exame='C2600001',situacao='Com saída',saida='2026-12-06')])]
         elif p=='pedidos' and req.method=='POST':
             f=req.post_data_json
             assert (f['origem'],f['tipo'],f['procedencia'])==(17,'CITO','Procedência A')
@@ -30,7 +31,7 @@ def exercise(page,base):
     page.goto(base+'/requisicoes/')
     page.get_by_label('Usuário',exact=True).fill('clinica');page.get_by_label('Senha',exact=True).fill('teste');page.get_by_role('button',name='Entrar',exact=True).click()
     page.get_by_role('button',name='Nova requisição').click()
-    page.locator('select[name=tipo]').select_option('ANATO')
+    page.locator('#form select[name=tipo]').select_option('ANATO')
     page.get_by_label('Frasco 01',exact=True).fill('Material proximal')
     page.get_by_role('button',name='Adicionar frasco').click()
     page.get_by_label('Frasco 02',exact=True).fill('Material distal')
@@ -38,7 +39,7 @@ def exercise(page,base):
     page.locator('#frascos .frasco').last.get_by_role('button',name='Remover').click()
     expect(page.locator('#frascos .frasco')).to_have_count(1)
     for field,v in [('tipo','CITO'),('origem','17'),('procedencia','Procedência A'),('sexo','F')]:
-        page.locator(f'select[name="{field}"]').select_option(v)
+        page.locator(f'#form select[name="{field}"]').select_option(v)
     for field,v in [('nome','Paciente fictícia'),('nascimento','1980-02-03'),('medico','Médico fictício'),('material','Colo')]:
         page.locator(f'[name="{field}"]').fill(v)
     page.get_by_label('HPV de alto risco').check()
@@ -50,3 +51,10 @@ def exercise(page,base):
     page.get_by_role('link',name='Visualizar',exact=True).click()
     expect(page.locator('dialog.visualizador img')).to_be_visible()
     page.get_by_role('button',name='Fechar',exact=True).click()
+
+    page.get_by_role('button',name='Minhas requisições').click()
+    page.locator('#filtros [name=busca]').fill('C2600001')
+    with page.expect_response(lambda r:'busca=C2600001' in r.url):
+        page.locator('#filtros').get_by_role('button',name='Pesquisar').click()
+    expect(page.locator('#pedidos')).to_contain_text('C2600001 · Com saída · Saída 06/12/2026')
+    expect(page.locator('#pedidos a')).to_have_count(0)
