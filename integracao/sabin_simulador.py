@@ -120,7 +120,7 @@ def database():
 def new_batch():
     with database() as db:
         batch = seed(db)
-    return response('Dois pedidos fictícios criados.',dict(lote=batch,pedidos=2,exames=3))
+    return response('Dois pedidos fictícios criados.',dict(lote=batch,pedidos=2,exames=3,codigosPedidos=[7000000+batch*10+i for i in range(2)]))
 
 
 @app.get(PREFIX+'/pedidos-pendentes')

@@ -55,7 +55,7 @@ def reserve(c, origin, items, unit, kind, user):
 
 def order_for_update(c, origin, item, mv=False):
     lock_source(c, origin)
-    table=queue_table("tasy" if mv=="tasy" else "unimed" if mv else "salutem")
+    table=queue_table(mv)
     return one(c.execute(f"""SELECT NULLIF(LTRIM(RTRIM(iap_id_exame)),''),
         ISNULL(iap_entregue,0),iap_status,iap_data_entrega
         FROM {table} WITH (UPDLOCK,HOLDLOCK)
@@ -102,6 +102,7 @@ def guard_clinical(c, exam):
     # Bloqueia outras associações e material/laudos já em andamento; não remove trabalho clínico.
     blockers = [
         ("dbo.T_Tasy_Exames_Vinculo", "ID_EXAME", "Há um vínculo Tasy."),
+        ("dbo.IntegradorSabinItem","exame_iap","Há um vínculo Albert Sabin."),
         ("dbo.T_Unimed_Exames_Vinculo", "IdExame", "Há um vínculo Unimed."),
         ("dbo.T_Blocos", "ID_EXAME", "Há blocos cadastrados."),
         ("dbo.t_documentos", "id_exame", "Há documentos anexados."),
@@ -151,7 +152,7 @@ def validate_reserved(c, *, reset_doctor=False):
 
 
 def association_order(c,origin,item,patient,mv):
-    table=queue_table("unimed" if mv else "salutem")
+    table=queue_table(mv)
     row=one(c.execute(f"""SELECT p.iap_id_exame AS exame,p.iap_entregue,p.iap_status,p.iap_data_entrega,
         p.iap_conferido AS conferido,COALESCE(v.NoPaciente,CASE WHEN ident.total=1 THEN ident.NoPaciente END) AS paciente,
         CONVERT(nvarchar(max),p.observacao_pedido) AS clinica,p.exame AS procedimento,p.nm_medico AS medico
@@ -184,6 +185,7 @@ def available_exams(c,patient,search,before=None,exact=False):
             ("T_Arq_Exames","Id_Exame","O exame está arquivado."),
             ("t_pedidos_ame2","iap_id_exame","O exame já está vinculado a um pedido Salutem."),
             ("T_Tasy_Exames_Vinculo","Id_Exame","O exame já está vinculado a uma prescrição Tasy."),
+            ("IntegradorSabinItem","exame_iap","O exame já está vinculado ao Albert Sabin."),
             ("T_Unimed_Exames_Vinculo","IdExame","O exame já está vinculado a um material Unimed."),
             ("IntegradorExameAssociado","exame","O exame já está associado a outro item.")):
         checks.append(f"WHEN EXISTS(SELECT 1 FROM dbo.{table} l WHERE l.{col}=e.Id_Exame) THEN N'{reason}'")
@@ -279,7 +281,9 @@ def associate(c,origin,item,exam,patient,reserved,unit,user,mv):
     else:
         c.execute("""INSERT dbo.IntegradorExameAssociado(origem,item,exame,paciente,reservado) VALUES(?,?,?,?,0)""",
                   origin,item,exam,patient)
-    if mv:
+    if mv=="sabin":
+        c.execute("UPDATE dbo.IntegradorSabinItem SET exame_iap=? WHERE origem=? AND item=? AND exame_iap IS NULL",exam,origin,item)
+    elif mv:
         c.execute("INSERT dbo.T_Unimed_Exames_Vinculo(IdExame,IdItem,Usuario) VALUES(?,?,?)",exam,item,user)
     else:
         c.execute("UPDATE dbo.t_pedidos_ame2 SET iap_id_exame=? WHERE id_origem_int=? AND id_item_pedido=?",exam,origin,item)
@@ -290,7 +294,9 @@ def detach_existing(c,origin,item,exam,reason,user,mv,association):
     if c.execute("""SELECT 1 FROM dbo.IntegradorEnvioSalutem WHERE origem=? AND item=? AND exame=?
         AND estado IN ('ENVIADO','A_CONFIRMAR')""",origin,item,exam).fetchone():
         conflict("Confira a entrega do laudo antes de desassociar.")
-    if mv is True:
+    if mv=="sabin":
+        c.execute("UPDATE dbo.IntegradorSabinItem SET exame_iap=NULL WHERE origem=? AND item=? AND exame_iap=?",origin,item,exam)
+    elif mv is True:
         c.execute("DELETE dbo.T_Unimed_Exames_Vinculo WHERE IdItem=? AND IdExame=?",item,exam)
     elif not mv:
         c.execute("""UPDATE dbo.t_pedidos_ame2 SET iap_id_exame=NULL,iap_conferido=0,iap_resp_conferencia=NULL,
@@ -344,7 +350,7 @@ def unlink(c, origin, item, exam, reason, user, mv=False):
         return detach_existing(c,origin,item,exam,reason,user,mv,association)
     active_exam(c, exam)
     if mv:
-        proof=c.execute("""SELECT 1 FROM dbo.IntegradorFilaUnimed p
+        proof=c.execute(f"""SELECT 1 FROM {queue_table(mv)} p
             JOIN dbo.T_Exames e ON e.Id_Exame=p.iap_id_exame AND e.No_Paciente=p.vinculo
             JOIN dbo.T_Exames_Anato a ON a.Id_Exame=e.Id_Exame
             WHERE p.id_origem_int=? AND p.id_item_pedido=? AND p.iap_id_exame=? AND p.vinculo>0
@@ -352,7 +358,13 @@ def unlink(c, origin, item, exam, reason, user, mv=False):
                 AND ev.item=p.id_item_pedido AND ev.exame=e.Id_Exame AND ev.operacao='RESERVA')
               AND NOT EXISTS(SELECT 1 FROM dbo.t_pedidos_ame2 WITH(UPDLOCK,HOLDLOCK) WHERE iap_id_exame=e.Id_Exame)""",
                         origin,item,exam).fetchone()
-        if proof:
+        if proof and mv=="sabin":
+            if not c.execute("""SELECT 1 FROM dbo.IntegradorFilaSabin f JOIN dbo.T_Exames_Anato a ON a.Id_Exame=f.iap_id_exame
+                WHERE f.id_origem_int=? AND f.id_item_pedido=? AND ISNULL(CONVERT(nvarchar(max),a.Dados_Clinicos),N'')=
+                      ISNULL(f.observacao_pedido,N'')""",origin,item).fetchone():
+                conflict("Os dados clínicos foram alterados. Confira antes de desassociar.")
+            c.execute("UPDATE dbo.IntegradorSabinItem SET exame_iap=NULL WHERE origem=? AND item=? AND exame_iap=?",origin,item,exam)
+        elif proof:
             # A transação restaura o vínculo se qualquer verificação clínica falhar.
             c.execute("DELETE dbo.T_Unimed_Exames_Vinculo WHERE IdItem=? AND IdExame=?",item,exam)
     else:
@@ -394,7 +406,7 @@ def unlink(c, origin, item, exam, reason, user, mv=False):
 
 
 def cancel_orders(c, origin, expected, reason, user, mv=False):
-    table=queue_table("unimed" if mv else "salutem")
+    table=queue_table(mv)
     lock_source(c, origin)
     slots = ",".join("?" for _ in expected)
     rows = c.execute(f"""SELECT p.id_item_pedido,NULLIF(LTRIM(RTRIM(p.iap_id_exame)),'') AS exame,

@@ -38,11 +38,17 @@ def run():
     base=dict(paciente='Paciente Tasy Fictício',pedido='5500',codigo='1',codigoPai='4',sequenciaId='4',conferido=True,vinculo=13,noPaciente=13,correspondencias=1,totalExames=2)
     data={'items':[dict(base,item='13',exame='B2688881'),dict(base,item='15',exame='B2688882'),
                    dict(base,item='10',codigo='2',sequenciaId='5',totalExames=0,exame=None)],'proxima':False}
-   elif path=='/api/sabin/97/pedidos':
-    item=dict(item='777',pedido=dict(codigoPedido=77,dataPedido='2026-12-05',paciente=dict(nome='Paciente Simulado'),
-              atendimento=dict(codigoAtendimento=33)),exame=dict(accessionNumber='777',descricaoExame='Anatomopatológico',
-              siglaModalidade='AP'),importadoEm='2026-12-05T15:00:00',sincronizado=True,laudoRecebido=session.get('sabin_pdf',False))
-    data=dict(items=[item] if session.get('sabin_import') else [],proxima=False)
+   elif path=='/api/pedidos' and q.get('origem')==['97']:
+    assert q.get('agrupar')==['true']
+    base=dict(pedido='77',codigoPai='77',paciente='Paciente Simulado',atendimento='33',procedimento='Teste Sabin',
+              nascimento='1980-01-02',data='2026-12-05',importadoEm='2026-12-05T15:00:00',conferido=True,vinculo=13,noPaciente=13,correspondencias=1)
+    data=dict(items=[dict(base,item=i,codigo=i) for i in ['777','778']] if session.get('sabin_import') else [],proxima=False)
+   elif path=='/api/sabin/97/pedidos/77/completo':
+    data=dict(pedido=dict(codigoPedido=77,observacao='Texto longo '+('x'*3000),exames=[dict(descricaoExame='Anatomopatológico',siglaModalidade='AP'),
+                   dict(descricaoExame='Citologia',siglaModalidade='CITO')]),amostraLocal=False,
+              itens=[dict(item=i,sincronizado=True,testeAceito=session.get('sabin_pdf',False)) for i in ['777','778']])
+   elif path=='/api/sabin/97/itens/777/laudo-teste/recusa':
+    data=dict(status='RECUSA_SIMULADA',mensagem='Recusa esperada confirmada (HTTP 422).')
    elif path=='/api/sabin/97/importar':
     session['sabin_import']=True;data=dict(importados=1,sincronizados=1,restantes=0)
    elif path=='/api/sabin/97/itens/777/laudo-teste/aceite':
@@ -606,11 +612,19 @@ def run():
   page.select_option('#origem','97')
   sim=page.locator('#fila-sabin')
   sim.get_by_role('button',name='Importar pendentes').click()
-  expect(sim).to_contain_text('Paciente Simulado')
-  sim.get_by_role('button',name='Enviar PDF de teste').click()
-  expect(sim).to_contain_text('Laudo de teste recebido')
-  sim.get_by_role('button',name='Abrir').click()
-  expect(dialog).to_contain_text('Simulador retornou LAUDO_RECEBIDO.')
+  expect(grid.get_by_text('Paciente Simulado',exact=True)).to_have_count(1)
+  expect(grid.get_by_role('button',name='Reservar exame',exact=True)).to_have_count(2)
+  expect(page.locator('#controle-etiquetas')).to_be_visible()
+  grid.get_by_role('button',name='Ver pedido completo').click()
+  dlgbutton('Testar recusa').first.click()
+  expect(dialog.get_by_role('status')).to_contain_text('Recusa esperada confirmada')
+  dlgbutton('Enviar PDF de teste').first.click()
+  expect(dialog.get_by_role('status')).to_contain_text('PDF de teste recebido')
+  page.set_viewport_size(dict(width=390,height=640))
+  dialog.locator('summary').click()
+  assert dialog.evaluate('e=>e.getBoundingClientRect().bottom<=innerHeight && e.getBoundingClientRect().right<=innerWidth')
+  assert dialog.locator('#conteudo').evaluate('e=>{e.scrollTop=e.scrollHeight;return e.scrollTop>0 && e.scrollWidth<=e.clientWidth+1}')
+  expect(dialog.get_by_role('button',name='Fechar')).to_be_in_viewport()
   page.locator('#fechar').click()
   page.select_option('#origem','7')
   expect(sim).to_be_hidden()

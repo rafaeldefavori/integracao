@@ -29,12 +29,13 @@ def enqueue_due(c,now):
 def prepare(c,run):
     try:
         access(c,run.responsavel,"agendar")
-        situation=origin_ok(c,run.origem,unimed=True,tasy=True)
+        situation=origin_ok(c,run.origem,unimed=True,tasy=True,sabin=True)
     except HTTPException as error:
         c.execute("UPDATE dbo.IntegradorAgendaExecucao SET erro=?,encerrada=SYSUTCDATETIME() WHERE id=?",
                   error.detail,run.id)
         return
-    mv="tasy" if situation=="tasy" else situation=="unimed"
+    from .db import mode
+    mv=mode(situation)
     ready=laudos.ready_to_send(mv)
     if situation=="tasy" and getattr(run,"tasy_modo","unitario")=="concatenado":
         ready+=" AND (SELECT COUNT(*) FROM dbo.IntegradorFilaTasy g WHERE g.id_origem_int=p.id_origem_int AND g.sequencia_id=p.sequencia_id)="+(
@@ -81,7 +82,7 @@ def tick(now=None):
         try:
             if run.tasy_modo=="concatenado":
                 with transaction() as c:
-                    sepaco=origin_ok(c,run.origem,unimed=True,tasy=True)=="tasy"
+                    sepaco=origin_ok(c,run.origem,unimed=True,tasy=True,sabin=True)=="tasy"
                 if sepaco:
                     laudos.simulate_tasy_group(body,run.responsavel,run=run.id)
                     return True

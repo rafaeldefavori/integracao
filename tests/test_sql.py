@@ -1329,18 +1329,68 @@ class SQLTests(unittest.TestCase):
                 self.assertEqual(sabin.import_pending(gateway,297,'operador'),dict(importados=0,sincronizados=3,restantes=0))
                 self.assertEqual(sabin.import_pending(gateway,297,'operador')['sincronizados'],0)
                 with patch.object(sabin,'simulator_client',return_value=TestClient(sabin_simulador.app,headers={'Authorization':'Bearer ficticio'})):
-                    with self.assertRaises(HTTPException) as err:
-                        main.sabin_report(297,int(rows[0]['item']),'recusa','operador')
-                    self.assertEqual(err.exception.status_code,422)
+                    self.assertEqual(main.sabin_report(297,int(rows[0]['item']),'recusa','operador')['status'],'RECUSA_SIMULADA')
                 item=int(rows[0]['item'])
                 self.assertEqual(sabin.send_sample(gateway,297,item,'operador',False)['status'],'LAUDO_RECEBIDO')
                 self.assertEqual(sabin.send_sample(gateway,297,item,'operador',False)['status'],'LAUDO_RECEBIDO')
                 self.assertTrue(main.sabin_orders(297,'operador',1,str(item))['items'][0]['laudoRecebido'])
                 history=main.sabin_history(297,item,'operador')
-                self.assertTrue(any(r['operacao']=='LAUDO_TESTE' and not r['sucesso'] for r in history))
+                self.assertTrue(any(r['operacao']=='TESTE_RECUSA' and r['sucesso'] for r in history))
                 self.assertTrue(all(r['usuario']=='operador' for r in history))
                 with self.assertRaises(HTTPException):
                     main.sabin_orders(7,'operador',1,'')
+                with patch.object(sabin,'call',side_effect=sabin.ConnectBitError(422,'Outro campo',[{'campo':'codigoExame'}])), self.assertRaises(sabin.ConnectBitError):
+                    sabin.send_sample(gateway,297,item,'operador',True)
+                self.exercise_sabin_clinical(gateway)
+
+    def exercise_sabin_clinical(self,gateway):
+        from integracao import sabin,sabin_operacao,labels
+        origin=297
+        def queue(status='todos',search=''):
+            return main.orders('operador',origin,status,search,1,None,None,None,'importacao',True)['items']
+        with transaction() as c:
+            c.execute("INSERT dbo.T_Pacientes(Nome_Paciente,Data_Nascimento,Sexo) VALUES(N'Pessoa Sabin Homologada','19830405',2),(N'Pessoa Sabin Teste','19840506',1)")
+            batch=sabin_operacao.batch(c,gateway,origin,True)
+        self.assertEqual(batch['pacientesLocais'],2)
+        self.assertEqual(sabin.import_pending(gateway,origin,'operador')['importados'],3)
+        self.assertEqual(sabin.import_pending(gateway,origin,'operador')['importados'],0)
+        key=batch['codigosPedidos'][0]
+        rows=queue('pendentes',str(key))
+        self.assertEqual(len(rows),2)
+        self.assertFalse(rows[0]['conferido'])
+        self.assertTrue(main.sabin_detail(origin,key,'operador')['amostraLocal'])
+        self.assertNotEqual(main.sabin_detail(origin,key,'operador')['pedido']['paciente']['nome'],rows[0]['paciente'])
+        patient=rows[0]['noPaciente']
+        self.assertGreater(patient,0)
+        self.assertEqual(main.sabin_candidates(origin,key,'operador',rows[0]['paciente'])['candidatos'][0]['noPaciente'],patient)
+        body=main.UnimedBatch(itens=[dict(item=r['item'],paciente=patient) for r in rows],unidade=1,tipo=3)
+        with self.assertRaises(HTTPException):
+            main.sabin_reserve(origin,body,'operador')
+        main.sabin_conference(origin,key,'conferir',main.UnimedPatient(anterior=0,paciente=patient),'operador')
+        self.assertTrue(all(r['conferido'] for r in queue('pendentes',str(key))))
+        reserved=main.sabin_reserve(origin,body,'operador')
+        self.assertEqual(len({r['exame'] for r in reserved}),2)
+        self.assertEqual(main.sabin_reserve(origin,body,'operador'),reserved)
+        self.assertEqual(len(queue('etiquetas_pendentes',str(key))),2)
+        layout=labels.Layout(modelo='zebra',esquerda=0,topo=0,intervalo_x=0,intervalo_y=0,posicao=1)
+        def print_labels(reason=None):
+            pdf=main.label_run(main.LabelRun(origem=origin,pedidos=[dict(origem=origin,**r) for r in reserved],layout=layout,motivo=reason),'operador')
+            self.assertTrue(pdf.body.startswith(b'%PDF-'))
+            main.confirm_labels(main.Confirmation(origem=origin,lote=pdf.headers['x-lote']),'operador')
+        print_labels()
+        self.assertEqual(len(queue('etiquetas_impressas',str(key))),2)
+        with self.assertRaises(HTTPException): print_labels()
+        print_labels('Etiqueta ilegível')
+        for r in reserved:
+            self.assertTrue(any(ev['motivo']=='Etiqueta ilegível' and ev['usuario']=='operador' for ev in main.history('operador',origin,int(r['item']))))
+        with self.assertRaises(HTTPException):
+            main.sabin_conference(origin,key,'retirar-conferencia',main.UnimedPatient(anterior=patient,paciente=patient),'operador')
+        first=reserved[0]
+        with transaction() as c:
+            main.operations.unlink(c,origin,int(first['item']),first['exame'],'Teste de desassociação','operador',mv='sabin')
+            self.assertEqual(c.execute('SELECT No_Paciente FROM dbo.T_Exames WHERE Id_Exame=?',first['exame']).fetchval(),0)
+        self.assertEqual(len(queue('desassociados',str(key))),1)
+
 
     def exercise_tasy_operations(self):
         from types import SimpleNamespace

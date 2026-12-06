@@ -37,7 +37,8 @@ services:
     command: ["python", "-m", "integracao.importador"]
     restart: unless-stopped
     environment: *ambiente
-    networks: [iap]
+    networks: [iap, sabin]
+    secrets: [sabin_token]
 secrets:
   sabin_token:
     file: ${SABIN_TOKEN_PATH:-/opt/iap-web/staging/segredos-simulador-sabin/token}

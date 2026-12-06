@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from fastapi import HTTPException
 
-from .db import access, conflict, origin_ok, queue_table, transaction
+from .db import mode, access, conflict, origin_ok, queue_table, transaction
 
 
 # Os mesmos aliases são usados na fila e na revalidação imediatamente antes da baixa local.
@@ -71,8 +71,18 @@ UNIQUE_TASY = """(SELECT COUNT_BIG(*) FROM dbo.IntegradorFilaTasy other_order
     AND NOT EXISTS(SELECT 1 FROM dbo.T_Unimed_Exames_Vinculo WHERE IdExame=p.iap_id_exame)"""
 
 
+def exclusive(mv):
+    free=" AND NOT EXISTS(SELECT 1 FROM dbo.IntegradorSabinItem WHERE exame_iap=p.iap_id_exame)"
+    if mv=="sabin":
+        return """NOT EXISTS(SELECT 1 FROM dbo.t_pedidos_ame2 WHERE iap_id_exame=p.iap_id_exame)
+            AND NOT EXISTS(SELECT 1 FROM dbo.T_Unimed_Exames_Vinculo WHERE IdExame=p.iap_id_exame)
+            AND NOT EXISTS(SELECT 1 FROM dbo.T_Tasy_Exames_Vinculo WHERE Id_Exame=p.iap_id_exame)
+            AND NOT EXISTS(SELECT 1 FROM dbo.IntegradorFilaTasy WHERE iap_id_exame=p.iap_id_exame)"""
+    return (UNIQUE_TASY if mv=="tasy" else UNIQUE_UNIMED if mv else UNIQUE_EXAM)+free
+
+
 def ready_to_send(mv):
-    return READY_TO_SEND.replace(UNIQUE_EXAM, UNIQUE_TASY if mv=="tasy" else UNIQUE_UNIMED).replace("p.prontuario>0","p.iap_conferido=1 AND p.vinculo>0") if mv else READY_TO_SEND
+    return READY_TO_SEND.replace(UNIQUE_EXAM, exclusive(mv)).replace("p.prontuario>0","p.iap_conferido=1 AND p.vinculo>0") if mv else READY_TO_SEND.replace(UNIQUE_EXAM,exclusive(False))
 
 
 def url_checked(value, label):
@@ -141,14 +151,14 @@ def sending(origem,item):
 
 def eligible(c, body, user, permission="operar"):
     access(c,user,permission)
-    situation = origin_ok(c,body.origem,unimed=True,tasy=True)
-    mv = "tasy" if situation=="tasy" else situation=="unimed"
+    situation = origin_ok(c,body.origem,unimed=True,tasy=True,sabin=True)
+    mv = mode(situation)
     table = queue_table(situation)
     row = c.execute("""SELECT p.prontuario,p.iap_entregue,p.iap_data_entrega,p.iap_status,
         CASE WHEN """+READY+""" THEN 1 ELSE 0 END AS pronto,
         COALESCE(e.No_Paciente,a.No_Paciente) AS paciente,
         CASE WHEN """+VISIBLE_ON_INTERNET+""" THEN 1 ELSE 0 END AS visivel,
-        CASE WHEN """+(UNIQUE_TASY if mv=="tasy" else UNIQUE_UNIMED if mv else UNIQUE_EXAM)+""" THEN 1 ELSE 0 END AS exclusivo,
+        CASE WHEN """+exclusive(mv)+""" THEN 1 ELSE 0 END AS exclusivo,
         CASE WHEN """+NO_PRIOR_DELIVERY+""" THEN 1 ELSE 0 END AS sem_entrega
         FROM """+table+""" p WITH (UPDLOCK,HOLDLOCK)
         """+patient_joins(mv)+"""
@@ -220,14 +230,14 @@ def simulate(body,user,*,run=None):
     permission = "agendar" if run is not None else "operar"
     with sending(body.origem,body.item):
         with transaction() as c:
-            situation=origin_ok(c,body.origem,unimed=True,tasy=True)
+            situation=origin_ok(c,body.origem,unimed=True,tasy=True,sabin=True)
             mv=situation=="unimed"
             chart,patient = eligible(c,body,user,permission)
             pw = c.execute("SELECT Senha_Usuario FROM dbo.T_Usuarios WHERE Id_Usuario=? AND ativo=1",user).fetchone()
         try:
             if not pw or not pw[0]:
                 raise HTTPException(409,"O login do operador não está disponível para gerar o PDF.")
-            pdf = generate(user,pw[0],body.exame,chart,"Tasy Sepaco" if situation=="tasy" else "Unimed Piracicaba") if situation!="salutem" else generate(user,pw[0],body.exame,chart)
+            pdf = generate(user,pw[0],body.exame,chart,"Albert Sabin" if situation=="sabin" else "Tasy Sepaco" if situation=="tasy" else "Unimed Piracicaba") if situation!="salutem" else generate(user,pw[0],body.exame,chart)
         except HTTPException as error:
             with transaction() as c:
                 simulation_attempt(c,body,user,chart,"FALHA",error.detail,run=run)
@@ -243,10 +253,10 @@ def simulate(body,user,*,run=None):
             if eligible(c,body,user,permission)!=(chart,patient):
                 conflict("O paciente ou prontuário mudou durante a geração. Atualize o pedido.")
             attempt_id = simulation_attempt(c,body,user,chart,"A_CONFIRMAR",message,pdf,run)
-            if situation=="tasy":
+            if situation in ("sabin","tasy"):
                 c.execute("UPDATE dbo.IntegradorEnvioSalutem SET estado=?,http_status=?,detalhe=? WHERE id=?",state,code,message,attempt_id)
                 if state=="ENVIADO":
-                    record_delivery(c,body,user,"Entrega simulada via Tasy Sepaco")
+                    record_delivery(c,body,user,"Entrega simulada via Albert Sabin" if situation=="sabin" else "Entrega simulada via Tasy Sepaco")
             elif mv:
                 key=c.execute("SELECT codigo_pai,codigo FROM dbo.IntegradorFilaUnimed WHERE id_origem_int=? AND id_item_pedido=? AND iap_id_exame=?",
                               body.origem,body.item,body.exame).fetchone()

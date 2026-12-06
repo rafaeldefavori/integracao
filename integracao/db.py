@@ -134,7 +134,7 @@ ORIGENS = ORIGENS_CADASTRADAS + """
 """
 
 
-def origin_ok(c, origin, *, consulta=False, unimed=False, tasy=False):
+def origin_ok(c, origin, *, consulta=False, unimed=False, tasy=False, sabin=False):
     row = c.execute(ORIGENS_CADASTRADAS + " AND c.id_origem_int=?", origin).fetchone()
     if not row:
         if c.execute("SELECT TOP (1) 1 FROM dbo.t_pedidos_ame2 WHERE id_origem_int=?", origin).fetchone():
@@ -142,6 +142,11 @@ def origin_ok(c, origin, *, consulta=False, unimed=False, tasy=False):
                 return "historica"
             raise HTTPException(409, "Esta origem histórica está disponível apenas para consulta.")
         raise HTTPException(404, "Origem não localizada no cadastro ou nos pedidos AME.")
+    if sabin and (row.situacao=="sabin" or (consulta and row.situacao=="sabin_inativa")):
+        from .sabin import check
+        if not consulta:
+            check(c,origin,True)
+        return row.situacao
     if unimed and (row.situacao == "unimed" or (consulta and row.situacao == "unimed_inativa")):
         return row.situacao
     if tasy and (row.situacao == "tasy" or (consulta and row.situacao == "tasy_inativa")):
@@ -165,7 +170,16 @@ def event(c, origin, item, exam, action, unit, user, reason=None):
                  VALUES(?,?,?,?,?,?,?)""", origin, item, exam, action, unit, user, reason)
 
 
+def mode(situation):
+    system=situation.removesuffix("_inativa")
+    return system if system in ("sabin","tasy") else system=="unimed"
+
+
 def queue_table(situation):
+    if situation is True or situation is False:
+        situation="unimed" if situation else "salutem"
+    if situation.startswith("sabin"):
+        return "dbo.IntegradorFilaSabin"
     if situation.startswith("tasy"):
         return "dbo.IntegradorFilaTasy"
     return "dbo.IntegradorFilaUnimed" if situation.startswith("unimed") else "dbo.t_pedidos_ame2"

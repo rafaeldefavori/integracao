@@ -6,9 +6,15 @@ Aplicação web de entrada de material em `/integracao/`. Na fila Salutem o oper
 
 A homologação inclui um serviço REST local que reproduz o manual ConnectBit 1.0 de 31/08/2026. O instalador cria um Bearer Token aleatório persistente e inicia o serviço com dois pedidos fictícios e três exames. Os dados do simulador ficam no volume Docker `sabin_dados`. A consulta, confirmação e devolução passam por HTTP entre o integrador e o simulador. A aplicação de homologação usa exclusivamente esse destino para o Sabin.
 
-Para testar com o login do IAP Web, use uma única origem ativa em `t_config_integracoes` com **Albert Sabin** no nome e **MV** no sistema. Selecione a unidade e a origem e clique em **Importar pendentes**. Cada clique busca até 50 pedidos e informa se ainda há pedidos por importar. A recepção grava o cabeçalho e os itens em `IntegradorPedido` e `IntegradorPedidoItem`, conserva os campos originais e confirma os itens após a gravação. Repetir a importação recupera confirmações pendentes, inclusive após perda de resposta. Em **Abrir**, consulte os identificadores, os dados recebidos e o histórico com usuário e horário.
+Para testar com o login do IAP Web, use uma única origem ativa em `t_config_integracoes` com **Albert Sabin** no nome e **MV** no sistema. Selecione a unidade e a origem e clique em **Importar pendentes**. Cada clique busca até 50 pedidos e informa se ainda há pedidos por importar. A recepção grava o cabeçalho e os itens em `IntegradorPedido` e `IntegradorPedidoItem`, conserva os campos originais e confirma os itens após a gravação. Repetir a importação recupera confirmações pendentes, inclusive após perda de resposta. Em **Ver pedido completo**, consulte todos os materiais e expanda o JSON original. Use **Abrir → Ver histórico** para consultar as operações de cada item.
 
-No item sincronizado, clique em **Testar recusa** para enviar um accessionNumber divergente e verificar o HTTP 422. Depois clique em **Enviar PDF de teste** para obter `LAUDO_RECEBIDO`. O exemplo usa PDF identificado como fictício e registra a resposta no histórico de homologação. **Criar lote de teste** disponibiliza mais dois pedidos para repetir o fluxo.
+### Roteiro de homologação
+
+1. Selecione a unidade de trabalho e a origem **Hospital Albert Sabin**. Use **Criar lote com pacientes IAP** e depois **Importar pendentes**. O lote tem dois pedidos e três materiais. Até dois cadastros com nome, nascimento e sexo alimentam a identificação local. O código 0 fica excluído. O simulador conserva os identificadores e os nomes fictícios. Também é possível criar um **lote fictício** para exercitar o cadastro de novos pacientes.
+2. Confira o paciente uma vez no cabeçalho da solicitação. Em **Configurações**, o responsável pode habilitar conferência e cadastro automáticos para novos pedidos dessa origem. Selecione o tipo de exame e os materiais para reservar um número por item. Também é possível associar um exame existente a um material sem vínculo. Pedidos anteriores à atualização entram na mesma fila.
+3. Em **Controle de etiquetas**, imprima os exames **A imprimir** e confirme após verificar a impressora. Uma nova via exige motivo. O histórico registra operador, data e hora. Registre as unidades de entrada e execução no exame.
+4. Em **Ver pedido completo**, cada material sincronizado permite **Testar recusa** ou **Enviar PDF de teste**. A recusa esperada por accessionNumber inválido confirma o teste de contrato. Outro erro continua visível como falha. O PDF fictício aceito não dá baixa em exame clínico.
+5. Para simular a entrega de um exame liberado, use o filtro **Prontos para envio**. O gerador Delphi produz o PDF e o resultado fica no histórico local. Somente o aceite dá baixa na homologação. Os agendadores de importação e de laudos aceitam a origem Sabin. Nenhum desses testes transmite laudo ao hospital.
 
 | Método | Caminho do gateway | Comportamento local |
 | --- | --- | --- |
@@ -21,7 +27,7 @@ No item sincronizado, clique em **Testar recusa** para enviar um accessionNumber
 
 **Teste direto com Postman ou Swagger.** Na rede de homologação, abra [o Swagger do Albert Sabin](http://172.17.0.26:7141/docs). Clique em **Authorize** e cole apenas o valor do token. Ele está em `/opt/iap-web/staging/segredos-simulador-sabin/token` no servidor. No Postman, use o tipo de autenticação **Bearer Token**. O Compose publica o simulador no IP `172.17.0.26` e porta `7141` por padrão. O host pode ajustar esses valores com `SABIN_SIM_IP` e `SABIN_SIM_PORT`.
 
-AP e CITO, limite máximo de 200 pedidos por página, tratamento de repetição e regras de alteração são convenções do simulador. A exclusão do laudo retorna 422 enquanto aguarda acordo com a ConnectBit. Para a conexão oficial, ainda é preciso homologar URL, token, modalidades, prestador executor, usuário digitador, formato e versionamento de laudo. O fluxo clínico com reserva e geração de laudo pelo Delphi é uma etapa posterior.
+AP e CITO, limite máximo de 200 pedidos por página, tratamento de repetição e regras de alteração são convenções do simulador. A exclusão do laudo retorna 422 enquanto aguarda acordo com a ConnectBit. Para a conexão oficial, ainda é preciso homologar URL, token, modalidades, prestador executor, usuário digitador, formato e versionamento de laudo.
 
 ## Tasy do Hospital Sepaco
 

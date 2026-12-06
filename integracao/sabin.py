@@ -38,6 +38,13 @@ def simulator_client():
                         timeout=httpx.Timeout(20,connect=5),follow_redirects=False,trust_env=False)
 
 
+class ConnectBitError(HTTPException):
+    def __init__(self,status,message,errors):
+        super().__init__(status if status in (400,404,409,422) else 502,f'ConnectBit (HTTP {status}): {message}')
+        self.expected_refusal=(status==422 and isinstance(errors,list) and len(errors)==1
+            and isinstance(errors[0],dict) and errors[0].get('campo')=='accessionNumber')
+
+
 def call(client, method, path, **params):
     try:
         res = client.request(method,path,**params)
@@ -46,8 +53,7 @@ def call(client, method, path, **params):
             raise ValueError
         if res.status_code not in (200,201) or body.get('sucesso') is not True:
             message = str(body.get('mensagem') or 'Resposta inválida.')[:300]
-            raise HTTPException(res.status_code if res.status_code in (400,404,409,422) else 502,
-                                f'ConnectBit (HTTP {res.status_code}): {message}')
+            raise ConnectBitError(res.status_code,message,body.get('erros'))
         if not isinstance(body.get('dados'),dict):
             raise ValueError
         return body['dados']
@@ -73,7 +79,7 @@ def record(c, origin, item, user, operation, success, message):
                  VALUES(?,?,?,?,?,?)""",origin,item,user,operation,success,message[:500])
 
 
-def persist(c,origin,order,user):
+def persist(c,origin,order,user,run=None):
     try:
         header = {k:v for k,v in order.items() if k!='exames'}
         ids = fields(header)
@@ -93,7 +99,8 @@ def persist(c,origin,order,user):
     previous = c.execute('SELECT TOP(1) cabecalho FROM dbo.IntegradorSabinItem WHERE origem=? AND pedido=?',origin,pedido).fetchval()
     if previous is not None and json.loads(previous)!=header:
         conflict('O conteúdo do pedido já importado mudou no simulador.')
-    if previous is None:
+    previous_order_is_new=previous is None
+    if previous_order_is_new:
         c.execute("""INSERT dbo.IntegradorPedido(origem,pedido,atendimento,nome,recebido_utc,importado_por)
             VALUES(?,?,?,LEFT(CAST(? AS nvarchar(max)),100),SYSUTCDATETIME(),?)""",origin,pedido,ids['codigoAtendimento'],name,user)
     added = 0
@@ -110,7 +117,14 @@ def persist(c,origin,order,user):
             VALUES(?,?,?,CAST(? AS nvarchar(max)),CAST(? AS nvarchar(max)))""",origin,pedido,item,
             json.dumps(header,ensure_ascii=False),json.dumps(i,ensure_ascii=False))
         record(c,origin,item,user,'IMPORTACAO',True,'Importado do simulador ConnectBit.')
+        if run is not None:
+            c.execute("INSERT dbo.IntegradorImportacaoItem(execucao,item) VALUES(?,?)",run,item)
         added += 1
+    if run is not None:
+        c.execute("UPDATE dbo.IntegradorImportacaoExecucao SET novos=novos+?,existentes=existentes+? WHERE id=?",added,len(items)-added,run)
+    if previous_order_is_new:
+        from .sabin_operacao import auto_patient
+        auto_patient(c,origin,pedido,user)
     return added
 
 
@@ -148,7 +162,7 @@ def synchronize(client, origin, user):
     return count
 
 
-def import_pending(client,origin,user):
+def import_pending(client,origin,user,run=None):
     confirmed = synchronize(client,origin,user)
     data = call(client,'GET','/api/v1/iap/pedidos-pendentes',params=dict(pagina=1,limite=50))
     orders = data.get('pedidos')
@@ -157,7 +171,8 @@ def import_pending(client,origin,user):
     added = 0
     for order in orders:
         with transaction() as c:
-            added += persist(c,origin,order,user)
+            check(c,origin,True)
+            added += persist(c,origin,order,user,run)
     confirmed += synchronize(client,origin,user)
     return dict(importados=added,sincronizados=confirmed,restantes=max(0,data['totalRegistros']-len(orders)))
 
@@ -202,6 +217,11 @@ def send_sample(client,origin,item,user,decline):
                 or any(data.get(k)!=payload[k] for k in ('codigoPedido','codigoItemPedido','accessionNumber','codigoLaudo'))):
             raise HTTPException(502,'A confirmação do laudo diverge do item enviado.')
     except HTTPException as exc:
+        if decline and isinstance(exc,ConnectBitError) and exc.expected_refusal:
+            msg='Recusa esperada confirmada (HTTP 422). Nenhum laudo foi entregue por esta tentativa.'
+            with transaction() as c:
+                record(c,origin,item,user,'TESTE_RECUSA',True,msg)
+            return dict(status='RECUSA_SIMULADA',httpStatus=422,mensagem=msg)
         with transaction() as c:
             record(c,origin,item,user,'LAUDO_TESTE',False,exc.detail)
         raise

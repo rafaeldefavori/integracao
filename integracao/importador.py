@@ -235,8 +235,17 @@ def manual_import(c,origin,ids,user):
 
 def import_orders(run):
     with transaction() as c:
-        system=origin_ok(c,run.origem,unimed=True,tasy=True)
+        system=origin_ok(c,run.origem,unimed=True,tasy=True,sabin=True)
         cfg=unimed.config(c,run.origem) if system=="unimed" else None
+    if system=="sabin":
+        from . import sabin
+        with sabin.simulator_client() as client:
+            while True:
+                result=sabin.import_pending(client,run.origem,run.solicitante or 'SISTEMA',run.id)
+                if not result['restantes']:
+                    return
+                if not result['sincronizados']:
+                    raise ImportProblem('A lista de pendentes não avançou no simulador.')
     if system=="tasy":
         return tasy.import_run(run)
     if system=="unimed":
