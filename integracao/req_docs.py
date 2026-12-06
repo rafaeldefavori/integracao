@@ -8,7 +8,7 @@ from pathlib import Path, PureWindowsPath
 from contextlib import contextmanager, ExitStack
 from starlette.background import BackgroundTask
 from uuid import UUID
-from typing import Literal
+from urllib.parse import unquote
 from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from . import requisicao as rq
@@ -28,8 +28,12 @@ def media(b):
     raise HTTPException(415,'Use PDF, JPEG, PNG, GIF, WebP, MP4, MOV ou WebM.')
 
 @rq.router.post('/requisicoes/api/pedidos/{key}/anexos')
-async def upload(key:int,request:Request,nome:str,descricao:str,
-                 categoria:Literal['Outros Exames','Laudo imagem','Tomografia','Ressonância','Raio-X','Outros']='Outros Exames'):
+async def upload(key:int,request:Request):
+    def metadata(name):
+        return unquote(request.headers.get('x-requisicao-'+name,''),errors='replace').strip()
+    nome=metadata('nome');descricao=metadata('descricao');categoria=metadata('tipo')
+    if categoria not in ('Outros Exames','Laudo imagem','Tomografia','Ressonância','Raio-X','Outros'):
+        raise HTTPException(422,'Selecione o tipo do documento.')
     if not (0<len(nome.strip())<=180 and 0<len(descricao.strip())<=240): raise HTTPException(422,'Confira o nome e a descrição.')
     with transaction() as c: rq.owned(c,rq.identity(c,request),key)
     did=uuid.uuid4(); path=STAGE/str(did); total=0; h=hashlib.sha256();header=b''

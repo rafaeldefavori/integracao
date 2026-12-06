@@ -4,9 +4,9 @@ let ctx, current, busy=false;
 const node=(tag,txt)=>{const e=document.createElement(tag);if(txt!=null)e.textContent=txt;return e};
 function msg(s='',error=false){$('aviso').textContent=s;$('aviso').classList.toggle('erro',error)}
 function dateLocal(x){return new Date(x+'Z').toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'})}
-async function api(path,method='GET',body){
+async function api(path,method='GET',body,headers={}){
  const file=body instanceof File;
- const r=await fetch('api/'+path,{method,headers:body&&!file?{'Content-Type':'application/json'}:{},body:file?body:body?JSON.stringify(body):undefined,cache:'no-store'});
+ const r=await fetch('api/'+path,{method,headers:body&&!file?{'Content-Type':'application/json'}:headers,body:file?body:body?JSON.stringify(body):undefined,cache:'no-store'});
  let d=await r.json().catch(()=>({}));
  if(!r.ok){if(r.status===401){$('painel').hidden=true;$('login').hidden=false;current=null}
  throw Error(typeof d.detail==='string'?d.detail:Array.isArray(d.detail)?'Confira os campos da requisição.':'Operação indisponível.')}
@@ -63,5 +63,5 @@ form.onsubmit=e=>{e.preventDefault();act(async()=>{const data=Object.fromEntries
  data.versao=current?.versao||0;
  const row=await api(current?'pedidos/'+current.id:'pedidos',current?'PUT':'POST',data);openForm(row);msg('Requisição nº '+row.id+' salva. Os documentos podem ser anexados abaixo.')})};
 $('upload').onsubmit=e=>{e.preventDefault();act(async()=>{const f=e.target,key=current.id,file=f.arquivo.files[0];if(file.size>104857600)throw Error('Limite de 100 MiB por arquivo.');
- await api('pedidos/'+key+'/anexos?'+new URLSearchParams({nome:file.name,descricao:f.descricao.value,categoria:f.categoria.value}),'POST',file);f.reset();openForm(await api('pedidos/'+key));msg('Documento anexado.')})};
+ await api('pedidos/'+key+'/anexos','POST',file,{'X-Requisicao-Nome':encodeURIComponent(file.name),'X-Requisicao-Descricao':encodeURIComponent(f.descricao.value),'X-Requisicao-Tipo':encodeURIComponent(f.categoria.value)});f.reset();openForm(await api('pedidos/'+key));msg('Documento anexado.')})};
 start().catch(e=>{if(e.message!=='Entre com sua conta do Laudo Online.')msg(e.message,true)});

@@ -1315,7 +1315,7 @@ class SQLTests(unittest.TestCase):
             resp=app.post(api+'/pedidos',json=form());self.assertEqual(resp.status_code,200,resp.text)
             key=resp.json()['id'];url=f'{api}/pedidos/{key}'
             def upload(data=b'%PDF-1.4\nExemplo'):
-                return app.post(url+'/anexos',params=dict(nome='Teste.pdf',descricao='Laudo complementar',categoria='Tomografia'),content=data)
+                return app.post(url+'/anexos',headers={'X-Requisicao-Nome':'Teste.pdf','X-Requisicao-Descricao':'Laudo%20complementar','X-Requisicao-Tipo':'Tomografia'},content=data)
             self.assertEqual(upload(b'<html>').status_code,415)
             doc=upload().json()['id']
             self.assertEqual(app.get(url+'/anexos/'+doc).content,b'%PDF-1.4\nExemplo')
