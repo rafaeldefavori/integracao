@@ -1229,7 +1229,8 @@ class SQLTests(unittest.TestCase):
             self.assertEqual(app.post('/api/acesso/login',json={'user':'operador','password':'Amostra'}).status_code,200)
             self.assertTrue(app.get('/api/acesso/me').json()['authenticated'])
             self.assertEqual(app.get('/api/contexto').status_code,200)
-            self.prepare(794)
+            with transaction() as c:
+                c.execute("INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,dt_nascimento,dt_pedido) VALUES(7,794,N'Paciente Teste','20000101','20261205')")
             with patch.dict(os.environ,Integracoes__PermitirOperacoesSalutem='true',Integracoes__PermitirReservas='true'),patch.object(main,'iap_get',side_effect=AssertionError('Dependência do IAP Web')):
                 self.assertEqual(app.put('/api/integracoes/salutem/conferir',json=dict(integracaoId=7,idItemPedido=794,conferido=True)).status_code,200)
                 reserve=app.post('/api/reservas',json=dict(origem=7,itens=[794],unidade=1,tipo=3))

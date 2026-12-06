@@ -22,3 +22,19 @@ def pesquisar(c,busca,canal,resultado,inicio,fim,antes):
     for d,op in ((inicio,'>='),(fim+timedelta(days=1) if fim and fim<date.max else None,'<')):
         if d:where.append("em "+op+" CONVERT(datetime2,(CAST(? AS datetime2) AT TIME ZONE 'E. South America Standard Time') AT TIME ZONE 'UTC')");args.append(d)
     return records(c.execute('SELECT TOP(51) id,em,usuario,canal,metodo,operacao,referencia,http FROM dbo.IntegradorAuditoria WHERE '+' AND '.join(where)+' ORDER BY id DESC',*args))
+
+def referencias(body):
+    """Somente identificadores operacionais. Campos clínicos e texto livre não entram no log."""
+    import re
+    if not isinstance(body,dict):return []
+    keys=('origem','integracaoId','idItemPedido','pedido','item','exame','unidade','tipo','lote')
+    def fields(obj):
+        return [f'{k}={obj[k]}' for k in keys if k in obj and re.fullmatch(r'(?:[0-9]{1,18}|[A-Z][0-9]{7,8}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})',str(obj[k]))]
+    refs=fields(body)
+    for k in ('itens','pedidos','sequencias'):
+        if isinstance(body.get(k),list):
+            refs.append(f'{k}({len(body[k])})')
+            for v in body[k][:12]:
+                if isinstance(v,dict):refs.extend(fields(v))
+                elif re.fullmatch(r'[0-9]{1,18}',str(v)):refs.append(str(v))
+    return refs

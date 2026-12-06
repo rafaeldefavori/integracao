@@ -79,6 +79,10 @@ async def response_headers(request, call_next):
                 ref=' '.join(f'{k}={v}' for k,v in scope.get('path_params',{}).items() if re.fullmatch(r'[A-Za-z0-9-]{1,48}',str(v)))
                 keys=('origem','item','pedido','exame','unidade')
                 refs=[f'{k}={request.query_params[k]}' for k in keys if k in request.query_params and re.fullmatch(r'(?:[0-9]{1,18}|[A-Z][0-9]{7,8})',request.query_params[k])]
+                size=request.headers.get('content-length','')
+                if request.method in ('POST','PUT','PATCH','DELETE') and route.path not in ('/api/acesso/login','/requisicoes/api/login') and size.isdigit() and int(size)<=65536 and request.headers.get('content-type','').split(';')[0]=='application/json':
+                    try:refs.extend(auditoria.referencias(await request.json()))
+                    except (ValueError,UnicodeDecodeError):pass
                 ref=' '.join(filter(None,[ref,*refs]))
                 audit_id=await run_in_threadpool(auditoria.iniciar,'Clínica' if path.startswith('/requisicoes') else 'Laboratório',request.method,route.path,ref[:400])
                 break
