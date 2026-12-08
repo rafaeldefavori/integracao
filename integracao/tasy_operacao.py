@@ -199,7 +199,7 @@ def associate(c,origin,key,exam,patient,reserved,unit,user):
             return
         conflict("A sequência já tem exame vinculado. Atualize a fila.")
     app_lock(c,'IAP_ASSOCIAR_'+exam)
-    operations.active_exam(c,exam)
+    operations.lock_association_exam(c,exam,patient,reserved)
     unit_ok(c,unit)
     choices=operations.available_exams(c,patient,exam,exact=True)
     if len(choices)!=1 or choices[0]['motivo'] or bool(choices[0]['reservado'])!=reserved:

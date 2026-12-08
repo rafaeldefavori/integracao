@@ -166,6 +166,14 @@ def association_order(c,origin,item,patient,mv):
     return row
 
 
+def lock_association_exam(c,exam,patient,reserved):
+    archive=c.execute("SELECT No_Paciente FROM dbo.T_Arq_Exames WITH(UPDLOCK,HOLDLOCK) WHERE Id_Exame=?",exam).fetchone()
+    active=c.execute("SELECT No_Paciente FROM dbo.T_Exames WITH(UPDLOCK,HOLDLOCK) WHERE Id_Exame=?",exam).fetchone()
+    if archive and active:conflict("O número consta nas fichas ativas e arquivadas. Confira o cadastro.")
+    if archive and reserved:conflict("Não é possível preencher uma ficha reservada arquivada.")
+    row=active or archive
+    if not row or row[0]!=(0 if reserved else patient):conflict("O exame não está disponível para o paciente conferido.")
+
 def available_exams(c,patient,search,before=None,exact=False):
     # A pesquisa numérica abrange os prefixos do próprio paciente. A ficha 0 exige código completo.
     where=["(e.No_Paciente=? OR (e.No_Paciente=0 AND e.Id_Exame=?))",
@@ -193,14 +201,22 @@ def available_exams(c,patient,search,before=None,exact=False):
         checks.append(f"WHEN EXISTS(SELECT 1 FROM dbo.{table} l WHERE l.{col}=e.Id_Exame) THEN N'{reason}'")
     if c.execute("SELECT COL_LENGTH('dbo.T_Tasy_Prescricoes','ID_EXAME')").fetchval() is not None:
         checks.append("WHEN EXISTS(SELECT 1 FROM dbo.T_Tasy_Prescricoes WHERE ID_EXAME=e.Id_Exame) THEN N'O exame já está vinculado ao Tasy.'")
-    if c.execute("SELECT COL_LENGTH('dbo.T_Exames','id_tasy_prescricao')").fetchval() is not None:
-        checks.append("""WHEN COALESCE(NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(128),e.id_tasy_prescricao))),''),'0')<>'0'
+    metadata={(r[0].lower(),r[1].lower()) for r in c.execute("""SELECT OBJECT_NAME(object_id),name FROM sys.columns
+        WHERE object_id IN (OBJECT_ID('dbo.T_Exames'),OBJECT_ID('dbo.T_Arq_Exames'))""")}
+    branches=[]
+    for table,arch,other in [('T_Exames',0,'T_Arq_Exames'),('T_Arq_Exames',1,'T_Exames')]:
+        cols=['Id_Exame','No_Paciente','Data_Saida','Data_Exame','No_Tipo_Exame','No_Medico','id_tasy_prescricao']
+        select=','.join('x.'+n if (table.lower(),n.lower()) in metadata else 'NULL AS '+n for n in cols)
+        branches.append(f"SELECT {select},{arch} arquivado FROM dbo.{table} x WHERE "+
+            ("x.No_Paciente>0 AND " if arch else "")+f"NOT EXISTS(SELECT 1 FROM dbo.{other} d WHERE d.Id_Exame=x.Id_Exame)")
+    source="("+" UNION ALL ".join(branches)+")"
+    checks.append("""WHEN COALESCE(NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(128),e.id_tasy_prescricao))),''),'0')<>'0'
             THEN N'O exame já está vinculado a uma prescrição Tasy.'""")
     if not exact:
         where.append("situacao.motivo IS NULL")
     return records(c.execute(f"""SELECT TOP (31) UPPER(RTRIM(e.Id_Exame)) AS exame,e.Data_Exame AS data,e.Data_Saida AS dataSaida,
         t.Nome_Tipo_Exame AS tipo,m.Nome_Medico AS medico,CASE WHEN e.No_Paciente=0 THEN 1 ELSE 0 END AS reservado,
-        situacao.motivo FROM dbo.T_Exames e LEFT JOIN dbo.T_Tipos_Exame t ON t.No_Tipo_Exame=e.No_Tipo_Exame
+        e.arquivado,situacao.motivo FROM {source} e LEFT JOIN dbo.T_Tipos_Exame t ON t.No_Tipo_Exame=e.No_Tipo_Exame
         LEFT JOIN dbo.T_Medicos m ON m.No_Medico=e.No_Medico
         CROSS APPLY (SELECT CASE {' '.join(checks)} END AS motivo) situacao
         WHERE {' AND '.join(where)} ORDER BY e.Id_Exame DESC""",*params))
@@ -266,12 +282,13 @@ def associate(c,origin,item,exam,patient,reserved,unit,user,mv):
     order=association_order(c,origin,item,patient,mv)
     if (order.exame or "").strip():
         if order.exame.strip()==exam and c.execute("""SELECT 1 FROM dbo.IntegradorExameAssociado a
-            JOIN dbo.T_Exames e ON e.Id_Exame=a.exame AND e.No_Paciente=a.paciente
-            WHERE a.origem=? AND a.item=? AND a.exame=? AND a.paciente=? AND a.reservado=?""",
+            WHERE EXISTS(SELECT 1 FROM dbo.T_Exames e WHERE e.Id_Exame=a.exame AND e.No_Paciente=a.paciente UNION ALL
+                SELECT 1 FROM dbo.T_Arq_Exames e WHERE e.Id_Exame=a.exame AND e.No_Paciente=a.paciente)
+            AND a.origem=? AND a.item=? AND a.exame=? AND a.paciente=? AND a.reservado=?""",
             origin,item,exam,patient,reserved).fetchone():
             return
         conflict("O item já tem um exame associado.")
-    active_exam(c,exam)
+    lock_association_exam(c,exam,patient,reserved)
     choices=available_exams(c,patient,exam,exact=True)
     if choices and choices[0]["motivo"]:
         conflict(choices[0]["motivo"])

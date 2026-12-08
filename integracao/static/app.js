@@ -752,11 +752,11 @@ async function existingExamDialog(r) {
     results.replaceChildren();
     for (const exam of data.items) {
       const line=dom('div',null,'section');
-      line.append(dom('strong',exam.exame+(exam.reservado?' · Reservado':'')),
+      line.append(dom('strong',exam.exame+(exam.arquivado?' · Arquivado':'')+(exam.reservado?' · Reservado':'')),
         dom('small',[day(exam.data),exam.tipo,exam.medico,exam.dataSaida?'Saída em '+day(exam.dataSaida):null].filter(Boolean).join(' · '),'muted'));
       line.append(button('Selecionar '+exam.exame,()=>{
         const panel=show('Confirmar associação','Pedido '+orderName(r));
-        panel.append(fields([['Exame',exam.exame],['Paciente',r.paciente],['Cadastro IAP',r.noPaciente],
+        panel.append(fields([['Exame',exam.exame+(exam.arquivado?' · Arquivado':'')],['Paciente',r.paciente],['Cadastro IAP',r.noPaciente],
           ['Material',r.procedimento],['Unidade de trabalho',unitName(workUnit)],
           ...(exam.dataSaida?[['Data de saída',day(exam.dataSaida)]]:[])]));
         panel.append(dom('p',exam.reservado?'A ficha do paciente 0 (Reservado) será preenchida com o paciente conferido e os dados deste pedido.':

@@ -382,10 +382,19 @@ class SQLTests(unittest.TestCase):
         self.assertIn('B2688101',search(185,items[0]))
         self.assertEqual(search(185,items[0],'2688101'),{'B2688101'})
         self.assertFalse(search(185,items[0],'2688102'))  # Ficha 0 requer a letra e o número completo.
-        for number,reason in [('B2688107','reservada'),('2688104','Tasy'),('2688199','arquivado')]:
+        for number,reason in [('B2688107','reservada'),('2688104','Tasy')]:
             result=main.existing_exams(185,items[0],13,'operador',number)
             self.assertEqual(result['items'],[])
             self.assertIn(reason,result['indisponiveis'][0]['motivo'])
+        archived=main.existing_exams(185,items[0],13,'operador','2688199')['items']
+        self.assertEqual([(r['exame'],r['arquivado']) for r in archived],[('B2688199',1)])
+        ar=body(185,items[0],'B2688199')
+        for _ in range(2):main.associate_exam(ar,'operador')
+        with self.assertRaises(HTTPException):main.associate_exam(body(7,28101,ar.exame),'operador')
+        detach(ar)
+        with transaction() as c:
+            self.assertEqual(c.execute('SELECT No_Paciente FROM T_Arq_Exames WHERE Id_Exame=?',ar.exame).fetchval(),13)
+            self.assertIsNone(c.execute('SELECT 1 FROM T_Exames WHERE Id_Exame=?',ar.exame).fetchone())
         self.assertEqual(main.existing_exams(185,items[0],13,'operador','B2688198')['indisponiveis'],[])
         with self.assertRaises(HTTPException):
             main.associate_exam(body(185,items[0],'B2688107',True),'operador')
