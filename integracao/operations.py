@@ -214,7 +214,7 @@ def available_exams(c,patient,search,before=None,exact=False):
             THEN N'O exame já está vinculado a uma prescrição Tasy.'""")
     if not exact:
         where.append("situacao.motivo IS NULL")
-    return records(c.execute(f"""SELECT TOP (31) UPPER(RTRIM(e.Id_Exame)) AS exame,e.Data_Exame AS data,e.Data_Saida AS dataSaida,
+    return records(c.execute(f"""SELECT TOP (31) UPPER(RTRIM(e.Id_Exame)) AS exame,e.Data_Exame AS data,CONVERT(date,e.Data_Saida) AS dataSaida,
         t.Nome_Tipo_Exame AS tipo,m.Nome_Medico AS medico,CASE WHEN e.No_Paciente=0 THEN 1 ELSE 0 END AS reservado,
         e.arquivado,situacao.motivo FROM {source} e LEFT JOIN dbo.T_Tipos_Exame t ON t.No_Tipo_Exame=e.No_Tipo_Exame
         LEFT JOIN dbo.T_Medicos m ON m.No_Medico=e.No_Medico
