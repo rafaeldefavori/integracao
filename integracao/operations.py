@@ -191,7 +191,6 @@ def available_exams(c,patient,search,before=None,exact=False):
         params.append(before)
     checks=["WHEN e.No_Paciente=0 AND e.Data_Saida IS NOT NULL THEN N'A ficha reservada já tem data de saída.'"]
     for table,col,reason in (
-            ("T_Arq_Exames","Id_Exame","O exame está arquivado."),
             ("t_pedidos_ame2","iap_id_exame","O exame já está vinculado a um pedido Salutem."),
             ("T_Tasy_Exames_Vinculo","Id_Exame","O exame já está vinculado a uma prescrição Tasy."),
             ("IntegradorMaterialManual","exame","Exame vinculado a uma requisição online."),
