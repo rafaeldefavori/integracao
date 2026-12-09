@@ -870,6 +870,13 @@ class SQLTests(unittest.TestCase):
             self.assertIsNone(cad.convenio(c,'Convênio repetido'))
             self.assertIsNone(cad.convenio(c,'Desconhecido'))
 
+            c.execute("""INSERT dbo.t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,dt_nascimento,
+                    dt_pedido,iap_conferido,nm_medico,crm_medico,convenio,integrador_recebido_em)
+                VALUES(7,41001,'Paciente Teste','20000101','20261001',1,'Médico Teste','091001','Convenio teste','20261129')""")
+            exame=op.reserve(c,7,[41001],1,3,'operador')[0]['exame']
+            ficha=c.execute("SELECT No_Medico,No_Convenio,CONVERT(char(8),Data_Entrada,112) FROM dbo.T_Exames WHERE Id_Exame=?",exame).fetchone()
+            self.assertEqual(tuple(ficha),(41001,41001,'20261129'))
+
     def test_stages_are_independent(self):
         exam=self.prepare(31)
         with transaction() as c:
