@@ -275,8 +275,21 @@ def confirm(c, origin, receipt, previous, patient, reason, user):
               origin,receipt,patient,user,reason or None)
 
 
+def reservation_doctor(c, crm, default):
+    # T_Medicos.CRM é numeric(18,0). O recebimento mantém o texto original.
+    digits = str(crm or '').strip().lstrip('0')
+    if 0 < len(digits) <= 18 and digits.isascii() and digits.isdecimal():
+        match = c.execute("""SELECT MIN(No_Medico) FROM dbo.T_Medicos
+            WHERE CRM=? AND No_Medico>0 HAVING COUNT(*)=1""", int(digits)).fetchone()
+        if match:
+            return match[0]
+    if default and c.execute("SELECT 1 FROM dbo.T_Medicos WHERE No_Medico=? AND No_Medico>0", default).fetchone():
+        return default
+    return 0
+
+
 def reserve(c, origin, receipt, patient, unit, kind, user, selected=None):
-    current,_,confirmed = order(c,origin,receipt,lock=True)
+    current,raw,confirmed = order(c,origin,receipt,lock=True)
     if not patient or current!=patient or confirmed!=patient:
         conflict('Confirme o paciente atual antes de reservar o pedido.')
     unit_ok(c,unit)
@@ -297,6 +310,7 @@ def reserve(c, origin, receipt, patient, unit, kind, user, selected=None):
         conflict('Itens ausentes ou divergentes no legado. Confira a importação.')
     if c.execute('SELECT COUNT_BIG(*) FROM dbo.T_Unimed_Itens WITH(HOLDLOCK) WHERE IdRecebimento=?',receipt).fetchone()[0]!=len(items):
         conflict('A lista de itens do pedido mudou. Confira a importação.')
+    doctor = reservation_doctor(c, json.loads(raw).get('crmSolicitante'), cfg.NO_MEDICO_PADRAO)
     exams = []
     for item,_ in items:
         if selected is not None and item not in selected:
@@ -316,7 +330,7 @@ def reserve(c, origin, receipt, patient, unit, kind, user, selected=None):
             exams.append(existing[0][0])
             continue
         c.execute("""EXEC dbo.Unimed_Reservar @Id=?,@Item=?,@Paciente=?,@Quantidade=1,
-            @Origem=?,@Procedencia=?,@Medico=?,@Usuario=?""",receipt,item,patient,payment,cfg.PROCEDENCIA,cfg.NO_MEDICO_PADRAO or 0,user)
+            @Origem=?,@Procedencia=?,@Medico=?,@Usuario=?""",receipt,item,patient,payment,cfg.PROCEDENCIA,doctor,user)
         while c.nextset():
             pass
         rows = c.execute("""SELECT IdExame FROM dbo.T_Unimed_Exames_Vinculo WHERE IdItem=?""",item).fetchall()

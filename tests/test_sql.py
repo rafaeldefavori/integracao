@@ -19,7 +19,7 @@ CREATE TABLE t_unidades_iap(no_unidade int PRIMARY KEY,un_nome nvarchar(50));
 CREATE TABLE T_Tipos_Exame(No_Tipo_Exame int,Nome_Tipo_Exame varchar(80),Prefixo_Codigo char(1),Tipo_Geral bit);
 CREATE TABLE T_Pacientes(No_Paciente int IDENTITY PRIMARY KEY, Nome_Paciente nvarchar(80),Data_Nascimento date,
  Sexo tinyint,CPF nvarchar(20),CELULAR nvarchar(20));
-CREATE TABLE T_Medicos(No_Medico int PRIMARY KEY, Nome_Medico nvarchar(100));
+CREATE TABLE T_Medicos(No_Medico int PRIMARY KEY, Nome_Medico nvarchar(100), CRM numeric(18,0));
 CREATE TABLE T_Exames(Id_Exame nvarchar(9) PRIMARY KEY, No_Paciente int NOT NULL REFERENCES T_Pacientes,
  No_Medico int NOT NULL REFERENCES T_Medicos,Tipo_Convenio int NOT NULL,No_Tipo_Exame int,Data_Exame date,Data_Entrada datetime,
  Laudo_Pronto bit,Laudo_Liberado bit,Laudo_Impresso bit,Data_Saida date,No_Convenio int,Procedencia nvarchar(80),
@@ -52,7 +52,7 @@ SET IDENTITY_INSERT T_Pacientes ON;
 INSERT T_Pacientes(No_Paciente,Nome_Paciente,Data_Nascimento) VALUES(0,N'Reservado',NULL),(13,N'Paciente Teste','20000101');
 SET IDENTITY_INSERT T_Pacientes OFF;
 ALTER TABLE T_Pacientes ADD Representa_Idade int,Raca int,CADASTRADO_POR nvarchar(20),DATA_CADASTRO datetime;
-INSERT T_Medicos VALUES(0,N'Reservado'),(23,N'Médico Teste');
+INSERT T_Medicos VALUES(0,N'Reservado',NULL),(23,N'Médico Teste',1234);
 INSERT T_Tipos_Exame VALUES(3,'Anatomopatológico','B',1);
 ALTER TABLE T_Usuarios ADD Senha_Usuario nvarchar(40);
 ALTER TABLE t_config_integracoes ADD ENDPOINT_DEVOLUCAO nvarchar(1000),ENDPOINT_LOGIN nvarchar(50),ENDPOINT_SENHA nvarchar(200);
@@ -1107,6 +1107,8 @@ class SQLTests(unittest.TestCase):
         self.assertEqual(len(set(first['exames'])),3)
         self.assertFalse(main.unimed_import(85,541,'operador')['novo'])
         with transaction() as c:
+            for exam in first['exames']:
+                self.assertEqual(c.execute('SELECT No_Medico FROM T_Exames WHERE Id_Exame=?',exam).fetchval(),23)
             self.assertEqual(c.execute('SELECT COUNT(*) FROM IntegradorPedido WHERE origem=85').fetchval(),1)
             self.assertEqual(c.execute('SELECT COUNT(*) FROM IntegradorPedidoItem WHERE origem=85').fetchval(),3)
             self.assertEqual(c.execute("SELECT COUNT(*) FROM IntegradorEvento WHERE origem=85 AND operacao='RESERVA'").fetchval(),3)
