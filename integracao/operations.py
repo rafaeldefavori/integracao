@@ -320,7 +320,7 @@ def clear_manual(c,item,exam):
     refresh_exam(c,pedido)
 
 def detach_existing(c,origin,item,exam,reason,user,mv,association):
-    if c.execute("""SELECT 1 FROM dbo.IntegradorEnvioSalutem WHERE origem=? AND item=? AND exame=?
+    if mv is not True and c.execute("""SELECT 1 FROM dbo.IntegradorEnvioSalutem WHERE origem=? AND item=? AND exame=?
         AND estado IN ('ENVIADO','A_CONFIRMAR')""",origin,item,exam).fetchone():
         conflict("Confira a entrega do laudo antes de desassociar.")
     if mv=="manual":
@@ -375,6 +375,10 @@ def unlink(c, origin, item, exam, reason, user, mv=False):
         AND exame=? AND operacao='DESASSOCIACAO'""", origin, item, exam).fetchone():
         return
     check_order(order, exam)
+    if mv is True and c.execute("""SELECT 1 FROM dbo.IntegradorEnvioSalutem WITH (UPDLOCK,HOLDLOCK)
+            WHERE origem=? AND item=? AND exame=? AND simulado=0 AND estado IN ('ENVIADO','A_CONFIRMAR')""",
+            origin,item,exam).fetchone():
+        conflict("Confira a entrega real do laudo na Unimed antes de desassociar.")
     if mv=="manual" and c.execute("SELECT 1 FROM dbo.IntegradorDocDestino WITH(UPDLOCK,HOLDLOCK) WHERE exame=?",exam).fetchone():
         conflict("O exame já possui documentos oficiais da requisição.")
     association=c.execute("""SELECT reservado FROM dbo.IntegradorExameAssociado WITH(UPDLOCK,HOLDLOCK)
@@ -454,7 +458,7 @@ def cancel_orders(c, origin, expected, reason, user, mv=False):
             p.iap_status,p.iap_entregue,p.iap_data_entrega,
             CASE WHEN EXISTS (SELECT 1 FROM dbo.IntegradorEnvioSalutem l
                 WHERE l.origem=p.id_origem_int AND l.item=p.id_item_pedido
-                AND l.estado IN ('ENVIADO','A_CONFIRMAR')) THEN 1 ELSE 0 END AS entrega
+                {"AND l.simulado=0" if mv is True else ""} AND l.estado IN ('ENVIADO','A_CONFIRMAR')) THEN 1 ELSE 0 END AS entrega
         FROM {table} p WITH (UPDLOCK,HOLDLOCK)
         WHERE p.id_origem_int=? AND p.id_item_pedido IN ({slots})
         ORDER BY p.id_item_pedido""", origin, *expected).fetchall()

@@ -434,7 +434,20 @@ class SQLTests(unittest.TestCase):
         self.assertNotIn('iap_resp_conferencia',sal_detail)
         with self.assertRaises(HTTPException):
             main.salutem_order_detail(7,880001,'operador')
+        with transaction() as c:
+            for simulated,state in [(1,'ENVIADO'),(0,'A_CONFIRMAR')]:
+                attempt=c.execute("""INSERT IntegradorEnvioSalutem(origem,item,exame,usuario,prontuario,destino,simulado,estado,detalhe)
+                    OUTPUT inserted.id VALUES(185,?,?,N'operador',12,N'teste',?,?,N'teste')""",
+                    mv_own.item,mv_own.exame,simulated,state).fetchval()
+        with self.assertRaises(HTTPException):
+            detach(mv_own)
+        with transaction() as c:
+            c.execute("UPDATE IntegradorEnvioSalutem SET estado='FALHA' WHERE id=?",attempt)
         detach(mv_own)
+        with transaction() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM IntegradorEnvioSalutem WHERE origem=185 AND item=? AND exame=? AND simulado=1",
+                                       mv_own.item,mv_own.exame).fetchval(),1)
+            self.assertEqual(c.execute("SELECT No_Paciente FROM T_Exames WHERE Id_Exame=?",mv_own.exame).fetchval(),13)
         # Uma descrição legada do médico 0 e um padrão sem cadastro não impedem a associação.
         with transaction() as c:
             c.execute("UPDATE t_config_integracoes SET NO_MEDICO_PADRAO=94981 WHERE id_origem_int=185")
