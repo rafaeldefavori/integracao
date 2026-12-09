@@ -1,0 +1,11 @@
+--- a/app/main.py
++++ b/app/main.py
+@@ -107,6 +107,8 @@
+     prontuario: int
+     atendimento: int
+     paciente: Annotated[str, StringConstraints(max_length=100)]
++    medicoSolicitante: str | None = None
++    crmSolicitante: str | None = None
+     sexo: Literal["M", "F", "I"]
+     dtNascimento: date
+     telefone: Annotated[str, StringConstraints(max_length=11)] | None = None

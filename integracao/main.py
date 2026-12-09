@@ -367,6 +367,8 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor,ag
         extra+="CONVERT(varchar(20),p.sequencia_id) AS sequenciaId,p.status_legado AS statusLegado,(SELECT COUNT(*) FROM dbo.IntegradorFilaTasy ids WHERE ids.id_origem_int=p.id_origem_int AND ids.sequencia_id=p.sequencia_id AND ids.iap_id_exame IS NOT NULL) AS totalExames,"
     readiness = "p.iap_conferido=1 AND p.vinculo>0" if mv else "p.prontuario>0"
     start=(pagina-1)*40+1
+    if situation.startswith("unimed"):
+        extra+=" p.crm_solicitante AS crmSolicitante,"
     grouped=mv and agrupar and item is None
     filtered=f" FROM {table} p "+filter_joins+" WHERE "+" AND ".join(where)
     if grouped:

@@ -190,6 +190,7 @@ def list_orders(c, origin, before, search, status):
             recebidoEm=row['recebido_utc'], importadoEm=row['importado_utc'], noPaciente=patient, correspondencias=int(bool(patient)),
             conferido=bool(patient and row['paciente_conferido']==patient), nascimento=d.get('dtNascimento'),
             cpf=d.get('nrCpf'), celular=d.get('telefone'), sexo=d.get('sexo'), procedimento=d.get('procedimento'),
+            medicoSolicitante=d.get('medicoSolicitante'), crmSolicitante=d.get('crmSolicitante'),
             material=d.get('naturezaMaterial'), diagnostico=d.get('diagnostico'), diagnosticoCli=d.get('diagnosticoCli'),
             relatorioCli=d.get('relatorioCli'), itens=[])
     if result:

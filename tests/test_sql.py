@@ -1050,6 +1050,7 @@ class SQLTests(unittest.TestCase):
         db=dict(host='127.0.0.1',database='unimed_iap',user='origem_ci',password=password)
         payload=dict(paciente='Paciente Teste',dtNascimento='2000-01-01',sexo='F',atendimento=141,
                      nrCpf='',telefone='19000000000',naturezaMaterial='Material fictício',
+                     medicoSolicitante='Médico de teste',crmSolicitante='001234',
                      itens=[dict(codigoPai=90,codigo=n,descricao=f'Item {n}') for n in (1,2,3)])
         for _ in range(60):
             try:
@@ -1131,6 +1132,7 @@ class SQLTests(unittest.TestCase):
             return main.orders('operador',85,status,search,1,None,None)['items']
         rows=sorted(queue('reservados','541'),key=lambda r:r['codigo'])
         self.assertEqual([(r['pedido'],r['codigoPai'],r['codigo']) for r in rows],[('541','90',str(i)) for i in (1,2,3)])
+        self.assertTrue(all((r['medico'],r['crmSolicitante'])==('Médico de teste','001234') for r in rows))
         binding=[main.Binding(origem=85,item=r['item'],exame=r['exame']) for r in rows]
         layout=labels.Layout(modelo='0925',esquerda=0,topo=0,intervalo_x=0,intervalo_y=0,posicao=1)
         def label(motivo=None):

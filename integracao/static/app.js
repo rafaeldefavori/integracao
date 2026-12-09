@@ -419,10 +419,10 @@ function unimedSourceFields(out,d) {
     ['nrCpf','CPF'],['telefone','Telefone'],['naturalidade','Naturalidade'],['raca','Raça/cor']]);
   section('Atendimento',[['atendimento','Atendimento'],['prontuario','Prontuário'],['unidade','Unidade da origem'],
     ['leito','Leito'],['convenio','Convênio'],['plano','Plano'],['nrCarteira','Carteirinha'],['codigoFaturamento','Código de faturamento']]);
-  const doctors=Object.keys(d).filter(k=>/m[eé]dic|crm|prestador|solicitante|conselho/i.test(k));
+  const doctors=Object.keys(d).filter(k=>d[k]!=null && d[k]!=='' && /m[eé]dic|crm|prestador|solicitante|conselho/i.test(k));
   if (doctors.length) {
     const labels={medico:'Médico',nmmedico:'Nome do médico',nomemedico:'Nome do médico',medicosolicitante:'Médico solicitante',
-      crm:'CRM',crmmedico:'CRM do médico',ufcrm:'UF do CRM'};
+      crmsolicitante:'CRM do solicitante',crm:'CRM',crmmedico:'CRM do médico',ufcrm:'UF do CRM'};
     section('Solicitante',doctors.map(k=>[k,labels[k.toLowerCase().replaceAll('_','')] || k]));
   } else {
     orderSection(out,'Solicitante',[['Médico solicitante','Não informado pela origem']]);
@@ -546,6 +546,8 @@ function receiptHeader(r,canEdit) {
   actions.append(button('Ver pedido completo',()=>completeOrder(r)));
   line.append(actions);
   const parts=['Nascimento '+day(r.nascimento)];
+  if (isUnimed() && r.medico) parts.push('Solicitante '+r.medico);
+  if (isUnimed() && r.crmSolicitante) parts.push('CRM '+r.crmSolicitante);
   if (r.atendimento) parts.push('Atendimento '+r.atendimento);
   if (identified(r)) parts.push('Paciente IAP #'+r.noPaciente);
   parts.push('Recebimento '+day(r.data),'Importação '+received(r));
@@ -610,7 +612,7 @@ function orderRow(r) {
   const procedure = dom('td',r.procedimento || '—');
   if(r.requisicaoIap)procedure.append(dom('small','R'+r.requisicaoIap+' · Frasco '+r.sequenciaFrasco+' · F'+r.frascoIap));
   if (isTasy() && r.clinica?.trim()) procedure.append(dom('small',r.clinica.trim()));
-  if (r.medico) procedure.append(dom('small',r.medico));
+  if (r.medico && !isUnimed()) procedure.append(dom('small',r.medico));
   const status = dom('td');
   const simulatedDelivery = r.envioSimulado && r.envioEstado==='ENVIADO';
   const delivery = {FALHA:r.envioSimulado?'Falha na simulação':'Falha no envio',A_CONFIRMAR:'Entrega a confirmar'}[r.envioEstado];
