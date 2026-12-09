@@ -44,7 +44,7 @@ def reserve(c, origin, items, unit, kind, user):
             doctor=cadastros_reserva.medico(c,crm,nome,padrao)
             convenio=cadastros_reserva.convenio(c,plano)
             c.execute("""UPDATE dbo.T_Exames SET unidade_reserva=?,No_Tipo_Exame=?,Data_Entrada=?,
-                No_Medico=?,No_Convenio=COALESCE(?,No_Convenio) WHERE Id_Exame=?""",unit,kind,entrada,doctor,convenio,exam)
+                No_Medico=?,No_Convenio=COALESCE(NULLIF(CAST(? AS int),0),No_Convenio) WHERE Id_Exame=?""",unit,kind,entrada,doctor,convenio or 0,exam)
         c.execute(f"""INSERT dbo.IntegradorEvento(origem,item,exame,operacao,unidade,usuario)
             SELECT id_origem_int,id_item_pedido,LTRIM(RTRIM(iap_id_exame)),'RESERVA',?,?
             FROM dbo.t_pedidos_ame2 WHERE id_origem_int=? AND id_item_pedido IN ({slots})""",

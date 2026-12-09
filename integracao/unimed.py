@@ -327,8 +327,8 @@ def reserve(c, origin, receipt, patient, unit, kind, user, selected=None):
         if len(rows)!=1:
             conflict('Reserva incompleta. O lote foi revertido.')
         exam = rows[0][0]
-        if c.execute("""UPDATE dbo.T_Exames SET unidade_reserva=?,No_Tipo_Exame=?,Data_Entrada=?,No_Convenio=COALESCE(?,No_Convenio)
-            WHERE Id_Exame=? AND No_Paciente=?; SELECT @@ROWCOUNT""",unit,kind,state.integrador_recebido_em,convenio,exam,patient).fetchone()[0]!=1:
+        if c.execute("""UPDATE dbo.T_Exames SET unidade_reserva=?,No_Tipo_Exame=?,Data_Entrada=?,No_Convenio=COALESCE(NULLIF(CAST(? AS int),0),No_Convenio)
+            WHERE Id_Exame=? AND No_Paciente=?; SELECT @@ROWCOUNT""",unit,kind,state.integrador_recebido_em,convenio or 0,exam,patient).fetchone()[0]!=1:
             conflict('A ficha do exame não corresponde ao paciente conferido.')
         event(c,origin,item,exam,'RESERVA',unit,user)
         exams.append(exam)
