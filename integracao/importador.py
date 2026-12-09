@@ -15,7 +15,7 @@ from .db import origin_ok, transaction
 # Mesmas colunas do SalutemWorkflowRepository.ImportAsync do IAP Web.
 FIELDS=("dt_pedido","nm_paciente","cpf","sexo","dt_nascimento","procedencia","nm_medico","crm_medico",
         "id_exame","exame","prontuario","id_item_pedido","observacao_pedido","material_biologico",
-        "importado","celular","nm_social","id_iap","especialidade")
+        "importado","celular","nm_social","id_iap","especialidade","convenio")
 REQUIRED={"id_item_pedido","nm_paciente","dt_pedido"}
 PENDING="status NOT IN ('LAUDADO','CANCELADO','EXCLUIDO')"
 BATCH=250

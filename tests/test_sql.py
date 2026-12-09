@@ -19,6 +19,7 @@ CREATE TABLE t_unidades_iap(no_unidade int PRIMARY KEY,un_nome nvarchar(50));
 CREATE TABLE T_Tipos_Exame(No_Tipo_Exame int,Nome_Tipo_Exame varchar(80),Prefixo_Codigo char(1),Tipo_Geral bit);
 CREATE TABLE T_Pacientes(No_Paciente int IDENTITY PRIMARY KEY, Nome_Paciente nvarchar(80),Data_Nascimento date,
  Sexo tinyint,CPF nvarchar(20),CELULAR nvarchar(20));
+CREATE TABLE T_Convenios(No_Convenio int PRIMARY KEY,Nome_Convenio nvarchar(200));
 CREATE TABLE T_Medicos(No_Medico int PRIMARY KEY, Nome_Medico nvarchar(100), CRM numeric(18,0));
 CREATE TABLE T_Exames(Id_Exame nvarchar(9) PRIMARY KEY, No_Paciente int NOT NULL REFERENCES T_Pacientes,
  No_Medico int NOT NULL REFERENCES T_Medicos,Tipo_Convenio int NOT NULL,No_Tipo_Exame int,Data_Exame date,Data_Entrada datetime,
@@ -857,12 +858,27 @@ class SQLTests(unittest.TestCase):
         row=main.orders("operador",7,"falhas","",1,None,None,82)["items"][0]
         self.assertEqual((row["envioEstado"],row["envioSimulado"],row["enviado"]),("FALHA",True,0))
 
+    def test_reserva_cadastros_por_crm_nome_e_convenio(self):
+        from integracao import cadastros_reserva as cad
+        with transaction() as c:
+            c.execute("INSERT T_Medicos VALUES (41001,N'Outro solicitante',91001),(41002,N'Nome repetido',91002),(41003,N'Nome repetido',91002)")
+            c.execute("INSERT T_Convenios VALUES (41001,N'Convênio teste'),(41002,N'Convênio repetido'),(41003,N'Convênio repetido')")
+            self.assertEqual(cad.medico(c,'CRM 091001-SP','Médico Teste'),41001)
+            self.assertEqual(cad.medico(c,'91002',' medico teste '),23)
+            self.assertEqual(cad.medico(c,None,'Nome repetido'),0)
+            self.assertEqual(cad.convenio(c,' convenio teste '),41001)
+            self.assertIsNone(cad.convenio(c,'Convênio repetido'))
+            self.assertIsNone(cad.convenio(c,'Desconhecido'))
+
     def test_stages_are_independent(self):
         exam=self.prepare(31)
         with transaction() as c:
             op.reserve(c,7,[31],2,3,"operador")
             row=c.execute("SELECT unidade_reserva,unidade_entrada,unidade_execucao,Data_Entrada FROM T_Exames WHERE Id_Exame=?",exam).fetchone()
-            self.assertEqual(tuple(row),(1,None,None,None))
+            self.assertEqual(tuple(row[:3]),(1,None,None))
+            entrada=c.execute('SELECT CAST(integrador_recebido_em AS datetime) FROM t_pedidos_ame2 WHERE id_origem_int=7 AND id_item_pedido=31').fetchval()
+            self.assertIsNotNone(entrada)
+            self.assertEqual(row[3],entrada)
             op.register_unit(c,7,31,exam,"entrada",2,None,"operador")
             op.register_unit(c,7,31,exam,"execucao",1,None,"operador")
         with self.assertRaises(HTTPException),transaction() as c:

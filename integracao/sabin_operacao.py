@@ -1,5 +1,6 @@
 """Recepção do Albert Sabin. Somente a identificação local usa a amostra do IAP."""
 import json
+from . import cadastros_reserva
 from . import paciente_importacao as pi, pacientes, sabin
 from .db import conflict, event, one, unit_ok
 from .numeracao import ALOCAR_E_CRIAR_FICHAS
@@ -83,7 +84,7 @@ def detail(c,origin,pedido):
 
 
 def reserve(c,origin,item,patient,unit,kind,user):
-    r=one(c.execute("""SELECT iap_id_exame,iap_status,iap_conferido,vinculo,dt_pedido,nm_medico,observacao_pedido
+    r=one(c.execute("""SELECT iap_id_exame,iap_status,iap_conferido,vinculo,dt_pedido,nm_medico,observacao_pedido,integrador_recebido_em
         FROM dbo.IntegradorFilaSabin WHERE id_origem_int=? AND id_item_pedido=?""",origin,item),'Item Sabin não localizado.')
     if r.iap_status or not r.iap_conferido or r.vinculo!=patient:
         conflict('Confira o paciente e a situação do item antes de reservar.')
@@ -98,12 +99,15 @@ def reserve(c,origin,item,patient,unit,kind,user):
         payment=int(cfg[0] or 0)
     except (ValueError,TypeError):
         conflict('Confira a origem de pagamento do Albert Sabin.')
-    doctor=c.execute("""SELECT COALESCE((SELECT CASE WHEN COUNT(*)=1 THEN MAX(No_Medico) END FROM dbo.T_Medicos
-        WHERE No_Medico>0 AND Nome_Medico COLLATE Latin1_General_CI_AI=?),(SELECT No_Medico FROM dbo.T_Medicos WHERE No_Medico=?),0)""",r.nm_medico,cfg[2]).fetchval()
+    dados=json.loads(c.execute("SELECT cabecalho FROM dbo.IntegradorSabinItem WHERE origem=? AND item=?",origin,item).fetchval())
+    solicitante=dados.get('solicitante') or {}
+    crm=solicitante.get('numeroConselho') if (solicitante.get('tipoConselho') or 'CRM').upper()=='CRM' else None
+    doctor=cadastros_reserva.medico(c,crm,r.nm_medico,cfg[2])
+    convenio=cadastros_reserva.convenio(c,(dados.get('convenio') or {}).get('descricaoConvenio'))
     exam=c.execute("""DECLARE @pac int=?,@tipo int=?,@med int=?,@pag int=?,@proced nvarchar(255)=?,@unidade int=?,
-        @data datetime2=?,@clinica nvarchar(max)=?,@prefixo char(1)=?,@ano smallint=?,@restam int=1;
+        @data datetime2=?,@clinica nvarchar(max)=?,@prefixo char(1)=?,@ano smallint=?,@restam int=1,@entrada datetime2=?,@convenio int=?;
         DECLARE @nums TABLE(exame nvarchar(9) PRIMARY KEY);
-        """+ALOCAR_E_CRIAR_FICHAS+"SELECT exame FROM @nums",patient,kind,doctor,payment,cfg[1],unit,r.dt_pedido,r.observacao_pedido or '',prefix,yr).fetchval()
+        """+ALOCAR_E_CRIAR_FICHAS+"SELECT exame FROM @nums",patient,kind,doctor,payment,cfg[1],unit,r.dt_pedido,r.observacao_pedido or '',prefix,yr,r.integrador_recebido_em,convenio).fetchval()
     one(c.execute("""UPDATE dbo.IntegradorSabinItem SET exame_iap=? OUTPUT inserted.item WHERE origem=? AND item=? AND exame_iap IS NULL""",exam,origin,item),'O vínculo do item mudou.')
     event(c,origin,item,exam,'RESERVA',unit,user)
     return dict(item=str(item),exame=exam)

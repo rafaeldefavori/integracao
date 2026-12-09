@@ -9,6 +9,7 @@ from fastapi import Query, APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pathlib import Path
 from pydantic import BaseModel, Field, ConfigDict, field_validator
+from . import cadastros_reserva
 from .db import transaction, records, conflict, lock_source, one, event
 
 router=APIRouter()
@@ -288,12 +289,13 @@ def reserve(c,source,key,patient,unit,kind,user):
     prefix=one(c.execute("""SELECT Prefixo_Codigo FROM dbo.T_Tipos_Exame WHERE No_Tipo_Exame=? AND Tipo_Geral=?
         AND Prefixo_Codigo LIKE '[A-Z]'""",kind,int(r.tipo=='ANATO')),'Selecione um tipo de exame compatível com a requisição.')[0].strip()
     yr=c.execute('SELECT YEAR(GETDATE())').fetchval();app_lock(c,f'IAP_ID_EXAME_{prefix}{yr%100:02}')
-    doctor=c.execute('SELECT CASE WHEN COUNT(*)=1 THEN MAX(No_Medico) END FROM dbo.T_Medicos WHERE No_Medico>0 AND Nome_Medico COLLATE Latin1_General_CI_AI=?',f['medico']).fetchval()
+    doctor=cadastros_reserva.medico(c,f.get('crm'),f.get('medico'))
+    convenio=cadastros_reserva.convenio(c,f.get('convenio'))
     clinical='\n'.join(x for x in [m.descricao,f['clinica'],*(f'{k}: {v}' for k,v in f['dados'].items() if v)] if x)
     exam=c.execute("""DECLARE @pac int=?,@tipo int=?,@med int=?,@pag int=?,@proced nvarchar(255)=?,@unidade int=?,
-        @data datetime2=?,@clinica nvarchar(max)=?,@prefixo char(1)=?,@ano smallint=?,@restam int=1;
+        @data datetime2=?,@clinica nvarchar(max)=?,@prefixo char(1)=?,@ano smallint=?,@restam int=1,@entrada datetime2=CONVERT(datetime2,(CAST(? AS datetime2) AT TIME ZONE 'UTC') AT TIME ZONE 'E. South America Standard Time'),@convenio int=?;
         DECLARE @nums TABLE(exame nvarchar(9) PRIMARY KEY);
-        """+ALOCAR_E_CRIAR_FICHAS+"SELECT exame FROM @nums",patient,kind,doctor or 0,r.origem_pagto,r.procedencia,unit,date.fromisoformat(f['data']),clinical,prefix,yr).fetchval()
+        """+ALOCAR_E_CRIAR_FICHAS+"SELECT exame FROM @nums",patient,kind,doctor or 0,r.origem_pagto,r.procedencia,unit,date.fromisoformat(f['data']),clinical,prefix,yr,r.importado,convenio).fetchval()
     c.execute('UPDATE dbo.IntegradorMaterialManual SET exame=? WHERE item=?',exam,key)
     refresh_exam(c,m.pedido)
     event(c,source,key,exam,'RESERVA',unit,user)

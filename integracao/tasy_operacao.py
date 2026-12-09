@@ -1,4 +1,5 @@
 """Operações locais nas prescrições do Sepaco. Cada vínculo do Delphi representa um exame."""
+from . import cadastros_reserva
 from .numeracao import ALOCAR_E_CRIAR_FICHAS
 from . import operations, paciente_importacao, pacientes
 from .db import conflict, event, lock_source, one, records, unit_ok
@@ -157,10 +158,9 @@ def reserve(c,origin,key,patient,unit,kind,total,user):
     yr=c.execute('SELECT YEAR(GETDATE())').fetchval()
     app_lock(c,f'IAP_ID_EXAME_{prefix}{yr%100:02}')
     cfg=c.execute("SELECT ORIGEM,PROCEDENCIA,NO_MEDICO_PADRAO FROM dbo.t_config_integracoes WHERE id_origem_int=?",origin).fetchone()
-    doctor=c.execute("""SELECT CASE WHEN COUNT(*)=1 THEN MAX(No_Medico) END FROM dbo.T_Medicos
-        WHERE No_Medico>0 AND Nome_Medico COLLATE Latin1_General_CI_AI=?""",r.medico).fetchval()
-    if not doctor and cfg[2]:
-        doctor=c.execute('SELECT No_Medico FROM dbo.T_Medicos WHERE No_Medico=?',cfg[2]).fetchval()
+    dados=c.execute("SELECT NR_CRM,DS_CONVENIO,DT_RECEBIMENTO FROM dbo.T_Tasy_Prescricoes WHERE ID=?",key).fetchone()
+    doctor=cadastros_reserva.medico(c,dados.NR_CRM,r.medico,cfg[2])
+    convenio=cadastros_reserva.convenio(c,dados.DS_CONVENIO)
     try:
         payment=int(cfg[0] or 0)
     except (TypeError,ValueError):
@@ -168,7 +168,7 @@ def reserve(c,origin,key,patient,unit,kind,total,user):
     # Cada tabela recebe o lote completo antes de devolver o resultado ao ODBC.
     c.execute("""DECLARE @origem int=?,@seq bigint=?,@presc bigint=?,@codigo int=?,@pac int=?,@tipo int=?,
             @med int=?,@pag int=?,@proced nvarchar(255)=?,@unidade int=?,@data datetime2=?,@clinica nvarchar(max)=?,
-            @usuario nvarchar(128)=?,@prefixo char(1)=?,@ano smallint=?,@restam int=?;
+            @usuario nvarchar(128)=?,@prefixo char(1)=?,@ano smallint=?,@restam int=?,@entrada datetime2=?,@convenio int=?;
         DECLARE @nums TABLE(exame nvarchar(9) PRIMARY KEY);
         DECLARE @links TABLE(id bigint,exame nvarchar(9));
         """+ALOCAR_E_CRIAR_FICHAS+"""
@@ -178,7 +178,7 @@ def reserve(c,origin,key,patient,unit,kind,total,user):
         INSERT dbo.IntegradorEvento(origem,item,exame,operacao,unidade,usuario)
             SELECT @origem,id*2+1,exame,'RESERVA',@unidade,@usuario FROM @links;
         SELECT exame FROM @links ORDER BY exame""",origin,key,r.pedido,r.codigo,patient,kind,doctor or 0,payment,cfg[1],unit,
-        r.dt_pedido,r.clinica or '',user,prefix,yr,total-len(existing))
+        r.dt_pedido,r.clinica or '',user,prefix,yr,total-len(existing),dados.DT_RECEBIMENTO,convenio)
     generated=[row[0].strip() for row in c.fetchall()]
     current=linked_exams(c,r)
     if len(current)!=total or set(current)!=set(existing+generated):

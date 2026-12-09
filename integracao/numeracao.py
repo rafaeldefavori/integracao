@@ -25,7 +25,7 @@ ALOCAR_E_CRIAR_FICHAS = """
             END;
         END;
         INSERT dbo.T_Exames(Id_Exame,No_Paciente,Data_Exame,No_Tipo_Exame,No_Medico,Tipo_Convenio,
-            Procedencia,Local_Entrega,unidade_reserva,Data_Entrada,Laudo_Pronto,Laudo_Liberado)
-            SELECT exame,@pac,COALESCE(@data,GETDATE()),@tipo,@med,@pag,@proced,'Internet',@unidade,NULL,0,0 FROM @nums;
+            Procedencia,Local_Entrega,unidade_reserva,Data_Entrada,No_Convenio,Laudo_Pronto,Laudo_Liberado)
+            SELECT exame,@pac,COALESCE(@data,GETDATE()),@tipo,@med,@pag,@proced,'Internet',@unidade,@entrada,@convenio,0,0 FROM @nums;
         INSERT dbo.T_Exames_Anato(Id_Exame,Dados_Clinicos,Id_Relatorio) SELECT exame,@clinica,9 FROM @nums;
 """

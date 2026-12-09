@@ -2,6 +2,7 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 
 from fastapi import HTTPException
 
+from . import cadastros_reserva
 from . import laudos
 from .db import records, conflict, event, lock_source, one, queue_table, unit_ok
 
@@ -34,18 +35,16 @@ def reserve(c, origin, items, unit, kind, user):
     new_items = [item for item in items if not previous[item]]
     if new_items:
         slots = ",".join("?" for _ in new_items)
-        c.execute(f"""UPDATE e SET unidade_reserva=?, No_Tipo_Exame=?, Data_Entrada=NULL,
-            No_Medico=CASE WHEN m.total=1 THEN m.medico ELSE e.No_Medico END
-            FROM dbo.T_Exames e
-            JOIN dbo.t_pedidos_ame2 p ON p.iap_id_exame=e.Id_Exame
-            OUTER APPLY (SELECT COUNT_BIG(*) AS total,MAX(No_Medico) AS medico
-                FROM dbo.T_Medicos WHERE No_Medico<>0
-                AND LTRIM(RTRIM(Nome_Medico)) COLLATE Latin1_General_CI_AI
-                    =NULLIF(LTRIM(RTRIM(p.nm_medico)),N'') COLLATE Latin1_General_CI_AI) m
-            WHERE p.id_origem_int=? AND p.id_item_pedido IN ({slots});
-            SELECT @@ROWCOUNT""", unit, kind, origin, *new_items)
-        if c.fetchone()[0] != len(new_items):
+        novos = c.execute(f"""SELECT p.iap_id_exame,p.crm_medico,p.nm_medico,p.convenio,p.integrador_recebido_em,e.No_Medico
+            FROM dbo.t_pedidos_ame2 p JOIN dbo.T_Exames e ON e.Id_Exame=p.iap_id_exame
+            WHERE p.id_origem_int=? AND p.id_item_pedido IN ({slots})""",origin,*new_items).fetchall()
+        if len(novos)!=len(new_items):
             conflict("Um exame reservado não tem ficha ativa. O lote foi revertido.")
+        for exam,crm,nome,plano,entrada,padrao in novos:
+            doctor=cadastros_reserva.medico(c,crm,nome,padrao)
+            convenio=cadastros_reserva.convenio(c,plano)
+            c.execute("""UPDATE dbo.T_Exames SET unidade_reserva=?,No_Tipo_Exame=?,Data_Entrada=?,
+                No_Medico=?,No_Convenio=COALESCE(?,No_Convenio) WHERE Id_Exame=?""",unit,kind,entrada,doctor,convenio,exam)
         c.execute(f"""INSERT dbo.IntegradorEvento(origem,item,exame,operacao,unidade,usuario)
             SELECT id_origem_int,id_item_pedido,LTRIM(RTRIM(iap_id_exame)),'RESERVA',?,?
             FROM dbo.t_pedidos_ame2 WHERE id_origem_int=? AND id_item_pedido IN ({slots})""",

@@ -4,6 +4,7 @@ from datetime import date
 
 from fastapi import HTTPException
 
+from . import cadastros_reserva
 from .rastreio import registrar
 from . import pacientes, paciente_importacao
 from .mysql_unimed import mysql_reader
@@ -275,19 +276,6 @@ def confirm(c, origin, receipt, previous, patient, reason, user):
               origin,receipt,patient,user,reason or None)
 
 
-def reservation_doctor(c, crm, default):
-    # T_Medicos.CRM é numeric(18,0). O recebimento mantém o texto original.
-    digits = str(crm or '').strip().lstrip('0')
-    if 0 < len(digits) <= 18 and digits.isascii() and digits.isdecimal():
-        match = c.execute("""SELECT MIN(No_Medico) FROM dbo.T_Medicos
-            WHERE CRM=? AND No_Medico>0 HAVING COUNT(*)=1""", int(digits)).fetchone()
-        if match:
-            return match[0]
-    if default and c.execute("SELECT 1 FROM dbo.T_Medicos WHERE No_Medico=? AND No_Medico>0", default).fetchone():
-        return default
-    return 0
-
-
 def reserve(c, origin, receipt, patient, unit, kind, user, selected=None):
     current,raw,confirmed = order(c,origin,receipt,lock=True)
     if not patient or current!=patient or confirmed!=patient:
@@ -310,12 +298,14 @@ def reserve(c, origin, receipt, patient, unit, kind, user, selected=None):
         conflict('Itens ausentes ou divergentes no legado. Confira a importação.')
     if c.execute('SELECT COUNT_BIG(*) FROM dbo.T_Unimed_Itens WITH(HOLDLOCK) WHERE IdRecebimento=?',receipt).fetchone()[0]!=len(items):
         conflict('A lista de itens do pedido mudou. Confira a importação.')
-    doctor = reservation_doctor(c, json.loads(raw).get('crmSolicitante'), cfg.NO_MEDICO_PADRAO)
+    dados = json.loads(raw)
+    doctor = cadastros_reserva.medico(c, dados.get('crmSolicitante'), dados.get('medicoSolicitante'), cfg.NO_MEDICO_PADRAO)
+    convenio = cadastros_reserva.convenio(c, dados.get('convenio'))
     exams = []
     for item,_ in items:
         if selected is not None and item not in selected:
             continue
-        state=one(c.execute("SELECT iap_status,iap_conferido,iap_id_exame FROM dbo.IntegradorFilaUnimed WHERE id_origem_int=? AND id_item_pedido=?",
+        state=one(c.execute("SELECT iap_status,iap_conferido,iap_id_exame,integrador_recebido_em FROM dbo.IntegradorFilaUnimed WHERE id_origem_int=? AND id_item_pedido=?",
                             origin,item),"Item não localizado.")
         if state.iap_status=="CANCELADO" and selected is None:
             continue
@@ -337,8 +327,8 @@ def reserve(c, origin, receipt, patient, unit, kind, user, selected=None):
         if len(rows)!=1:
             conflict('Reserva incompleta. O lote foi revertido.')
         exam = rows[0][0]
-        if c.execute("""UPDATE dbo.T_Exames SET unidade_reserva=?,No_Tipo_Exame=?,Data_Entrada=NULL
-            WHERE Id_Exame=? AND No_Paciente=?; SELECT @@ROWCOUNT""",unit,kind,exam,patient).fetchone()[0]!=1:
+        if c.execute("""UPDATE dbo.T_Exames SET unidade_reserva=?,No_Tipo_Exame=?,Data_Entrada=?,No_Convenio=COALESCE(?,No_Convenio)
+            WHERE Id_Exame=? AND No_Paciente=?; SELECT @@ROWCOUNT""",unit,kind,state.integrador_recebido_em,convenio,exam,patient).fetchone()[0]!=1:
             conflict('A ficha do exame não corresponde ao paciente conferido.')
         event(c,origin,item,exam,'RESERVA',unit,user)
         exams.append(exam)
