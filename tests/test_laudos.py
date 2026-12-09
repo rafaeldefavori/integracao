@@ -50,3 +50,15 @@ class ReportBackendTests(unittest.TestCase):
                 laudos.httpx, "Client", side_effect=lambda **kw:client(transport=httpx.MockTransport(reply), **kw)):
                 state, status, _ = laudos.post_unimed(laudos.UNIMED_URL, "teste", 99, 2, b"%PDF-1.4")
                 self.assertEqual((state, status), (expected, code))
+
+    def test_unimed_configuration_reports_the_field(self):
+        with patch.dict(os.environ, UNIMED_AUTHORIZATION="teste"):
+            for value in (None, "   ", laudos.UNIMED_URL, laudos.UNIMED_URL + "/"):
+                self.assertEqual(laudos.unimed_destination(value), (laudos.UNIMED_URL, "teste"))
+            with self.assertRaises(HTTPException) as error:
+                laudos.unimed_destination("https://outra.invalid/")
+            self.assertIn("ENDPOINT_DEVOLUCAO", error.exception.detail)
+        for value, reason in [("", "ausente"), ("abc\ndef", "inválidos")]:
+            with patch.dict(os.environ, UNIMED_AUTHORIZATION=value), self.assertRaises(HTTPException) as error:
+                laudos.unimed_destination(None)
+            self.assertIn(reason, error.exception.detail)

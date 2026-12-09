@@ -395,6 +395,20 @@ def stored_pdf(c,origin,item,exam,mv=False):
 UNIMED_URL = "https://cschl.unimedpiracicaba.com.br/wshosp/rest/services/receive-iap-pdf"
 
 
+def unimed_destination(configured_url):
+    url = (configured_url or "").strip() or UNIMED_URL
+    if url not in (UNIMED_URL, UNIMED_URL + "/"):
+        conflict("ENDPOINT_DEVOLUCAO da Unimed Piracicaba difere do endereço autorizado. "
+                 "Use " + UNIMED_URL + " ou deixe o campo vazio.")
+    authorization = os.getenv("UNIMED_AUTHORIZATION", "").strip()
+    if not authorization:
+        conflict("UNIMED_AUTHORIZATION ausente no serviço de envio. Configure a variável no arquivo "
+                 "de ambiente usado pelo Docker Compose e recrie os serviços.")
+    if not authorization.isascii() or not authorization.isprintable():
+        conflict("UNIMED_AUTHORIZATION contém caracteres inválidos. Confira o valor integral do cabeçalho Authorization.")
+    return UNIMED_URL, authorization
+
+
 def post_unimed(url, authorization, parent, code, pdf):
     payload = {"codigoPai": str(parent), "codigo": str(code), "pdfBase64": base64.b64encode(pdf).decode("ascii")}
     headers = {"Authorization": authorization, "X-UNIMED-VERSION": "1.0.0.0.0"}
@@ -428,10 +442,7 @@ def send_unimed(body, user, *, run=None):
             chart, patient = eligible(c, body, user, permission)
             password = c.execute("SELECT Senha_Usuario FROM dbo.T_Usuarios WHERE Id_Usuario=? AND ativo=1", user).fetchval()
             url = c.execute("SELECT ENDPOINT_DEVOLUCAO FROM dbo.t_config_integracoes WHERE id_origem_int=?", body.origem).fetchval()
-            url = (url or UNIMED_URL).strip()
-            authorization = os.getenv("UNIMED_AUTHORIZATION", "").strip()
-            if url != UNIMED_URL or not authorization or not authorization.isascii() or not authorization.isprintable():
-                conflict("Confira ENDPOINT_DEVOLUCAO e UNIMED_AUTHORIZATION para a Unimed Piracicaba.")
+            url, authorization = unimed_destination(url)
             if not password:
                 conflict("O login do operador não está disponível para gerar o PDF.")
         pdf = generate(user, password, body.exame, chart, "Unimed Piracicaba")
