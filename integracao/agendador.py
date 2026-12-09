@@ -1,4 +1,4 @@
-"""Worker de homologação. Processa exclusivamente simulações locais do Salutem."""
+"""Worker de homologação. Processa os envios de laudos por origem."""
 import logging
 import signal
 from datetime import timedelta
@@ -18,8 +18,8 @@ def enqueue_due(c,now):
         following=agenda.next_time(now,slot.horario)
         # Após uma parada longa, uma execução recupera a fila atual por horário.
         planned=following-timedelta(days=1)
-        c.execute("""INSERT dbo.IntegradorAgendaExecucao(agenda,prevista,origem,responsavel,cenario,tasy_modo)
-            SELECT a.id,?,o.origem,a.responsavel,a.cenario,a.tasy_modo FROM dbo.IntegradorAgendaEnvio a
+        c.execute("""INSERT dbo.IntegradorAgendaExecucao(agenda,prevista,origem,responsavel,cenario,tasy_modo,unimed_real)
+            SELECT a.id,?,o.origem,a.responsavel,a.cenario,a.tasy_modo,a.unimed_real FROM dbo.IntegradorAgendaEnvio a
             JOIN dbo.IntegradorAgendaOrigem o ON o.agenda=a.id WHERE a.id=?
             AND NOT EXISTS (SELECT 1 FROM dbo.IntegradorAgendaExecucao r
                 WHERE r.agenda=a.id AND r.prevista=? AND r.origem=o.origem)""",planned,slot.id,planned)
@@ -33,6 +33,10 @@ def prepare(c,run):
     except HTTPException as error:
         c.execute("UPDATE dbo.IntegradorAgendaExecucao SET erro=?,encerrada=SYSUTCDATETIME() WHERE id=?",
                   error.detail,run.id)
+        return
+    if situation=="unimed" and not run.unimed_real:
+        c.execute("UPDATE dbo.IntegradorAgendaExecucao SET erro=?,encerrada=SYSUTCDATETIME() WHERE id=?",
+                  "Envio real da Unimed desabilitado neste horário.",run.id)
         return
     mv=mode(situation)
     ready=laudos.ready_to_send(mv)
@@ -57,7 +61,7 @@ def tick(now=None):
             return False
         with transaction() as c:
             enqueue_due(c,now or agenda.local_now())
-            run=c.execute("""SELECT TOP(1) id,origem,cenario,responsavel,preparada,tasy_modo
+            run=c.execute("""SELECT TOP(1) id,origem,cenario,responsavel,preparada,tasy_modo,unimed_real
                 FROM dbo.IntegradorAgendaExecucao WHERE encerrada IS NULL ORDER BY id""").fetchone()
         if not run:
             return False
@@ -79,13 +83,16 @@ def tick(now=None):
                 return True
         body=SimpleNamespace(origem=run.origem,item=row.item,exame=row.exame.strip(),cenario=run.cenario)
         try:
-            if run.tasy_modo=="concatenado":
-                with transaction() as c:
-                    sepaco=origin_ok(c,run.origem,unimed=True,tasy=True,sabin=True)=="tasy"
-                if sepaco:
-                    laudos.simulate_tasy_group(body,run.responsavel,run=run.id)
-                    return True
-            laudos.simulate(body,run.responsavel,run=run.id)
+            with transaction() as c:
+                system=origin_ok(c,run.origem,unimed=True,tasy=True,sabin=True)
+            if system=="unimed" and run.unimed_real:
+                laudos.send_unimed(body,run.responsavel,run=run.id)
+            elif system=="unimed":
+                raise HTTPException(409,"Envio real da Unimed desabilitado neste horário.")
+            elif system=="tasy" and run.tasy_modo=="concatenado":
+                laudos.simulate_tasy_group(body,run.responsavel,run=run.id)
+            else:
+                laudos.simulate(body,run.responsavel,run=run.id)
         except HTTPException as error:
             state="IGNORADO" if error.status_code==409 else "FALHA"
             with transaction() as c:

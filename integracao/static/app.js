@@ -630,14 +630,14 @@ function orderRow(r) {
   }
   if (canAssociate(r)) actions.append(button('Associar exame existente',()=>existingExamDialog(r)));
   if (!state.remote && r.exame) {
-    if (r.enviado && (!isUnimed() || r.envioSimulado)) {
+    if (r.enviado && (!isUnimed() || r.envioEstado==='ENVIADO')) {
       const pdf = dom('a',simulatedDelivery?'Ver laudo da simulação':'Ver laudo enviado');
       pdf.href = 'api/laudos/enviado?'+new URLSearchParams(binding(r));
       pdf.target = '_blank'; pdf.rel = 'noopener'; actions.append(pdf);
     } else if (r.envioEstado==='A_CONFIRMAR' && permission('cancelar')) {
       actions.append(button('Conferir entrega',()=>deliveryReview(r)));
     } else if (!isManual() && r.laudoDisponivel && r.statusEnvio==null && permission('operar')) {
-      actions.append(button(r.envioEstado==='FALHA'?'Repetir simulação':'Simular envio',()=>deliveryDialog(r),'primary'));
+      actions.append(button(isUnimed()?'Enviar laudo à Unimed':r.envioEstado==='FALHA'?'Repetir simulação':'Simular envio',()=>deliveryDialog(r),'primary'));
     }
   }
   if (isTasy() && r.conferido && canConfirm(r)) actions.append(button(r.exame?'Ajustar quantidade':'Reservar exames',()=>batch([r])));
@@ -845,6 +845,17 @@ async function details(r) {
   }));
 }
 async function deliveryDialog(r) {
+  if (isUnimed()) {
+    const out=show('Enviar laudo à Unimed Piracicaba','Pedido '+orderName(r));
+    out.append(fields([['Paciente',r.paciente],['Exame',r.exame],['Código pai',r.codigoPai],['Código do item',r.codigo]]));
+    out.append(dom('p','O PDF deste exame será transmitido à Unimed Piracicaba.'));
+    out.append(button('Confirmar envio real',async()=>{
+      const result=await api('api/unimed/laudos/enviar','POST',binding(r));
+      await refreshItem(r,result.mensagem);
+      if(result.estado!=='ENVIADO') say(result.mensagem,true);
+    },'primary'));
+    return;
+  }
   const target = await api('api/laudos/preparar-simulacao?'+new URLSearchParams(binding(r)));
   const out = show(isSabin()?'Simular envio ao Albert Sabin':isTasy()?'Simular envio ao Sepaco':isUnimed()?'Simular envio à Unimed':'Simular envio ao AME','Pedido '+orderName(r));
   out.append(fields([['Exame',r.exame],['Paciente',r.paciente],['Origem',$('origem').selectedOptions[0].text],
@@ -868,7 +879,7 @@ async function deliveryDialog(r) {
   out.append(actions);
 }
 function deliveryReview(r) {
-  const out = show('Conferir entrega no Salutem','Pedido '+orderName(r)+' · '+r.exame);
+  const out = show(isUnimed()?'Conferir entrega na Unimed':'Conferir entrega no Salutem','Pedido '+orderName(r)+' · '+r.exame);
   out.append(dom('p','Confira o prontuário no sistema de origem e registre o resultado da verificação.'));
   const reason = field(out,'Como o recebimento foi verificado?','');
   reason.maxLength=300;
@@ -1333,11 +1344,11 @@ async function showSchedule(view={list:'horarios',page:0,top:0}) {
     }
     let headers,rows;
     if(slots) {
-      headers=['Horário','Situação','Integrações','Retorno simulado','Responsável','Próxima execução'];
+      headers=['Horário','Situação','Integrações','Envio por origem','Responsável','Próxima execução'];
       if(canEdit) headers.push('Ações');
       rows=visible.map(slot=>{
         const cells=[dom('strong',slot.horario),scheduleBadge(slot.ativo?'Ativo':'Pausado',slot.ativo?'ok':''),
-          slot.origens.map(scheduleOrigin).join(', '),slot.cenario==='positivo'?'Aceite':'Recusa',
+          slot.origens.map(scheduleOrigin).join(', '),[...new Set(slot.origens.map(id=>state.context.origens.some(o=>o.id===id && o.situacao==='unimed')?(slot.unimedReal?'Unimed real':'Unimed pausada'):(slot.cenario==='positivo'?'Aceite simulado':'Recusa simulada')))].join(' · '),
           slot.responsavel,slot.ativo?plannedTime(slot.proxima):'—'];
         if(canEdit) {
           const edit=button('Editar',()=>editSchedule(slot,currentView()));
@@ -1393,12 +1404,20 @@ function editSchedule(slot,view) {
   scenario.value=slot?.cenario||'positivo';resultLabel.append(scenario);grid.append(resultLabel);
   const activeLabel=dom('label','Horário ativo','schedule-check'),active=dom('input');active.type='checkbox';
   active.checked=slot?.ativo??true;activeLabel.prepend(active);grid.append(activeLabel);
-  out.append(grid,dom('p','O Delphi gera um PDF por exame e o integrador simula a resposta. O aceite dá baixa na homologação. A recusa mantém o laudo na fila.'));
+  const realLabel=dom('label','Enviar laudos reais à Unimed neste horário','schedule-check'),real=dom('input');
+  real.type='checkbox';real.checked=Boolean(slot?.unimedReal);realLabel.prepend(real);grid.append(realLabel);
+  const sync=()=>{
+    updateMode();
+    const systems=origins.filter((o,i)=>choices[i].checked).map(o=>o.situacao);
+    realLabel.hidden=!systems.includes('unimed');
+    resultLabel.hidden=!systems.some(s=>s!=='unimed');
+  };
+  group.onchange=sync;sync();out.append(grid);
   const actions=dom('div',null,'actions');
   actions.append(button('Voltar',()=>showSchedule(view)),button('Salvar horário',async()=>{
     const selected=choices.filter(c=>c.checked).map(c=>Number(c.value));
     if(!clock.value || !selected.length) throw new Error('Informe o horário e selecione ao menos uma integração.');
-    const payload={horario:clock.value,origens:selected,ativo:active.checked,cenario:scenario.value};
+    const payload={horario:clock.value,origens:selected,ativo:active.checked,cenario:scenario.value,unimedReal:!realLabel.hidden && real.checked};
     if(tasySelected()) payload.tasyModo=mode.value;
     if(slot) Object.assign(payload,{id:slot.id,versao:slot.versao});
     await api('api/agenda','POST',payload);await showSchedule(view);
@@ -1414,7 +1433,7 @@ async function showRunItems(run,view,cursors=['0']) {
     out.append(dom('p','Nenhum pedido nesta página.','empty'));
   } else {
     const rows=page.items.map(row=>{
-      const status={ENVIADO:'Aceite simulado',FALHA:'Falha',IGNORADO:'Ignorado'}[row.estado]||'Na fila';
+      const status={ENVIADO:'Aceito',FALHA:'Falha',IGNORADO:'Ignorado'}[row.estado]||'Na fila';
       const tone={ENVIADO:'ok',FALHA:'fail'}[row.estado]||'';
       return [dom('strong',row.exame),orderName(row),scheduleBadge(status,tone),row.detalhe||'—'];
     });

@@ -33,3 +33,20 @@ class ReportBackendTests(unittest.TestCase):
     def test_salutem_payload_prepared_for_simulation(self):
         self.assertEqual(laudos.envelope(10,20,b"%PDF-1.4"),
             {"itemPedidoExameId":"10","pacienteId":"20","crm":"","arquivo":"JVBERi0xLjQ="})
+
+    def test_unimed_receipt_contract(self):
+        import json
+        cases = [(200, {"status":200, "active":"File received successfully.", "path":"/receive-iap-pdf"}, "ENVIADO"),
+                 (200, {}, "A_CONFIRMAR"), (422, {}, "FALHA"), (503, {}, "A_CONFIRMAR")]
+        client = httpx.Client
+        for code, body, expected in cases:
+            def reply(request):
+                self.assertEqual(str(request.url), laudos.UNIMED_URL)
+                self.assertEqual(request.headers["Authorization"], "teste")
+                self.assertEqual(request.headers["X-UNIMED-VERSION"], "1.0.0.0.0")
+                self.assertEqual(json.loads(request.content), {"codigo":"2","codigoPai":"99","pdfBase64":"JVBERi0xLjQ="})
+                return httpx.Response(code, json=body)
+            with self.subTest(code=code, expected=expected), patch.object(
+                laudos.httpx, "Client", side_effect=lambda **kw:client(transport=httpx.MockTransport(reply), **kw)):
+                state, status, _ = laudos.post_unimed(laudos.UNIMED_URL, "teste", 99, 2, b"%PDF-1.4")
+                self.assertEqual((state, status), (expected, code))

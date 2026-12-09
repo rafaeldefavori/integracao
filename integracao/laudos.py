@@ -82,8 +82,12 @@ def exclusive(mv):
     return (UNIQUE_TASY if mv=="tasy" else UNIQUE_UNIMED if mv else UNIQUE_EXAM)+free
 
 
+def prior_delivery(mv):
+    return NO_PRIOR_DELIVERY.replace("AND log.estado", "AND log.simulado=0 AND log.estado") if mv is True else NO_PRIOR_DELIVERY
+
+
 def ready_to_send(mv):
-    return READY_TO_SEND.replace(UNIQUE_EXAM, exclusive(mv)).replace("p.prontuario>0","p.iap_conferido=1 AND p.vinculo>0") if mv else READY_TO_SEND.replace(UNIQUE_EXAM,exclusive(False))
+    return READY_TO_SEND.replace(NO_PRIOR_DELIVERY, prior_delivery(mv)).replace(UNIQUE_EXAM, exclusive(mv)).replace("p.prontuario>0","p.iap_conferido=1 AND p.vinculo>0") if mv else READY_TO_SEND.replace(UNIQUE_EXAM,exclusive(False))
 
 
 def url_checked(value, label):
@@ -160,7 +164,7 @@ def eligible(c, body, user, permission="operar"):
         COALESCE(e.No_Paciente,a.No_Paciente) AS paciente,
         CASE WHEN """+VISIBLE_ON_INTERNET+""" THEN 1 ELSE 0 END AS visivel,
         CASE WHEN """+exclusive(mv)+""" THEN 1 ELSE 0 END AS exclusivo,
-        CASE WHEN """+NO_PRIOR_DELIVERY+""" THEN 1 ELSE 0 END AS sem_entrega
+        CASE WHEN """+prior_delivery(mv)+""" THEN 1 ELSE 0 END AS sem_entrega
         FROM """+table+""" p WITH (UPDLOCK,HOLDLOCK)
         """+patient_joins(mv)+"""
         WHERE p.id_origem_int=? AND p.id_item_pedido=? AND p.iap_id_exame=?""" + (" AND p.iap_conferido=1 AND p.vinculo>0" if mv else ""),
@@ -232,7 +236,8 @@ def simulate(body,user,*,run=None):
     with sending(body.origem,body.item):
         with transaction() as c:
             situation=origin_ok(c,body.origem,unimed=True,tasy=True,sabin=True)
-            mv=situation=="unimed"
+            if situation=="unimed":
+                conflict("Use o envio real para a Unimed Piracicaba.")
             chart,patient = eligible(c,body,user,permission)
             pw = c.execute("SELECT Senha_Usuario FROM dbo.T_Usuarios WHERE Id_Usuario=? AND ativo=1",user).fetchone()
         try:
@@ -258,16 +263,6 @@ def simulate(body,user,*,run=None):
                 c.execute("UPDATE dbo.IntegradorEnvioSalutem SET estado=?,http_status=?,detalhe=? WHERE id=?",state,code,message,attempt_id)
                 if state=="ENVIADO":
                     record_delivery(c,body,user,"Entrega simulada via Albert Sabin" if situation=="sabin" else "Entrega simulada via Tasy Sepaco")
-            elif mv:
-                key=c.execute("SELECT codigo_pai,codigo FROM dbo.IntegradorFilaUnimed WHERE id_origem_int=? AND id_item_pedido=? AND iap_id_exame=?",
-                              body.origem,body.item,body.exame).fetchone()
-                if not key:
-                    conflict("O vínculo da Unimed mudou.")
-                # O PDF já está arquivado na tentativa. Guarde os dois identificadores do contrato MV.
-                c.execute("""UPDATE dbo.IntegradorEnvioSalutem SET estado=?,http_status=?,detalhe=?,codigo_pai=?,codigo=? WHERE id=?""",
-                          state,code,f"{message} Item {key[0]}/{key[1]}.",key[0],key[1],attempt_id)
-                if state=="ENVIADO":
-                    record_delivery(c,body,user,"Entrega simulada via Unimed Piracicaba")
             else:
                 c.execute("""UPDATE dbo.t_pedidos_ame2 SET iap_status='ENVIO WEB'
                     WHERE id_origem_int=? AND id_item_pedido=?""",body.origem,body.item)
@@ -346,17 +341,22 @@ def simulate_tasy_group(body,user,*,run=None):
 def reconcile(body,user):
     with sending(body.origem,body.item), transaction() as c:
         access(c,user,"cancelar")
-        origin_ok(c,body.origem)
+        situation = origin_ok(c,body.origem,unimed=True)
         row = c.execute("""SELECT prontuario,pdf,http_status FROM dbo.IntegradorEnvioSalutem WITH (UPDLOCK,HOLDLOCK)
             WHERE id=? AND origem=? AND item=? AND exame=? AND estado='A_CONFIRMAR'""",
             body.tentativa,body.origem,body.item,body.exame).fetchone()
         if not row:
             conflict("Esta tentativa já foi resolvida ou não pertence ao pedido.")
-        if row[2]==200 and not body.recebido:
+        if situation!="unimed" and row[2]==200 and not body.recebido:
             conflict("O Salutem já confirmou HTTP 200. Conclua a baixa local.")
         state = "ENVIADO" if body.recebido else "FALHA"
         message = "Recebimento confirmado na origem." if body.recebido else "Origem confirmou que não recebeu."
-        finish(c,body,body.tentativa,state,None,message,user,envelope(body.item,row[0],row[1]) if body.recebido else None)
+        if situation == "unimed":
+            if body.recebido:
+                record_delivery(c,body,user,"Recebimento conferido na Unimed Piracicaba")
+            c.execute("UPDATE dbo.IntegradorEnvioSalutem SET estado=?,detalhe=? WHERE id=?",state,message,body.tentativa)
+        else:
+            finish(c,body,body.tentativa,state,None,message,user,envelope(body.item,row[0],row[1]) if body.recebido else None)
         c.execute("""UPDATE dbo.IntegradorEnvioSalutem SET revisado_por=?,revisao=?,revisado_em=SYSUTCDATETIME()
                      WHERE id=?""",user,body.motivo,body.tentativa)
     return dict(estado=state,mensagem=message)
@@ -390,3 +390,68 @@ def stored_pdf(c,origin,item,exam,mv=False):
         except (KeyError,TypeError,ValueError,binascii.Error):
             pass
     raise HTTPException(404,"Este envio não possui uma cópia válida do PDF.")
+
+
+UNIMED_URL = "https://cschl.unimedpiracicaba.com.br/wshosp/rest/services/receive-iap-pdf"
+
+
+def post_unimed(url, authorization, parent, code, pdf):
+    payload = {"codigoPai": str(parent), "codigo": str(code), "pdfBase64": base64.b64encode(pdf).decode("ascii")}
+    headers = {"Authorization": authorization, "X-UNIMED-VERSION": "1.0.0.0.0"}
+    try:
+        with httpx.Client(trust_env=False, timeout=httpx.Timeout(60, connect=8)) as client:
+            response = client.post(url, headers=headers, json=payload)
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        return "FALHA", None, "Conexão com a Unimed não estabelecida."
+    except httpx.RequestError:
+        return "A_CONFIRMAR", None, "Resposta indisponível. Confira o recebimento na Unimed."
+    status = response.status_code
+    if status in (400, 401, 403, 404, 413, 415, 422, 429):
+        return "FALHA", status, f"Envio recusado pela Unimed (HTTP {status})."
+    if status == 200:
+        try:
+            result = response.json()
+        except ValueError:
+            result = None
+        if (isinstance(result, dict) and result.get("status") == 200 and
+                result.get("active") == "File received successfully." and result.get("path") == "/receive-iap-pdf"):
+            return "ENVIADO", status, "Recebimento do PDF confirmado pela Unimed (HTTP 200)."
+    return "A_CONFIRMAR", status, f"Resposta inconclusiva da Unimed (HTTP {status}). Confira o recebimento."
+
+
+def send_unimed(body, user, *, run=None):
+    permission = "agendar" if run is not None else "operar"
+    with sending(body.origem, body.item):
+        with transaction() as c:
+            if origin_ok(c, body.origem, unimed=True) != "unimed":
+                conflict("Envio real disponível somente para a Unimed Piracicaba.")
+            chart, patient = eligible(c, body, user, permission)
+            password = c.execute("SELECT Senha_Usuario FROM dbo.T_Usuarios WHERE Id_Usuario=? AND ativo=1", user).fetchval()
+            url = c.execute("SELECT ENDPOINT_DEVOLUCAO FROM dbo.t_config_integracoes WHERE id_origem_int=?", body.origem).fetchval()
+            url = (url or UNIMED_URL).strip()
+            authorization = os.getenv("UNIMED_AUTHORIZATION", "").strip()
+            if url != UNIMED_URL or not authorization or not authorization.isascii() or not authorization.isprintable():
+                conflict("Confira ENDPOINT_DEVOLUCAO e UNIMED_AUTHORIZATION para a Unimed Piracicaba.")
+            if not password:
+                conflict("O login do operador não está disponível para gerar o PDF.")
+        pdf = generate(user, password, body.exame, chart, "Unimed Piracicaba")
+        with transaction() as c:
+            if eligible(c, body, user, permission) != (chart, patient):
+                conflict("O paciente ou prontuário mudou. Atualize o pedido.")
+            key = c.execute("""SELECT codigo_pai,codigo FROM dbo.IntegradorFilaUnimed
+                WHERE id_origem_int=? AND id_item_pedido=? AND iap_id_exame=?""", body.origem, body.item, body.exame).fetchone()
+            if not key or None in tuple(key):
+                conflict("Confira os códigos do item da Unimed.")
+            attempt = c.execute("""INSERT dbo.IntegradorEnvioSalutem
+                (origem,item,exame,usuario,prontuario,destino,simulado,estado,detalhe,pdf,execucao,codigo_pai,codigo)
+                OUTPUT inserted.id VALUES(?,?,?,?,?,?,0,'A_CONFIRMAR',N'Envio iniciado. Confira o recebimento.',?,?,?,?)""",
+                body.origem, body.item, body.exame, user, chart, url, pdf, run, *key).fetchval()
+        state, status, message = post_unimed(url, authorization, *key, pdf)
+        with transaction() as c:
+            if state == "ENVIADO":
+                record_delivery(c, body, user, "Entrega via Unimed Piracicaba")
+            c.execute("UPDATE dbo.IntegradorEnvioSalutem SET estado=?,http_status=?,detalhe=? WHERE id=?",
+                      state, status, message, attempt)
+            if run is not None:
+                complete_scheduled_item(c, run, body, "IGNORADO" if state == "A_CONFIRMAR" else state, message)
+        return dict(simulado=False, estado=state, http_status=status, mensagem=message)

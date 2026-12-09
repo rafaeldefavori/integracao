@@ -17,6 +17,7 @@ class Schedule(BaseModel, extra="forbid"):
     tasyModo: Literal["unitario","concatenado"]="unitario"
     horario: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
     origens: list[Id] = Field(min_length=1,max_length=500)
+    unimedReal: bool = False
     ativo: bool
     cenario: Literal["positivo","negativo"]
 
@@ -61,16 +62,16 @@ def save(c,body,user,now):
         if not changed:
             conflict("Outro usuário alterou o horário. Atualize a agenda.")
         c.execute("DELETE dbo.IntegradorAgendaOrigem WHERE agenda=?",key)
-    c.execute("UPDATE dbo.IntegradorAgendaEnvio SET tasy_modo=? WHERE id=?",body.tasyModo,key)
+    c.execute("UPDATE dbo.IntegradorAgendaEnvio SET tasy_modo=?,unimed_real=? WHERE id=?",body.tasyModo,body.unimedReal,key)
     c.executemany("INSERT dbo.IntegradorAgendaOrigem(agenda,origem) VALUES(?,?)",
                   [(key,origin) for origin in body.origens])
-    c.execute("""INSERT dbo.IntegradorAgendaAlteracao(agenda,horario,ativo,cenario,origens,usuario,tasy_modo)
-        VALUES(?,?,?,?,?,?,?)""",key,body.horario,body.ativo,body.cenario,",".join(map(str,sorted(body.origens))),user,body.tasyModo)
+    c.execute("""INSERT dbo.IntegradorAgendaAlteracao(agenda,horario,ativo,cenario,origens,usuario,tasy_modo,unimed_real)
+        VALUES(?,?,?,?,?,?,?,?)""",key,body.horario,body.ativo,body.cenario,",".join(map(str,sorted(body.origens))),user,body.tasyModo,body.unimedReal)
     return {"id":key}
 
 
 def overview(c):
-    schedules=records(c.execute("""SELECT id,horario,ativo,cenario,proxima,responsavel,versao,tasy_modo AS tasyModo
+    schedules=records(c.execute("""SELECT id,horario,ativo,cenario,proxima,responsavel,versao,unimed_real AS unimedReal,tasy_modo AS tasyModo
         FROM dbo.IntegradorAgendaEnvio ORDER BY horario"""))
     by_id={s["id"]:s for s in schedules}
     for s in schedules:

@@ -13,6 +13,7 @@ services:
       REQ_COL_USER: ${REQ_COL_USER:-}
       REQ_COL_PASS: ${REQ_COL_PASS:-}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?origem HTTPS do IAP Web}
+      UNIMED_AUTHORIZATION: ${UNIMED_AUTHORIZATION:-}
       MedicalPdf__BaseUrl: ${MedicalPdf__BaseUrl:-}
       IAP_INTERNAL_URL: ${IAP_INTERNAL_URL:-http://api:8080}
       INTEGRACAO_ODBC: ${INTEGRACAO_ODBC:-}

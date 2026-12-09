@@ -21,7 +21,7 @@ def main():
         c.execute('SELECT TOP(0) Id_Usuario,Nome_Usuario,Senha_Usuario,trocar_senha FROM dbo.T_Usuarios')
         c.execute('SELECT TOP(0) libera_requisicao_online FROM INTERNET.dbo.t_usuarios_internet')
         sql=Path(__file__).resolve().parents[1]/'sql'
-        migrations=sorted(sql.glob('*.sql')) if opts.instalar_base else sorted(p for p in sql.glob('*.sql') if p.name >= '024_')
+        migrations=sorted(sql.glob('*.sql')) if opts.instalar_base else sorted(p for p in sql.glob('*.sql') if p.name == '014_operacao_unimed.sql' or p.name >= '024_')
         if opts.instalar_base:
             for nome in ('Web_Integracao_AlocarFaixa','Web_Integracao_ReservarSalutem','Web_Salutem_PacienteVinculo','Web_Integracao_Salutem_Auditoria','Web_Integracao_Etiquetas'):
                 if c.execute('SELECT OBJECT_ID(?)','dbo.'+nome).fetchval() is None:raise SystemExit('Dependência ausente: '+nome)

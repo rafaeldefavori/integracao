@@ -660,7 +660,7 @@ def history(user: User, origem: Positive, item: Item):
             UNION ALL SELECT CASE WHEN reimpressao=1 THEN N'REIMPRESSÃO CONFIRMADA' ELSE N'ETIQUETA CONFIRMADA' END,
                 exame,NULL,usuario,motivo_reimpressao,confirmada
             FROM dbo.IntegradorEtiqueta WHERE origem=? AND item=? AND confirmada IS NOT NULL
-            UNION ALL SELECT CASE WHEN execucao IS NOT NULL THEN N'SIMULAÇÃO AGENDADA' WHEN simulado=1 THEN N'SIMULAÇÃO DE ENVIO' ELSE N'ENVIO DE LAUDO' END,
+            UNION ALL SELECT CASE WHEN execucao IS NOT NULL AND simulado=0 THEN N'ENVIO AGENDADO' WHEN execucao IS NOT NULL THEN N'SIMULAÇÃO AGENDADA' WHEN simulado=1 THEN N'SIMULAÇÃO DE ENVIO' ELSE N'ENVIO DE LAUDO' END,
                 exame,NULL,usuario,detalhe,criado
             FROM dbo.IntegradorEnvioSalutem WHERE origem=? AND item=?
             UNION ALL SELECT 'CONFERÊNCIA DE ENTREGA',exame,NULL,revisado_por,revisao,revisado_em
@@ -804,6 +804,11 @@ def prepare_simulation(user: User, origem: Positive, item: Item, exame: Exam):
     with transaction() as c:
         chart,_ = laudos.eligible(c,body,user)
     return {"simulado":True,"prontuario":str(chart)}
+
+
+@app.post("/api/unimed/laudos/enviar")
+def send_unimed_report(body: Binding,user: User):
+    return laudos.send_unimed(body,user)
 
 
 @app.post("/api/laudos/simular")

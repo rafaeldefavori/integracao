@@ -1167,18 +1167,21 @@ class SQLTests(unittest.TestCase):
             c.execute("UPDATE T_Exames SET Data_Saida=GETDATE(),Laudo_Liberado=1 WHERE Id_Exame=?",b.exame)
             c.execute("UPDATE T_Usuarios SET Senha_Usuario='ficticia' WHERE Id_Usuario='operador'")
         self.assertEqual([r['exame'] for r in queue('prontos')],[b.exame])
-        with patch.object(main.laudos,'generate',return_value=b'%PDF-ci'):
-            main.simulate_report(main.SimulateReport(**b.model_dump(),cenario='negativo'),'operador')
+        with patch.object(main.laudos,'generate',return_value=b'%PDF-ci'), patch.dict(os.environ,UNIMED_AUTHORIZATION='teste'), patch.object(main.laudos,'post_unimed',side_effect=[('FALHA',422,'Recusado'),('ENVIADO',200,'Aceito')]) as post:
+            with self.assertRaises(HTTPException):
+                main.simulate_report(main.SimulateReport(**b.model_dump(),cenario='negativo'),'operador')
+            main.send_unimed_report(b,'operador')
             self.assertEqual(len(queue('falhas')),1)
             now=datetime(2026,12,5,0,1)
             with transaction() as c:
-                cfg=agenda.Schedule(horario='00:02',origens=[85],ativo=True,cenario='positivo')
+                cfg=agenda.Schedule(horario='00:02',origens=[85],unimedReal=True,ativo=True,cenario='positivo')
                 slot=agenda.save(c,cfg,'operador',now)['id']
                 agendador.enqueue_due(c,now.replace(minute=2))
-                run=c.execute('SELECT id,origem,responsavel,cenario,preparada FROM IntegradorAgendaExecucao WHERE agenda=?',slot).fetchone()
+                run=c.execute('SELECT id,origem,responsavel,cenario,preparada,unimed_real FROM IntegradorAgendaExecucao WHERE agenda=?',slot).fetchone()
                 agendador.prepare(c,run)
                 self.assertEqual(c.execute('SELECT item FROM IntegradorAgendaItem WHERE execucao=?',run.id).fetchval(),b.item)
-            main.laudos.simulate(SimpleNamespace(**b.model_dump(),cenario='positivo'),'operador',run=run.id)
+            main.laudos.send_unimed(b,'operador',run=run.id)
+            self.assertEqual(post.call_count,2)
         self.assertEqual(queue('prontos'),[])
         self.assertEqual(queue('enviados')[0]['exame'],b.exame)
         self.assertEqual(main.sent_report('operador',85,b.item,b.exame).body,b'%PDF-ci')

@@ -42,7 +42,7 @@ JOIN dbo.T_Unimed_Recebimentos r ON r.IdRecebimento=i.pedido
 OUTER APPLY(SELECT COUNT_BIG(*) AS total,MAX(IdExame) AS exame FROM dbo.T_Unimed_Exames_Vinculo WHERE IdItem=i.item_legado) v
 LEFT JOIN dbo.IntegradorPedidoCancelado cancelado ON cancelado.origem=i.origem AND cancelado.item=i.item_legado
 OUTER APPLY(SELECT TOP(1) l.id,l.criado FROM dbo.IntegradorEnvioSalutem l WHERE l.origem=i.origem AND l.item=i.item_legado
-    AND l.exame=v.exame AND l.estado=''ENVIADO'' ORDER BY l.id DESC) enviado
+    AND l.exame=v.exame AND l.simulado=0 AND l.estado=''ENVIADO'' ORDER BY l.id DESC) enviado
 ';
 IF OBJECT_ID(N'dbo.T_Unimed_Laudos_Envios',N'U') IS NOT NULL
     SET @view+=N'OUTER APPLY(SELECT TOP(1) CASE WHEN Estado IN (''ENVIADO'',''SUCESSO'',''ACEITO'',''OK'') THEN ''ENVIADO'' ELSE ''VERIFICAR ENVIO LEGADO'' END AS estado
