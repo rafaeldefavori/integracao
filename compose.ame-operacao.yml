@@ -12,6 +12,7 @@ services:
       Integracoes__PermitirReservas: "true"
   importador:
     image: iap-ame-consulta-consulta
+    pull_policy: never
     environment: *ambiente
     restart: unless-stopped
     command: ["python", "-m", "integracao.importador"]
