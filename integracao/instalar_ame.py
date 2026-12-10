@@ -15,6 +15,45 @@ COMPARTILHADAS = (1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 15, 16, 27)
 ORIGENS = {1: "AME SBO", 2: "AME LIMEIRA"}
 
 
+def verificar_cadastros(c):
+    resultados = []
+    unidades = c.execute("SELECT no_unidade, un_nome FROM dbo.t_unidades_iap ORDER BY no_unidade").fetchall()
+    nomes = ", ".join(f"{codigo} - {nome}" for codigo, nome in unidades)
+    resultados.append((bool(unidades), f"Unidades IAP: {nomes or 'nenhuma unidade cadastrada'}."))
+
+    tipos = c.execute("""SELECT No_Tipo_Exame, Nome_Tipo_Exame, Prefixo_Codigo,
+            CASE WHEN Prefixo_Codigo='B' THEN 1 ELSE 0 END
+        FROM dbo.T_Tipos_Exame WHERE No_Tipo_Exame=3 OR Prefixo_Codigo='B' ORDER BY No_Tipo_Exame""").fetchall()
+    tipo_base = [t for t in tipos if t[0] == 3]
+    tipo_ok = len(tipo_base) == 1 and bool(tipo_base[0][3])
+    if len(tipo_base) == 1:
+        _, nome, prefixo, _ = tipo_base[0]
+        detalhe = f"{nome}, prefixo {prefixo!r} (esperado 'B')"
+    else:
+        detalhe = "ausente" if not tipo_base else "código duplicado"
+    if not tipo_ok:
+        alternativas = ", ".join(str(t[0]) for t in tipos if t[0] != 3 and t[3])
+        detalhe += f". Outros códigos com prefixo B: {alternativas or 'nenhum'}"
+    resultados.append((tipo_ok, f"Tipo de exame 3: {detalhe}."))
+
+    for rotulo, consulta in (
+        ("Paciente 0", "SELECT Nome_Paciente FROM dbo.T_Pacientes WHERE No_Paciente=0"),
+        ("Médico 0", "SELECT Nome_Medico FROM dbo.T_Medicos WHERE No_Medico=0"),
+    ):
+        registros = c.execute(consulta).fetchall()
+        reservado = len(registros) == 1 and (registros[0][0] or "").strip().casefold() == "reservado"
+        if len(registros) == 1:
+            situacao = "Reservado" if reservado else "cadastro existe com nome diferente de 'Reservado'"
+        else:
+            situacao = "cadastro ausente" if not registros else "código duplicado"
+        resultados.append((reservado, f"{rotulo}: {situacao}."))
+
+    relatorio = "\n".join(f"[{'OK' if ok else 'PENDÊNCIA'}] {mensagem}" for ok, mensagem in resultados)
+    if not all(ok for ok, _ in resultados):
+        raise ValueError(relatorio)
+    print(relatorio)
+
+
 def verificar(c):
     validar_destino_ame(c)
     c.execute("SET LOCK_TIMEOUT 15000")
@@ -56,11 +95,7 @@ def verificar(c):
         AND k.key_ordinal=1 AND COL_NAME(k.object_id,k.column_id)='Id_Exame' AND NOT EXISTS(
         SELECT 1 FROM sys.index_columns x WHERE x.object_id=i.object_id AND x.index_id=i.index_id AND x.key_ordinal>1)""").fetchone():
         raise ValueError("Confira a chave única de T_Exames.Id_Exame.")
-    if not c.execute("""SELECT 1 WHERE EXISTS(SELECT 1 FROM dbo.t_unidades_iap)
-        AND EXISTS(SELECT 1 FROM dbo.T_Tipos_Exame WHERE No_Tipo_Exame=3 AND Prefixo_Codigo='B')
-        AND EXISTS(SELECT 1 FROM dbo.T_Pacientes WHERE No_Paciente=0 AND LTRIM(RTRIM(Nome_Paciente))='Reservado')
-        AND EXISTS(SELECT 1 FROM dbo.T_Medicos WHERE No_Medico=0 AND LTRIM(RTRIM(Nome_Medico))='Reservado')""").fetchone():
-        raise ValueError("Confira as unidades, o tipo 3 de prefixo B e os cadastros Reservado de paciente e médico 0.")
+    verificar_cadastros(c)
     for origem, total, vinculados in c.execute("""SELECT id_origem_int,COUNT_BIG(*),
         COUNT_BIG(NULLIF(LTRIM(RTRIM(iap_id_exame)),'')) FROM dbo.t_pedidos_ame2
         WHERE id_origem_int IN (1,2) GROUP BY id_origem_int ORDER BY id_origem_int"""):

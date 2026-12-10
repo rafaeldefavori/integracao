@@ -43,4 +43,6 @@ A atualização usa a aplicação de recebimento da homologação. A configuraç
 
 O instalador usa o acesso SQL disponível no servidor. A primeira ativação precisa de permissões para a criação das tabelas, índices e procedures e atualização das novas colunas de recebimento. Um conflito com outra versão de uma das procedures interrompe a transação e identifica o objeto para comparação. A liberação de cada operação a um usuário segue as permissões de T_Usuarios. O IAP Web, o portal da clínica e os endpoints de laudo não são publicados neste perfil.
 
+O relatório de `--verificar` lista as unidades cadastradas e o prefixo do tipo de exame 3. Para o paciente 0 e o médico 0, informa se o cadastro existe e se o nome corresponde a “Reservado”. Cada linha com `[PENDÊNCIA]` identifica um cadastro a revisar. A ativação exige que os quatro itens passem na conferência.
+
 Para usar um login SQL dedicado, armazene a string ODBC completa em uma linha de /etc/iap-integracao/ame.odbc (proprietário root, modo 600). O instalador dá preferência a esta credencial. O login do operador continua em T_Usuarios.

@@ -40,6 +40,36 @@ with closing(cn):
         VALUES(1,801,'Paciente Teste','20000101','20260101','20260210'),(2,801,'Paciente Teste','20000101','20260101','20260211'),
         (1,802,'Nome Desconhecido','20010101','20260101','20260211')""")
     instalar_ame.verificar(c)
+    # Banco descartável: exercita divergências simultâneas sem alterar a base usada pela reserva.
+    c.execute("BEGIN TRANSACTION")
+    try:
+        c.execute("""DELETE FROM dbo.t_unidades_iap;
+            UPDATE dbo.T_Tipos_Exame SET Prefixo_Codigo='C' WHERE No_Tipo_Exame=3;
+            INSERT dbo.T_Tipos_Exame VALUES(27,'Outro tipo','B',1);
+            DELETE FROM dbo.T_Pacientes WHERE No_Paciente=0;
+            UPDATE dbo.T_Medicos SET Nome_Medico=N'Nome privado de teste' WHERE No_Medico=0""")
+        try:
+            instalar_ame.verificar_cadastros(c)
+        except ValueError as erro:
+            relatorio = str(erro)
+            assert relatorio.count("[PENDÊNCIA]") == 4, relatorio
+            for trecho in ("nenhuma unidade", "prefixo 'C'", "prefixo B: 27", "Paciente 0: cadastro ausente",
+                           "Médico 0: cadastro existe com nome diferente"):
+                assert trecho in relatorio, relatorio
+            assert "Nome privado de teste" not in relatorio
+        else:
+            raise AssertionError("A verificação aceitou cadastros incompatíveis.")
+        c.execute("""DELETE FROM dbo.T_Tipos_Exame WHERE No_Tipo_Exame=3;
+            UPDATE dbo.T_Medicos SET Nome_Medico=N'  RESERVADO  ' WHERE No_Medico=0""")
+        try:
+            instalar_ame.verificar_cadastros(c)
+        except ValueError as erro:
+            assert "[PENDÊNCIA] Tipo de exame 3: ausente" in str(erro)
+            assert "[OK] Médico 0: Reservado." in str(erro)
+        else:
+            raise AssertionError("A verificação aceitou a ausência do tipo 3.")
+    finally:
+        c.execute("ROLLBACK TRANSACTION")
     c.execute("""INSERT dbo.T_Arq_Exames(Id_Exame,No_Paciente) VALUES('B2590001',13);
         INSERT dbo.t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,dt_nascimento,dt_pedido,iap_conferido,iap_id_exame)
         VALUES(1,800,N'Paciente Teste','20000101','20250101',1,'B2590001')""")
