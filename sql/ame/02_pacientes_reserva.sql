@@ -248,7 +248,6 @@ BEGIN
 END;
 GO
 
--- Atualiza a reserva AME para considerar paciente selecionado explicitamente.
 CREATE OR ALTER PROCEDURE dbo.Web_Integracao_ReservarSalutem
  @IntegracaoId int,
  @ItensXml xml,

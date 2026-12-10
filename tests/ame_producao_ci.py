@@ -40,13 +40,23 @@ with closing(cn):
         VALUES(1,801,'Paciente Teste','20000101','20260101','20260210'),(2,801,'Paciente Teste','20000101','20260101','20260211'),
         (1,802,'Nome Desconhecido','20010101','20260101','20260211')""")
     instalar_ame.verificar(c)
+    c.execute("""INSERT dbo.T_Arq_Exames(Id_Exame,No_Paciente) VALUES('B2590001',13);
+        INSERT dbo.t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,dt_nascimento,dt_pedido,iap_conferido,iap_id_exame)
+        VALUES(1,800,N'Paciente Teste','20000101','20250101',1,'B2590001')""")
     assert c.execute("SELECT OBJECT_ID('dbo.Web_Integracao_ReservarSalutem')").fetchval() is None
-for _ in range(2):
+for instalacao in range(2):
     with closing(pyodbc.connect(os.environ["INTEGRACAO_ODBC"])) as cn:
+        if instalacao:
+            import difflib
+            _, fonte = next((n, s) for n, s in instalar_ame.lotes() if s.startswith("CREATE OR ALTER PROCEDURE dbo.Web_Integracao_AlocarFaixa"))
+            definicao = cn.cursor().execute("SELECT OBJECT_DEFINITION(OBJECT_ID('dbo.Web_Integracao_AlocarFaixa'))").fetchval()
+            assert definicao
+            print("Comparação de reaplicação do alocador de CI:", list(difflib.unified_diff(
+                instalar_ame.definicao(fonte).splitlines(), instalar_ame.definicao(definicao).splitlines(), n=0))[:8])
         instalar_ame.preparar(cn.cursor())
         cn.commit()
 
-client=TestClient(main.app, base_url="https://ame.test", headers={"origin":"https://ame.test"})
+client=TestClient(main.app, base_url="https://ame.test", headers={"origin":"https://ame.test"}, raise_server_exceptions=False)
 def ok(r):
     assert r.status_code == 200, (r.status_code,r.text[:500])
     return r.json()
@@ -63,6 +73,7 @@ def reservar(origem, itens):
     return client.post("/api/reservas",json={"origem":origem,"itens":itens,"unidade":2,"tipo":3})
 def conferir(origem, item, paciente=13):
     return client.put("/api/integracoes/salutem/conferir",json={"integracaoId":origem,"idItemPedido":item,"conferido":True,"paciente":paciente})
+assert ok(reservar(1,[800]))[0]["exame"]=="B2590001"
 assert conferir(1,802).status_code==409
 assert conferir(1,801,99).status_code==409
 ok(conferir(1,801))
@@ -74,6 +85,13 @@ ok(conferir(2,801))
 assert ok(reservar(2,[801]))[0]["exame"]!=resultados[0]
 row=ok(client.get("/api/pedidos?origem=1&item=801&status=reservados"))["items"][0]
 assert row["exame"]==resultados[0] and row["reserva"]==2
+binding={"origem":1,"item":801,"exame":resultados[0]}
+for etapa in ("entrada","execucao"):
+    ok(client.post("/api/unidade",json={**binding,"etapa":etapa,"unidade":1,"anterior":None}))
+rotulo=client.post("/api/etiquetas",json={"origem":1,"pedidos":[binding],"novasVias":[],
+    "layout":{"modelo":"0718","esquerda":7,"topo":5,"intervalo_x":2,"intervalo_y":1,"posicao":1}})
+assert rotulo.content.startswith(b"%PDF"), rotulo.text[:300]
+ok(client.post("/api/etiquetas/confirmar",json={"origem":1,"lote":rotulo.headers["x-lote"]}))
 with closing(pyodbc.connect(os.environ["INTEGRACAO_ODBC"])) as cn:
     c=cn.cursor()
     assert c.execute("SELECT COUNT(*) FROM dbo.T_Exames").fetchval()==2

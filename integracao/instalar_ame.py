@@ -94,10 +94,9 @@ def preparar(c):
     for nome, sql in lotes():
         proc = re.match(r"CREATE OR ALTER PROCEDURE dbo\.(\w+)", sql, re.I)
         if proc:
-            anterior = c.execute("SELECT OBJECT_DEFINITION(OBJECT_ID(?))", "dbo." + proc[1]).fetchval()
-            if anterior is not None:
-                normalizar = lambda s: re.sub(r"^CREATE(?: OR ALTER)? PROCEDURE", "PROCEDURE", s.strip().replace("\r\n","\n"), flags=re.I)
-                if normalizar(anterior) != normalizar(sql):
+            objeto, anterior = c.execute("SELECT OBJECT_ID(?),OBJECT_DEFINITION(OBJECT_ID(?))", *["dbo." + proc[1]] * 2).fetchone()
+            if objeto is not None:
+                if not anterior or definicao(anterior) != definicao(sql):
                     raise ValueError(f"dbo.{proc[1]} já existe com outra definição. Compare as versões antes de ativar.")
                 continue
         print("Verificando estrutura:", nome)
@@ -112,6 +111,11 @@ def preparar(c):
         c.execute("""IF NOT EXISTS(SELECT 1 FROM dbo.IntegradorImportacaoAgenda WHERE origem=?)
             INSERT dbo.IntegradorImportacaoAgenda(origem,ativo,intervalo,horarios,versao,responsavel)
             VALUES(?,0,5,'',1,'SISTEMA')""", origem, origem)
+
+
+def definicao(texto):
+    return re.sub(r"^(?:CREATE(?: OR ALTER)?|ALTER)\s+PROCEDURE", "PROCEDURE",
+                  texto.strip().replace("\r\n","\n"), flags=re.I)
 
 
 def main():

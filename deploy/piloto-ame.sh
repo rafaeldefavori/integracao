@@ -16,10 +16,15 @@ fi
 for cert in /etc/iap-cassetes/tls.crt /etc/iap-cassetes/tls.key; do
     [[ -s "$cert" ]] || { echo "Confira o certificado do Cassetes em $cert." >&2; exit 1; }
 done
-container=$(docker ps -q --filter label=com.docker.compose.project=iap-cassetes-producao --filter label=com.docker.compose.service=cassetes)
-[[ -n "$container" && "$container" != *$'\n'* ]] || { echo 'Serviço Cassetes de produção não identificado.' >&2; exit 1; }
-# Somente a conexão SQL é repassada ao serviço de consulta. Preserve o segredo fora do terminal e dos arquivos.
-PILOTO_AME_ODBC=$(docker exec "$container" python -c 'from db import connection_string; print(connection_string(), end="")')
+odbc=/etc/iap-integracao/ame.odbc
+if [[ -e "$odbc" ]]; then
+    [[ -s "$odbc" && $(stat -c '%u:%a' "$odbc") == 0:600 ]] || { echo "Confira proprietário root e modo 600 em $odbc."; exit 1; }
+    PILOTO_AME_ODBC=$(<"$odbc")
+else
+    container=$(docker ps -q --filter label=com.docker.compose.project=iap-cassetes-producao --filter label=com.docker.compose.service=cassetes)
+    [[ -n "$container" && "$container" != *$'\n'* ]] || { echo "Configure a conexão SQL da Central em $odbc."; exit 1; }
+    PILOTO_AME_ODBC=$(docker exec "$container" python -c 'from db import connection_string; print(connection_string(), end="")')
+fi
 export PILOTO_AME_ODBC
 dc=(docker compose -p iap-ame-consulta -f compose.piloto-ame.yml)
 base=("${dc[@]}")

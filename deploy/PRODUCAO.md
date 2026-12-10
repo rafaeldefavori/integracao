@@ -42,3 +42,5 @@ A atualização usa a aplicação de recebimento da homologação. A configuraç
 5. Para retornar a interface à consulta, execute `sudo bash deploy/piloto-ame.sh --consulta`. O comando para o importador da web e mantém os exames, os vínculos, a configuração e o histórico gravados no SQL Server. O Delphi pode consultar e utilizar os números já reservados.
 
 O instalador usa o acesso SQL disponível no servidor. A primeira ativação precisa de permissões para a criação das tabelas, índices e procedures e atualização das novas colunas de recebimento. Um conflito com outra versão de uma das procedures interrompe a transação e identifica o objeto para comparação. A liberação de cada operação a um usuário segue as permissões de T_Usuarios. O IAP Web, o portal da clínica e os endpoints de laudo não são publicados neste perfil.
+
+Para usar um login SQL dedicado, armazene a string ODBC completa em uma linha de /etc/iap-integracao/ame.odbc (proprietário root, modo 600). O instalador dá preferência a esta credencial. O login do operador continua em T_Usuarios.

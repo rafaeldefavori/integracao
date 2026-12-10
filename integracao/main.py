@@ -43,7 +43,7 @@ def iap_get(path, cookie):
 
 
 def actor(request: Request):
-    if request.cookies.get(acesso.COOKIE) or os.getenv('INTEGRACAO_ISOLADA')=='1':
+    if request.cookies.get(acesso.COOKIE) or ame_producao() or os.getenv('INTEGRACAO_ISOLADA')=='1':
         if request.method!='GET':requisicao.same_site(request)
         if not request.cookies.get(acesso.COOKIE):raise HTTPException(401,'Entre no portal de integrações.')
         with transaction() as c:u=acesso.session(c,request)
