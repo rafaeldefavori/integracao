@@ -2,11 +2,12 @@
 import hmac,secrets
 from fastapi import APIRouter,Request,Response,HTTPException
 from pydantic import BaseModel,Field
-from .db import transaction,access
+from .db import ame_producao,transaction,access
 from .requisicao import same_site,digest
 
 router=APIRouter(prefix='/api/acesso')
-COOKIE='__Host-integracao'
+COOKIE='__Secure-integracao-ame' if ame_producao() else '__Host-integracao'
+COOKIE_PATH='/integracao/' if ame_producao() else '/'
 class Login(BaseModel):
     user:str=Field(min_length=1,max_length=20)
     password:str=Field(min_length=1,max_length=256)
@@ -56,7 +57,7 @@ def login(body:Login,request:Request,response:Response):
     if expired:raise HTTPException(403,'Solicite a troca da senha ao administrador.')
     if denied:raise HTTPException(403,'Acesso às integrações não autorizado.')
     if not ok:raise HTTPException(401,'Usuário ou senha inválidos.')
-    response.set_cookie(COOKIE,reqtoken,secure=True,httponly=True,samesite='strict',max_age=28800,path='/')
+    response.set_cookie(COOKIE,reqtoken,secure=True,httponly=True,samesite='strict',max_age=28800,path=COOKIE_PATH)
     return {'authenticated':True}
 
 @router.post('/logout')
@@ -65,5 +66,5 @@ def logout(request:Request,response:Response):
     with transaction() as c:
         session(c,request)
         c.execute('DELETE dbo.IntegradorSessao WHERE token=?',digest(request.cookies.get(COOKIE,'')))
-    response.delete_cookie(COOKIE,path='/',secure=True,httponly=True,samesite='strict')
+    response.delete_cookie(COOKIE,path=COOKIE_PATH,secure=True,httponly=True,samesite='strict')
     return {'saiu':True}

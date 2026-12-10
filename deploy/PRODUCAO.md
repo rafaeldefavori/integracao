@@ -30,3 +30,15 @@ O piloto abre o SQL em modo de leitura e valida SRV-SQL / EXAMES e as origens 1 
 ```bash
 sudo docker stop iap-ame-consulta-https-1 iap-ame-consulta-consulta-1
 ```
+
+### Conferência e reserva dos dois AMEs
+
+A atualização usa a aplicação de recebimento da homologação. A configuração prende cada conexão à instância SRV-SQL e ao catálogo EXAMES. As origens são 1 (AME SBO) e 2 (AME Limeira). O mesmo endereço e o login próprio do laboratório atendem o modo operacional. Os documentos e os serviços de outros hospitais ficam fora deste perfil.
+
+1. No clone em /opt/iap-integracao, atualize a main e execute `sudo bash deploy/piloto-ame.sh --verificar`. A verificação lê o banco, confere a largura dos identificadores, a unicidade dos itens, os cadastros básicos e os totais por origem. O piloto continua atendendo.
+2. Com backup recuperável de EXAMES e em janela de manutenção, encerre a conferência e a reserva no Delphi para as origens que serão operadas na web. Execute `sudo bash deploy/piloto-ame.sh --ativar`. O comando instala as estruturas do AME em transação, valida a consulta com as tabelas reais e inicia a aplicação e o agendador de importação. Uma falha de SQL reverte a instalação. Se o novo serviço não responder ao teste HTTPS, o instalador tenta restaurar o piloto.
+3. Entre na Central, selecione a unidade de trabalho e a origem. Compare um pedido reservado pelo Delphi. Para um pedido em aberto, identifique o paciente, confirme a conferência, selecione o tipo e reserve. Confira o vínculo em t_pedidos_ame2, a unidade de reserva e a data de entrada na ficha. Valide também a etiqueta. Repita na segunda origem.
+4. Os horários de importação começam desativados, com intervalo sugerido de cinco minutos. Depois de transferir a importação daquela origem do Delphi, use “Executar agora” e habilite o intervalo ou horários desejados. O envio de laudos segue no fluxo anterior.
+5. Para retornar a interface à consulta, execute `sudo bash deploy/piloto-ame.sh --consulta`. O comando para o importador da web e mantém os exames, os vínculos, a configuração e o histórico gravados no SQL Server. O Delphi pode consultar e utilizar os números já reservados.
+
+O instalador usa o acesso SQL disponível no servidor. A primeira ativação precisa de permissões para a criação das tabelas, índices e procedures e atualização das novas colunas de recebimento. Um conflito com outra versão de uma das procedures interrompe a transação e identifica o objeto para comparação. A liberação de cada operação a um usuário segue as permissões de T_Usuarios. O IAP Web, o portal da clínica e os endpoints de laudo não são publicados neste perfil.

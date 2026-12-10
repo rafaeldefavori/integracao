@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
@@ -16,7 +16,8 @@ from . import sabin_operacao, sabin, labels, operations, pacientes, laudos, agen
 from . import requisicao, req_docs, acesso, auditoria
 from starlette.routing import Match
 from starlette.concurrency import run_in_threadpool
-from .db import one, mode
+from . import perfil_ame
+from .db import ame_producao, one, mode, tabela_de_vinculo
 from .db import ORIGENS, ORIGENS_CADASTRADAS, access, conflict, lock_source, origin_ok, queue_table, records, transaction
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -71,6 +72,8 @@ User = Annotated[str, Depends(actor)]
 async def response_headers(request, call_next):
     audit_id=None
     path=request.url.path
+    if ame_producao() and not perfil_ame.permite(path):
+        return JSONResponse({"detail": "Recurso indisponível no recebimento AME."}, 404)
     if path.startswith(('/api/','/requisicoes/api/')):
         # O modelo da rota impede gravar texto livre ou dados clínicos de URLs inválidas.
         for route in [*requisicao.router.routes,*acesso.router.routes,*request.app.routes]:
@@ -125,6 +128,9 @@ async def database_error(request, exc):
 
 @app.get("/")
 def home():
+    if ame_producao():
+        html = (assets / "index.html").read_text(encoding="utf-8")
+        return HTMLResponse(html.replace("<body>", '<body data-perfil="ame-producao">'))
     return FileResponse(assets / "index.html")
 
 
@@ -304,7 +310,13 @@ def order_page(c,situation,origem,status,busca,pagina,inicio,fim,item,dataPor,ag
             where.append(printed if status == "etiquetas_impressas" else "NOT " + printed)
     if status == "prontos":
         filter_joins = laudos.patient_joins(mv)
-        where.append(laudos.ready_to_send(mv))
+        pronto = laudos.ready_to_send(mv)
+        if ame_producao():
+            for tabela, coluna in (("T_Unimed_Exames_Vinculo","IdExame"), ("T_Tasy_Exames_Vinculo","Id_Exame"),
+                                   ("IntegradorMaterialManual","exame"), ("IntegradorSabinItem","exame_iap")):
+                if not tabela_de_vinculo(c, "dbo." + tabela):
+                    pronto = pronto.replace(f"NOT EXISTS(SELECT 1 FROM dbo.{tabela} WHERE {coluna}=p.iap_id_exame)", "1=1")
+        where.append(pronto)
     if status in ("abertos","reservados","pendentes"):
         where.append("NOT " + sent)
     if status == "falhas":
@@ -890,6 +902,13 @@ def import_now(origem: Positive,user: User):
 def import_items(run: Item,user: User,depois: int=Query(0,ge=0)):
     with transaction() as c:
         access(c,user)
+        if ame_producao():
+            rows=records(c.execute("""SELECT TOP(51) CONVERT(varchar(20),i.item) AS item,i.erro,
+                p.dt_pedido AS data,p.integrador_recebido_em AS importadoEm FROM dbo.IntegradorImportacaoItem i
+                JOIN dbo.IntegradorImportacaoExecucao e ON e.id=i.execucao
+                LEFT JOIN dbo.t_pedidos_ame2 p ON p.id_origem_int=e.origem AND p.id_item_pedido=i.item
+                WHERE i.execucao=? AND e.origem IN (1,2) AND i.item>? ORDER BY i.item""",run,depois))
+            return {"items":rows[:50],"proxima":len(rows)>50}
         sepaco=c.execute("SELECT e.origem FROM dbo.IntegradorImportacaoExecucao e JOIN ("+ORIGENS_CADASTRADAS+
                          ") o ON o.id=e.origem WHERE e.id=? AND o.situacao IN ('tasy','tasy_inativa')",run).fetchone()
         if sepaco:
@@ -1331,6 +1350,15 @@ def rastrear(codigo:str,user:User):
     if not m: raise HTTPException(400,'Informe R seguido da requisição ou F seguido do frasco.')
     with transaction() as c:
         access(c,user)
+        if ame_producao():
+            campo = "r.numero" if m[1] == "R" else "f.numero"
+            return records(c.execute(f"""SELECT r.numero requisicao,f.numero frasco,f.seq,r.pedido,
+                o.NOME_INTEGRACAO origem,p.exame descricao,p.iap_id_exame exame,
+                CASE WHEN p.iap_status=N'CANCELADO' THEN 0 ELSE 1 END ativo
+                FROM dbo.IntegradorNumeroReq r JOIN dbo.IntegradorNumeroFrasco f ON f.requisicao=r.numero
+                JOIN dbo.t_config_integracoes o ON o.id_origem_int=r.origem
+                JOIN dbo.t_pedidos_ame2 p ON p.id_origem_int=r.origem AND p.id_item_pedido=r.pedido
+                WHERE r.origem IN (1,2) AND {campo}=? ORDER BY f.seq""", int(m[2])))
         return records(c.execute("""SELECT r.numero requisicao,f.numero frasco,f.seq,r.pedido,
           CASE WHEN r.origem=-1 THEN N'Requisição online' ELSE o.NOME_INTEGRACAO END origem,
           a.procedencia,a.origem_pagto,m.descricao,m.exame,m.ativo FROM dbo.IntegradorNumeroReq r
@@ -1354,6 +1382,7 @@ class SalutemItem(BaseModel):
 
 class SalutemConf(SalutemItem):
     conferido:bool
+    paciente:Positive|None=None
 
 class SalutemPaciente(SalutemItem):
     noPaciente:Positive
@@ -1376,9 +1405,15 @@ def salutem_write(c,user,body):
 def salutem_confirm(body:SalutemConf,user:User):
     with transaction() as c:
         salutem_write(c,user,body)
+        if body.conferido:
+            paciente = c.execute("""SELECT COALESCE(v.NoPaciente,CASE WHEN ident.total=1 THEN ident.NoPaciente END)
+                FROM dbo.t_pedidos_ame2 p WITH(UPDLOCK,HOLDLOCK) """+laudos.patient_joins(False)+"""
+                WHERE p.id_origem_int=? AND p.id_item_pedido=?""",body.integracaoId,body.idItemPedido).fetchval()
+            if not paciente or (body.paciente is not None and body.paciente != paciente):
+                conflict("Atualize o pedido e confirme a identificação do paciente.")
         if not c.execute("""UPDATE dbo.t_pedidos_ame2 SET iap_conferido=?,iap_data_conf=CASE WHEN ?=1 THEN SYSDATETIME() END,
           iap_resp_conferencia=CASE WHEN ?=1 THEN ? END WHERE id_origem_int=? AND id_item_pedido=? AND ISNULL(iap_entregue,0)=0
-          AND iap_status IS NULL AND NULLIF(LTRIM(RTRIM(iap_id_exame)),'') IS NULL;SELECT @@ROWCOUNT""",
+          AND iap_status IS NULL AND iap_data_entrega IS NULL AND NULLIF(LTRIM(RTRIM(iap_id_exame)),'') IS NULL;SELECT @@ROWCOUNT""",
           body.conferido,int(body.conferido),int(body.conferido),user,body.integracaoId,body.idItemPedido).fetchval():conflict('Pedido indisponível para conferência.')
     return {'conferido':body.conferido}
 

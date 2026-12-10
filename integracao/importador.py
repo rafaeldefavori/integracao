@@ -10,7 +10,7 @@ from fastapi import HTTPException
 
 from .rastreio import registrar
 from . import agenda, agenda_importacao, paciente_importacao, unimed, tasy
-from .db import origin_ok, transaction
+from .db import ame_producao, origin_ok, transaction
 
 # Mesmas colunas do SalutemWorkflowRepository.ImportAsync do IAP Web.
 FIELDS=("dt_pedido","nm_paciente","cpf","sexo","dt_nascimento","procedencia","nm_medico","crm_medico",
@@ -275,7 +275,7 @@ def tick(now=None):
         with transaction() as c:
             agenda_importacao.dispatch(c,now or agenda.local_now())
             run=c.execute("""SELECT TOP(1) id,origem,ultimo_item,solicitante FROM dbo.IntegradorImportacaoExecucao
-                WHERE fim IS NULL ORDER BY id""").fetchone()
+                WHERE fim IS NULL """+("AND origem IN (1,2) " if ame_producao() else "")+"ORDER BY id").fetchone()
             if not run:
                 return False
             c.execute("UPDATE dbo.IntegradorImportacaoExecucao SET inicio=ISNULL(inicio,SYSUTCDATETIME()) WHERE id=?",run.id)

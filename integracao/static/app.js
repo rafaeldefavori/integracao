@@ -631,7 +631,7 @@ function orderRow(r) {
     actions.append(confirm);
   }
   if (canAssociate(r)) actions.append(button('Associar exame existente',()=>existingExamDialog(r)));
-  if (!state.remote && r.exame) {
+  if (!state.remote && r.exame && document.body.dataset.perfil !== 'ame-producao') {
     if (r.enviado && (!isUnimed() || r.envioEstado==='ENVIADO')) {
       const pdf = dom('a',simulatedDelivery?'Ver laudo da simulação':'Ver laudo enviado');
       pdf.href = 'api/laudos/enviado?'+new URLSearchParams(binding(r));
@@ -691,7 +691,7 @@ async function setConference(r, checked) {
     renderRows();
     return;
   }
-  await api(service+'conferir','PUT',{integracaoId:source(),idItemPedido:r.item,conferido:checked},true);
+  await api(service+'conferir','PUT',{integracaoId:source(),idItemPedido:r.item,conferido:checked,paciente:r.noPaciente||null},true);
   if (!checked) state.selected.delete(r.item);
   replaceRow({...r,conferido:checked});
 }

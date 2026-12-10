@@ -1,0 +1,17 @@
+services:
+  consulta:
+    command: ["uvicorn", "integracao.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]
+    labels:
+      iap.integracao.modo: operacao
+    environment: &ambiente
+      INTEGRACAO_ODBC: ${PILOTO_AME_ODBC:?use deploy/piloto-ame.sh}
+      INTEGRACAO_PERFIL: ame-producao
+      INTEGRACAO_ISOLADA: "1"
+      PUBLIC_ORIGIN: https://192.168.0.66:7444
+      Integracoes__PermitirOperacoesSalutem: "true"
+      Integracoes__PermitirReservas: "true"
+  importador:
+    image: iap-ame-consulta-consulta
+    environment: *ambiente
+    restart: unless-stopped
+    command: ["python", "-m", "integracao.importador"]

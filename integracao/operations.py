@@ -4,7 +4,7 @@ from fastapi import HTTPException
 
 from . import cadastros_reserva
 from . import laudos
-from .db import records, conflict, event, lock_source, one, queue_table, unit_ok
+from .db import records, conflict, event, lock_source, one, queue_table, tabela_de_vinculo, unit_ok
 
 
 def reserve(c, origin, items, unit, kind, user):
@@ -110,6 +110,9 @@ def guard_clinical(c, exam):
         ("dbo.T_Solicitacoes", "id_exame", "Há procedimentos solicitados."),
     ]
     for table, col, message in blockers:
+        if table in ("dbo.T_Tasy_Exames_Vinculo", "dbo.IntegradorMaterialManual", "dbo.IntegradorSabinItem",
+                     "dbo.T_Unimed_Exames_Vinculo") and not tabela_de_vinculo(c, table):
+            continue
         if c.execute(f"SELECT TOP (1) 1 FROM {table} WITH (UPDLOCK,HOLDLOCK) WHERE {col}=?", exam).fetchone():
             conflict(message)
     if c.execute("SELECT OBJECT_ID(N'dbo.T_Fatura_Exames',N'U')").fetchone()[0] is not None:
@@ -196,6 +199,8 @@ def available_exams(c,patient,search,before=None,exact=False):
             ("IntegradorSabinItem","exame_iap","O exame já está vinculado ao Albert Sabin."),
             ("T_Unimed_Exames_Vinculo","IdExame","O exame já está vinculado a um material Unimed."),
             ("IntegradorExameAssociado","exame","O exame já está associado a outro item.")):
+        if not tabela_de_vinculo(c, "dbo." + table):
+            continue
         checks.append(f"WHEN EXISTS(SELECT 1 FROM dbo.{table} l WHERE l.{col}=e.Id_Exame) THEN N'{reason}'")
     if c.execute("SELECT COL_LENGTH('dbo.T_Tasy_Prescricoes','ID_EXAME')").fetchval() is not None:
         checks.append("WHEN EXISTS(SELECT 1 FROM dbo.T_Tasy_Prescricoes WHERE ID_EXAME=e.Id_Exame) THEN N'O exame já está vinculado ao Tasy.'")
@@ -444,7 +449,8 @@ def unlink(c, origin, item, exam, reason, user, mv=False):
         c.execute("""UPDATE dbo.t_pedidos_ame2 SET iap_id_exame=NULL,iap_conferido=0,
             iap_data_conf=NULL,iap_resp_conferencia=NULL WHERE id_origem_int=? AND id_item_pedido=? AND iap_id_exame=?""",
             origin, item, exam)
-    c.execute("UPDATE dbo.Web_Integracao_Etiquetas SET GerarEtiqueta=0 WHERE Id_Exame=?", exam)
+    if tabela_de_vinculo(c, "dbo.Web_Integracao_Etiquetas"):
+        c.execute("UPDATE dbo.Web_Integracao_Etiquetas SET GerarEtiqueta=0 WHERE Id_Exame=?", exam)
     c.execute("""UPDATE dbo.IntegradorEtiqueta SET cancelada=SYSUTCDATETIME() WHERE origem=? AND item=?
         AND exame=? AND confirmada IS NULL AND cancelada IS NULL""", origin,item,exam)
     event(c, origin, item, exam, "DESASSOCIACAO", None, user, reason)

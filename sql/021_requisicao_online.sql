@@ -16,6 +16,9 @@ BEGIN
  id_doc numeric(18) NULL, copiado datetime2 NULL, erro nvarchar(300) NULL, tentativa datetime2 NULL);
  CREATE INDEX IX_ReqDocPedido ON dbo.IntegradorReqDoc(pedido,criado);
  CREATE TABLE dbo.IntegradorReqSessao(token binary(32) PRIMARY KEY,titular int NOT NULL,expira datetime2 NOT NULL);
+END;
+IF OBJECT_ID('dbo.IntegradorReqLogin') IS NULL
+BEGIN
  CREATE TABLE dbo.IntegradorReqLogin(id bigint IDENTITY PRIMARY KEY,chave binary(32) NOT NULL, ip varchar(64) NOT NULL,em datetime2 NOT NULL DEFAULT SYSUTCDATETIME());
  CREATE INDEX IX_ReqLoginData ON dbo.IntegradorReqLogin(em);
 END;

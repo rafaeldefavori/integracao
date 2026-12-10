@@ -7,7 +7,7 @@ from typing import Annotated
 from pydantic import BaseModel, Field, model_validator
 
 from . import agenda
-from .db import ORIGENS_CADASTRADAS, access, conflict, origin_ok, records
+from .db import ORIGENS_CADASTRADAS, access, ame_producao, conflict, origin_ok, records
 
 Clock = Annotated[str,Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")]
 
@@ -100,7 +100,8 @@ def run_now(c,origin,user):
 def dispatch(c,now):
     queue_lock(c)
     due=c.execute("""SELECT origem,intervalo,horarios,proximo_ciclo,proximo_fixo FROM dbo.IntegradorImportacaoAgenda
-        WHERE ativo=1 AND (proximo_ciclo<=? OR proximo_fixo<=?) ORDER BY origem""",now,now).fetchall()
+        WHERE ativo=1 AND (proximo_ciclo<=? OR proximo_fixo<=?) """+
+        ("AND origem IN (1,2) " if ame_producao() else "")+"ORDER BY origem",now,now).fetchall()
     for row in due:
         cycle,fixed=row.proximo_ciclo,row.proximo_fixo
         has_cycle=cycle is not None and cycle<=now
@@ -120,7 +121,9 @@ def overview(c):
     schedules=records(c.execute("""SELECT a.origem,a.ativo,a.intervalo,a.horarios,a.versao,
         a.proximo_ciclo,a.proximo_fixo,a.responsavel,ultima.inicio AS ultima
         FROM dbo.IntegradorImportacaoAgenda a OUTER APPLY (SELECT TOP(1) inicio FROM dbo.IntegradorImportacaoExecucao
-        WHERE origem=a.origem AND inicio IS NOT NULL ORDER BY id DESC) ultima ORDER BY a.origem"""))
+        WHERE origem=a.origem AND inicio IS NOT NULL ORDER BY id DESC) ultima """+
+        ("WHERE a.origem IN (1,2) " if ame_producao() else "")+"ORDER BY a.origem"))
     history=records(c.execute("""SELECT TOP(50) id,origem,motivo,solicitante,prevista,inicio,fim,
-        novos,existentes,rejeitados,erro FROM dbo.IntegradorImportacaoExecucao ORDER BY id DESC"""))
+        novos,existentes,rejeitados,erro FROM dbo.IntegradorImportacaoExecucao """+
+        ("WHERE origem IN (1,2) " if ame_producao() else "")+"ORDER BY id DESC"))
     return {"origens":schedules,"execucoes":history}

@@ -9,6 +9,9 @@ BEGIN
  SET IDENTITY_INSERT dbo.IntegradorNumeroReq OFF;
  CREATE TABLE dbo.IntegradorNumeroFrasco(numero bigint IDENTITY PRIMARY KEY,requisicao bigint NOT NULL REFERENCES dbo.IntegradorNumeroReq(numero),
  chave bigint NOT NULL,seq int NOT NULL,UNIQUE(requisicao,chave), UNIQUE(requisicao,seq));
+END;
+IF OBJECT_ID('dbo.IntegradorMaterialManual') IS NULL
+BEGIN
  CREATE TABLE dbo.IntegradorMaterialManual(pedido bigint NOT NULL REFERENCES dbo.IntegradorReq(id),seq int NOT NULL,
  item bigint NOT NULL UNIQUE,frasco bigint NOT NULL UNIQUE REFERENCES dbo.IntegradorNumeroFrasco(numero), descricao nvarchar(500) NOT NULL,
  exame nvarchar(9) NULL,ativo bit NOT NULL DEFAULT 1,PRIMARY KEY(pedido,seq));

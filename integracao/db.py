@@ -10,6 +10,27 @@ def conflict(message):
     raise HTTPException(409, message)
 
 
+def ame_producao():
+    return os.getenv("INTEGRACAO_PERFIL") == "ame-producao"
+
+
+def validar_destino_ame(c):
+    instancia, banco = c.execute("SELECT @@SERVERNAME,DB_NAME()").fetchone()
+    if (instancia.upper(), banco.upper()) != ("SRV-SQL", "EXAMES"):
+        raise RuntimeError("O perfil AME de produção requer SRV-SQL / EXAMES.")
+
+
+def tabela_de_vinculo(c, nome):
+    """Na implantação AME outros módulos podem ainda não ter sido instalados."""
+    if not ame_producao():
+        return True
+    objeto, visivel = c.execute("""SELECT OBJECT_ID(?, 'U'),
+        HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION')""", nome).fetchone()
+    if objeto is None and not visivel:
+        conflict("O usuário SQL precisa visualizar os metadados para conferir os vínculos existentes.")
+    return objeto is not None
+
+
 @lru_cache
 def connection_string():
     if os.getenv("INTEGRACAO_ODBC"):
@@ -47,7 +68,10 @@ def transaction():
         cn.timeout = 45
         c = cn.cursor()
         c.execute("SET XACT_ABORT ON; SET NOCOUNT ON; SET LOCK_TIMEOUT 15000; SELECT DB_NAME()")
-        if c.fetchone()[0].upper() != "EXAMES2026":
+        banco = c.fetchone()[0].upper()
+        if ame_producao():
+            validar_destino_ame(c)
+        elif banco != "EXAMES2026":
             raise RuntimeError("Configure o catálogo de homologação EXAMES2026.")
         yield c
         cn.commit()
@@ -134,9 +158,16 @@ ORIGENS = ORIGENS_CADASTRADAS + """
         SELECT 1 FROM dbo.t_config_integracoes c WHERE c.id_origem_int=p.id_origem_int)
 """
 
+if ame_producao():
+    ORIGENS_CADASTRADAS += """ AND ((c.id_origem_int=1 AND s.nome=N'AME SBO')
+                                OR (c.id_origem_int=2 AND s.nome=N'AME LIMEIRA'))"""
+    ORIGENS = ORIGENS_CADASTRADAS
+
 
 def origin_ok(c, origin, *, consulta=False, unimed=False, tasy=False, sabin=False, manual=False):
     row = c.execute(ORIGENS_CADASTRADAS + " AND c.id_origem_int=?", origin).fetchone()
+    if ame_producao() and (not row or row.situacao not in ("salutem", "inativa")):
+        raise HTTPException(404, "Origem fora da operação AME.")
     if not row:
         if c.execute("SELECT TOP (1) 1 FROM dbo.t_pedidos_ame2 WHERE id_origem_int=?", origin).fetchone():
             if consulta:
