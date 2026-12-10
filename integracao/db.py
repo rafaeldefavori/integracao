@@ -106,14 +106,12 @@ def lock_source(c, origin):
 
 def access(c, user, mode="ler"):
     row = c.execute("""SELECT p_reserva_exame,P_supervisao_adm,P_Administracao_Usuarios,
-        P_Emissao_Laudos,p_integracao_gerenciamento FROM dbo.T_Usuarios
-        WHERE Id_Usuario=? AND ativo=1 AND ISNULL(trocar_senha,0)=0""", user).fetchone()
+        p_integracao_gerenciamento FROM dbo.T_Usuarios
+        WHERE Id_Usuario=? AND ativo=1 AND p_integracao=1 AND ISNULL(trocar_senha,0)=0""", user).fetchone()
     if row:
-        reserve, supervise, admin, reports, manager = row
+        reserve, supervise, admin, manager = row
         operate = bool(reserve or supervise or admin)
-        manage = bool(supervise or admin or manager)
-        rights = {"ler": bool(operate or reports or manager), "operar": operate,
-                  "cancelar": manage, "agendar": manage}
+        rights = {"ler": True, "operar": operate, "cancelar": bool(manager), "agendar": bool(manager)}
         if rights[mode]:
             return rights
     raise HTTPException(403, "Usuário sem permissão para esta operação.")

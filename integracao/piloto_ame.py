@@ -38,7 +38,7 @@ def leitura():
 def conferir_base():
     with leitura() as c:
         c.execute("""SELECT TOP(0) Id_Usuario,Senha_Usuario,ativo,trocar_senha,p_reserva_exame,
-            P_supervisao_adm,P_Administracao_Usuarios,P_Emissao_Laudos,p_integracao_gerenciamento FROM dbo.T_Usuarios""")
+            P_supervisao_adm,P_Administracao_Usuarios,p_integracao,p_integracao_gerenciamento FROM dbo.T_Usuarios""")
         ativos = dict(c.execute("""SELECT id_origem_int,UPPER(LTRIM(RTRIM(NOME_INTEGRACAO)))
             FROM dbo.t_config_integracoes WHERE ativo=1 AND id_origem_int IN (1,2)""").fetchall())
         if ativos != origens:

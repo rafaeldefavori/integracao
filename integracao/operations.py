@@ -150,8 +150,8 @@ def validate_reserved(c, *, reset_doctor=False):
         cadastros.append(("T_Medicos", "No_Medico", "Nome_Medico", "médico"))
     for table, key, name, label in cadastros:
         row = c.execute(f"SELECT {name} FROM dbo.{table} WITH (HOLDLOCK) WHERE {key}=0").fetchone()
-        if not row or (row[0] or "").strip().casefold() != "reservado":
-            conflict(f"Confira o cadastro de {label} 0 (Reservado) na homologação.")
+        if not row or not cadastros_reserva.nome_reservado(row[0], medico=(table == "T_Medicos")):
+            conflict(f"Confira o marcador de reserva no cadastro de {label} 0.")
 
 
 def association_order(c,origin,item,patient,mv):

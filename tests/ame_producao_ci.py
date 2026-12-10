@@ -39,7 +39,9 @@ with closing(cn):
         INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,nm_paciente,dt_nascimento,dt_pedido,iap_data_sincronismo)
         VALUES(1,801,'Paciente Teste','20000101','20260101','20260210'),(2,801,'Paciente Teste','20000101','20260101','20260211'),
         (1,802,'Nome Desconhecido','20010101','20260101','20260211')""")
+    c.execute("UPDATE dbo.T_Medicos SET Nome_Medico=N'  RESERVADO SBO  ' WHERE No_Medico=0")
     instalar_ame.verificar(c)
+    main.operations.validate_reserved(c, reset_doctor=True)
     # Banco descartável: exercita divergências simultâneas sem alterar a base usada pela reserva.
     c.execute("BEGIN TRANSACTION")
     try:
@@ -127,4 +129,19 @@ with closing(pyodbc.connect(os.environ["INTEGRACAO_ODBC"])) as cn:
     assert c.execute("SELECT COUNT(*) FROM dbo.T_Exames").fetchval()==2
     assert c.execute("SELECT COUNT(*) FROM dbo.IntegradorEvento WHERE operacao='RESERVA'").fetchval()==2
     assert str(c.execute("SELECT CONVERT(date,Data_Entrada) FROM dbo.T_Exames WHERE Id_Exame=?",resultados[0]).fetchval())=="2026-02-10"
+with closing(pyodbc.connect(os.environ["INTEGRACAO_ODBC"], autocommit=True)) as cn:
+    c = cn.cursor()
+    # Somente na base descartável: uma sessão já aberta acompanha as permissões da conta.
+    c.execute("UPDATE dbo.T_Usuarios SET p_integracao_gerenciamento=0 WHERE Id_Usuario='operador'")
+    direitos = ok(client.get("/api/contexto"))["permissoes"]
+    assert direitos == dict(ler=True, operar=True, cancelar=False, agendar=False)
+    assert client.get("/api/configuracoes").status_code == 403
+    c.execute("UPDATE dbo.T_Usuarios SET p_reserva_exame=0, P_supervisao_adm=0 WHERE Id_Usuario='operador'")
+    assert ok(client.get("/api/contexto"))["permissoes"] == dict(ler=True, operar=False, cancelar=False, agendar=False)
+    assert reservar(1,[801]).status_code == 403
+    c.execute("""UPDATE dbo.T_Usuarios SET p_integracao=NULL, p_integracao_gerenciamento=1,
+        P_Administracao_Usuarios=1, P_Emissao_Laudos=1, p_reserva_exame=1 WHERE Id_Usuario='operador'""")
+    assert ok(client.get("/api/acesso/me")) == {"authenticated":False}
+    assert client.get("/api/contexto").status_code == 401
+    assert client.post("/api/acesso/login",json={"user":"operador","password":"ficticia"}).status_code == 403
 print("AME produção simulado: instalação idempotente, login, origens isoladas, conferência, lote revertido e reserva concorrente.")

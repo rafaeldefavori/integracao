@@ -13,7 +13,7 @@ from integracao.db import transaction
 # Somente nomes e tipos necessários ao contrato exercitado, com registros fictícios.
 SCHEMA = """
 CREATE TABLE T_Usuarios(Id_Usuario nvarchar(20),ativo bit,trocar_senha bit,p_reserva_exame bit,
- P_supervisao_adm bit,P_Administracao_Usuarios bit,P_Emissao_Laudos bit,p_integracao_gerenciamento bit);
+ P_supervisao_adm bit,P_Administracao_Usuarios bit,P_Emissao_Laudos bit,p_integracao_gerenciamento bit,p_integracao bit);
 CREATE TABLE t_config_integracoes(id_origem_int int,NOME_INTEGRACAO nvarchar(100),NOME_SISTEMA nvarchar(100),ativo bit,BANCO_PORTA int);
 CREATE TABLE t_unidades_iap(no_unidade int PRIMARY KEY,un_nome nvarchar(50));
 CREATE TABLE T_Tipos_Exame(No_Tipo_Exame int,Nome_Tipo_Exame varchar(80),Prefixo_Codigo char(1),Tipo_Geral bit);
@@ -47,7 +47,7 @@ CREATE TABLE Web_Salutem_PacienteVinculo(IntegracaoId int,IdItemPedido bigint,No
 CREATE TABLE Web_Integracao_Salutem_Auditoria(IntegracaoId int,IdItemPedido bigint,IdExame nvarchar(9),Operacao nvarchar(32));
 CREATE TABLE Web_Integracao_Etiquetas(Id_Exame nvarchar(9),GerarEtiqueta bit);
 INSERT t_unidades_iap VALUES(1,'Unidade A'),(2,'Unidade B');
-INSERT T_Usuarios VALUES('operador',1,0,1,1,0,0,0);
+INSERT T_Usuarios VALUES('operador',1,0,1,1,0,0,1,1);
 INSERT t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo,BANCO_PORTA) VALUES(7,'Origem fictícia','Salutem',1,5432);
 SET IDENTITY_INSERT T_Pacientes ON;
 INSERT T_Pacientes(No_Paciente,Nome_Paciente,Data_Nascimento) VALUES(0,N'Reservado',NULL),(13,N'Paciente Teste','20000101');
@@ -963,7 +963,7 @@ class SQLTests(unittest.TestCase):
         with transaction() as c:
             c.execute("""INSERT t_config_integracoes(id_origem_int,NOME_INTEGRACAO,NOME_SISTEMA,ativo)
                 VALUES(88,'Etiquetas A','Salutem',1),(89,'Etiquetas B','Salutem',1)""")
-            c.execute("INSERT T_Usuarios(Id_Usuario,ativo,p_reserva_exame) VALUES('etiquetador',1,1)")
+            c.execute("INSERT T_Usuarios(Id_Usuario,ativo,p_reserva_exame,p_integracao) VALUES('etiquetador',1,1,1)")
             c.executemany("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,iap_id_exame,dt_pedido)
                 VALUES(88,?,?,'20261101')""",[(i,f"B28{i:05}") for i in range(1,45)])
             c.execute("""INSERT t_pedidos_ame2(id_origem_int,id_item_pedido,iap_id_exame,iap_status)
@@ -1031,7 +1031,7 @@ class SQLTests(unittest.TestCase):
         original=generate(items[:2],"operador")
         main.confirm_labels(original,"operador")
         with transaction() as c:
-            c.execute("INSERT T_Usuarios(Id_Usuario,ativo,p_reserva_exame) VALUES('impressao',1,1)")
+            c.execute("INSERT T_Usuarios(Id_Usuario,ativo,p_reserva_exame,p_integracao) VALUES('impressao',1,1,1)")
         for opts in ({}, {"novasVias":[961,962],"motivo":"  "}):
             with self.assertRaises(HTTPException) as exc:
                 generate(items,"impressao",**opts)

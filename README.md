@@ -44,7 +44,7 @@ Em `EXAMES2026.dbo.t_config_integracoes`, use um cadastro com `NOME_INTEGRACAO` 
 
 **Executar agora** coloca uma consulta `obterListaExamesPendentes` na fila de importação. Veja o resultado em **Agendador de importação → Últimas execuções**. Cada par de prescrição e sequência é gravado uma única vez. Nas consultas seguintes, os itens existentes recebem a data da última consulta. Para ativar a rotina, abra **Programação → Hospital Sepaco → Configurar** e escolha intervalo, horários fixos ou ambos, no fuso de São Paulo.
 
-A identificação do paciente vale para a prescrição inteira. Em **Configurações**, o supervisor pode ativar a conferência e o cadastro automáticos para novas importações do Sepaco. Com o paciente conferido e a sequência sem exame vinculado, **Associar exame existente** permite escolher uma ficha do paciente ou um número do paciente 0 (Reservado). Para gerar números, use **Reservar exames** ou **Ajustar quantidade** e informe o total desejado para a sequência, contando os exames já vinculados. Na desassociação de vínculos antigos sem registro de criação na web, a ficha clínica é preservada.
+A identificação do paciente vale para a prescrição inteira. Em **Configurações**, quem tem permissão de gerenciamento das integrações pode ativar a conferência e o cadastro automáticos para novas importações do Sepaco. Com o paciente conferido e a sequência sem exame vinculado, **Associar exame existente** permite escolher uma ficha do paciente ou um número do paciente 0 (Reservado). Para gerar números, use **Reservar exames** ou **Ajustar quantidade** e informe o total desejado para a sequência, contando os exames já vinculados. Na desassociação de vínculos antigos sem registro de criação na web, a ficha clínica é preservada.
 
 As unidades de reserva, entrada e execução são registradas por exame. O controle de etiquetas aceita impressão em lote e exige motivo para nova via. O cancelamento de uma sequência com vários exames exige a seleção de todos os seus vínculos. O histórico reúne as operações da sequência.
 
@@ -143,7 +143,7 @@ Em **Pedidos importados**, **Listar por → Data da importação** ordena a fila
 
 Para cancelar um pedido na homologação, use **Cancelar pedido** na linha ou marque vários da mesma origem e clique em **Cancelar selecionados**. A confirmação exige um motivo comum. Pedidos com reserva passam pelas verificações da desassociação. Se um item estiver bloqueado ou o vínculo tiver mudado, todo o lote é revertido. **Situação → Cancelados** permite abrir o motivo, o responsável e a data. O registro local impede outra importação do mesmo item.
 
-A desassociação e o cancelamento exigem supervisão administrativa, administração de usuários ou gerenciamento de integrações. Bloqueios incluem exame compartilhado, arquivado, com envio, execução, assinatura, conteúdo de laudo, bloco, procedimento ou documento. Para uma reserva antiga do Delphi sem evento de reserva web, a aplicação compara paciente, data, tipo, ficha de anatomia e observação do pedido com o padrão legado. Falha em qualquer verificação reverte toda a operação. Nenhum cancelamento externo é transmitido ao Salutem.
+O acesso à Central exige `T_Usuarios.p_integracao=1`. A desassociação e o cancelamento exigem também `p_integracao_gerenciamento=1`. Bloqueios incluem exame compartilhado, arquivado, com envio, execução, assinatura, conteúdo de laudo, bloco, procedimento ou documento. Para uma reserva antiga do Delphi sem evento de reserva web, a aplicação compara paciente, data, tipo, ficha de anatomia e observação do pedido com o padrão legado. Falha em qualquer verificação reverte toda a operação. Nenhum cancelamento externo é transmitido ao Salutem.
 
 ## Simulação de entrega de laudos ao AME
 
@@ -158,7 +158,7 @@ Para testar os dois resultados no mesmo pedido, siga esta ordem.
 1. **Simular recusa (HTTP 422)** registra a tentativa no histórico e mantém o pedido na fila **Falhas de envio / a confirmar**, disponível para **Repetir simulação**.
 2. **Simular aceite (HTTP 200)** grava a entrega no pedido, atualiza o caderno do exame e retira o item da fila de pendências. Em **Enviados**, o pedido aparece como **Entrega simulada**. **Ver laudo da simulação** abre o PDF usado nessa tentativa.
 
-O histórico identifica o operador, a data, o resultado e as simulações. Uma falha de geração no Delphi também fica disponível para nova tentativa. Entregas anteriores continuam consultáveis com **Ver laudo enviado**. A supervisão pode concluir a baixa de uma entrega antiga pendente de confirmação pela opção **Conferir entrega**.
+O histórico identifica o operador, a data, o resultado e as simulações. Uma falha de geração no Delphi também fica disponível para nova tentativa. Entregas anteriores continuam consultáveis com **Ver laudo enviado**. Quem tem permissão de gerenciamento das integrações pode concluir a baixa de uma entrega antiga pendente de confirmação pela opção **Conferir entrega**.
 
 ## Agendador de importação do Salutem
 
@@ -174,7 +174,7 @@ A opção de operações do IAP Web (`Integracoes__PermitirOperacoesSalutem=true
 
 Em **Agendador de laudos → Novo horário**, informe a hora de São Paulo, marque as integrações Salutem e escolha o retorno simulado. Um horário pode incluir AME Limeira e SBO juntos ou cada origem pode ter vários horários. Para testar no mesmo pedido, configure primeiro uma recusa e depois um aceite. O AME usa um PDF por pedido. Cada tentativa aparece no histórico do pedido e o resumo por origem fica em **Últimas execuções → Ver pedidos**.
 
-O serviço `agendador` inicia com o deploy, roda sem navegador aberto e aguarda o cadastro de horários. A configuração requer supervisão administrativa, administração de usuários ou gerenciamento de integrações. O agendador revalida o usuário que salvou o horário e usa a conta dele no Delphi. Para pausar as próximas execuções, edite o horário e desmarque **Horário ativo**. Alterações valem para as próximas ocorrências. Execuções já enfileiradas mantêm a configuração registrada.
+O serviço `agendador` inicia com o deploy, roda sem navegador aberto e aguarda o cadastro de horários. A configuração exige acesso à Central e permissão de gerenciamento das integrações. O agendador revalida o usuário que salvou o horário e usa a conta dele no Delphi. Para pausar as próximas execuções, edite o horário e desmarque **Horário ativo**. Alterações valem para as próximas ocorrências. Execuções já enfileiradas mantêm a configuração registrada.
 
 Cada execução seleciona os **Prontos para envio** da origem e verifica novamente o vínculo e a liberação antes da baixa. Uma falha ou recusa fica disponível no próximo horário daquela origem e na fila manual. A baixa e o resultado do item são gravados juntos. Ao reiniciar, o serviço retoma os itens pendentes e recupera a ocorrência vencida mais recente de cada horário ativo. Para acompanhar o processo no servidor, consulte os logs do serviço Compose `agendador` do projeto `iap-integracao-homologacao`.
 

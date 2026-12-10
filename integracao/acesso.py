@@ -22,7 +22,8 @@ def session(c,req):
     token=req.cookies.get(COOKIE,'')
     if len(token)!=64:return None
     u=c.execute("""SELECT u.Id_Usuario,u.Nome_Usuario FROM dbo.IntegradorSessao s JOIN dbo.T_Usuarios u ON s.usuario=u.Id_Usuario
-        WHERE token=? AND expira>SYSUTCDATETIME() AND u.ativo=1 AND ISNULL(u.trocar_senha,0)=0""",digest(token)).fetchone()
+        WHERE token=? AND expira>SYSUTCDATETIME() AND u.ativo=1 AND u.p_integracao=1
+        AND ISNULL(u.trocar_senha,0)=0""",digest(token)).fetchone()
     if u:req.state.usuario=u[0]
     return u
 

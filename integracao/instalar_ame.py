@@ -6,6 +6,7 @@ import re
 
 import pyodbc
 
+from .cadastros_reserva import nome_reservado
 from .db import connection_string, validar_destino_ame
 from .importador import sql_fields
 
@@ -36,17 +37,18 @@ def verificar_cadastros(c):
         detalhe += f". Outros códigos com prefixo B: {alternativas or 'nenhum'}"
     resultados.append((tipo_ok, f"Tipo de exame 3: {detalhe}."))
 
-    for rotulo, consulta in (
-        ("Paciente 0", "SELECT Nome_Paciente FROM dbo.T_Pacientes WHERE No_Paciente=0"),
-        ("Médico 0", "SELECT Nome_Medico FROM dbo.T_Medicos WHERE No_Medico=0"),
+    for rotulo, medico, consulta in (
+        ("Paciente 0", False, "SELECT Nome_Paciente FROM dbo.T_Pacientes WHERE No_Paciente=0"),
+        ("Médico 0", True, "SELECT Nome_Medico FROM dbo.T_Medicos WHERE No_Medico=0"),
     ):
         registros = c.execute(consulta).fetchall()
-        reservado = len(registros) == 1 and (registros[0][0] or "").strip().casefold() == "reservado"
+        marcador = None
         if len(registros) == 1:
-            situacao = "Reservado" if reservado else "cadastro existe com nome diferente de 'Reservado'"
+            marcador = nome_reservado(registros[0][0], medico=medico)
+            situacao = marcador or "cadastro existe com nome diferente do marcador de reserva"
         else:
             situacao = "cadastro ausente" if not registros else "código duplicado"
-        resultados.append((reservado, f"{rotulo}: {situacao}."))
+        resultados.append((bool(marcador), f"{rotulo}: {situacao}."))
 
     relatorio = "\n".join(f"[{'OK' if ok else 'PENDÊNCIA'}] {mensagem}" for ok, mensagem in resultados)
     if not all(ok for ok, _ in resultados):
@@ -71,7 +73,7 @@ def verificar(c):
         'T_Medicos': 'No_Medico Nome_Medico CRM', 'T_Convenios': 'No_Convenio Nome_Convenio',
         't_unidades_iap': 'no_unidade un_nome', 'T_Tipos_Exame': 'No_Tipo_Exame Nome_Tipo_Exame Prefixo_Codigo Tipo_Geral',
         't_config_integracoes': 'origem procedencia NOME_SISTEMA BANCO_PORTA',
-        'T_Usuarios': 'Id_Usuario Nome_Usuario Senha_Usuario ativo trocar_senha p_reserva_exame P_supervisao_adm P_Administracao_Usuarios P_Emissao_Laudos p_integracao_gerenciamento',
+        'T_Usuarios': 'Id_Usuario Nome_Usuario Senha_Usuario ativo trocar_senha p_reserva_exame P_supervisao_adm P_Administracao_Usuarios p_integracao p_integracao_gerenciamento',
     }
     falhas = []
     for tabela, colunas in campos.items():

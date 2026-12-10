@@ -2,6 +2,15 @@
 import re
 
 
+def nome_reservado(nome, *, medico):
+    valor = (nome or "").strip().upper()
+    if valor == "RESERVADO":
+        return "Reservado"
+    if medico and valor == "RESERVADO SBO":
+        return "RESERVADO SBO"
+    return None
+
+
 def medico(c, crm, nome, padrao=0):
     # O cadastro do IAP guarda somente a parte numérica do CRM.
     match = re.fullmatch(r"(?:CRM[ -]*)?([0-9]{1,18})(?:[ /-]+[A-Z]{2})?", str(crm or '').strip().upper())

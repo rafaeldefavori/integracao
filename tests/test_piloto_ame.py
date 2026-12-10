@@ -45,11 +45,11 @@ class PilotoTests(unittest.TestCase):
         self.assertEqual(self.login(None).status_code, 401)
         self.assertEqual(self.login(("operador", "diferente", 0)).status_code, 401)
         self.assertEqual(self.login(("operador", "correta", 1)).status_code, 403)
-        self.assertEqual(self.login(("operador", "correta", 0), (0, 0, 0, 0, 0)).status_code, 403)
+        self.assertEqual(self.login(("operador", "correta", 0), None).status_code, 403)
         self.assertEqual(self.pedidos().status_code, 401)
 
     def test_consulta_com_permissao_normal_e_logout(self):
-        direitos = (1, 0, 0, 0, 0)
+        direitos = (0, 0, 0, 0)  # p_integracao=1, apenas leitura
         r = self.login(("operador", "correta", 0), direitos)
         self.assertEqual(r.status_code, 200)
         for flag in ("HttpOnly", "Secure", "Path=/integracao/", "SameSite=strict"):
@@ -61,7 +61,7 @@ class PilotoTests(unittest.TestCase):
         self.assertEqual(r.json(), dict(total=10, comExame=8, items=[], proxima=False))
         self.assertEqual(r.headers["cache-control"], "no-store")
         self.assertEqual(self.c.execute.call_args.args[1:], (2, "123", "123", 1, 41))
-        self.c.execute.return_value.fetchone.side_effect = [(0, 0, 0, 0, 0)]
+        self.c.execute.return_value.fetchone.side_effect = [None]
         self.assertEqual(self.pedidos().status_code, 403)
         self.assertEqual(self.client.post("/integracao/logout", headers={"Origin": "https://teste:7443"}).status_code, 403)
         self.assertEqual(sessao.identificar(token), "operador")
