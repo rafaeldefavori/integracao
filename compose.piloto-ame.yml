@@ -1,0 +1,17 @@
+name: iap-ame-consulta
+services:
+  consulta:
+    build: .
+    command: ["uvicorn","integracao.piloto_ame:app","--host","0.0.0.0","--port","8080","--no-access-log"]
+    environment:
+      INTEGRACAO_ODBC: ${PILOTO_AME_ODBC:?use deploy/piloto-ame.sh}
+    restart: unless-stopped
+  https:
+    image: nginx:stable-alpine
+    depends_on: [consulta]
+    restart: unless-stopped
+    ports: ["192.168.0.66:7444:443"]
+    volumes:
+      - ./deploy/piloto-ame.nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - /etc/iap-cassetes/tls.crt:/etc/nginx/tls.crt:ro
+      - /etc/iap-cassetes/tls.key:/etc/nginx/tls.key:ro

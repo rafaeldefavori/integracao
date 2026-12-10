@@ -14,3 +14,17 @@ O serviço escuta em 127.0.0.1:7142. O portal da clínica fica em /integracao/re
 A implantação inicia a aplicação e o importador de documentos. O simulador Sabin e os agendadores de consulta e envio hospitalar ficam desligados neste perfil inicial. Preserve o volume de documentos e mantenha backup do SQL e dos arquivos.
 
 A consulta ao PostgreSQL, a conferência, a identificação do paciente e a reserva Salutem são atendidas pela própria aplicação. Para habilitar gravações Salutem, configure Integracoes__PermitirOperacoesSalutem=true. A reserva também requer Integracoes__PermitirReservas=true e as procedures legadas de reserva e identificação instaladas. Essas opções não habilitam envio de laudo.
+
+## Consulta piloto do AME no servidor do Cassetes e da Unimed
+
+Na instalação do Cassetes em 192.168.0.66:7443, o comando abaixo sobe o projeto Docker separado `iap-ame-consulta` em 7444. Abra o Cassetes com uma conta de supervisão administrativa e depois abra o piloto no mesmo navegador, usando o mesmo IP.
+
+```bash
+sudo bash deploy/piloto-ame.sh
+```
+
+A consulta usa a sessão existente do Cassetes e sua conexão SQL, abre o ODBC em modo de leitura e valida SRV-SQL / EXAMES e as origens 1 e 2. Exibe os totais por origem e permite buscar o item do pedido ou o exame IAP. As consultas autorizadas registram usuário, origem e página no log do contêiner. O perfil só publica a consulta, sem migrações, workers ou rotas de operação. A conexão SQL é configuração privada do contêiner de consulta, acessível ao administrador Docker. O TLS usa os arquivos de certificado já instalados pelo Cassetes. Para interromper apenas o piloto:
+
+```bash
+sudo docker stop iap-ame-consulta-https-1 iap-ame-consulta-consulta-1
+```
