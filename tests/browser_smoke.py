@@ -631,6 +631,30 @@ def run():
   expect(sim).to_be_hidden()
   from browser_requisicao import exercise
   exercise(page,'http://127.0.0.1:'+str(http.server_port))
+  piloto=browser.new_page()
+  sessao_piloto={'ativa':False}
+  def acesso_piloto(route):
+   assert route.request.method=='POST'
+   sessao_piloto['ativa']=route.request.url.endswith('/login')
+   route.fulfill(json={})
+  def pedidos_piloto(route):
+   if sessao_piloto['ativa']:
+    route.fulfill(json=dict(total=12,comExame=7,items=[],proxima=False))
+   else:
+    route.fulfill(status=401,json={})
+  piloto.route('**/pedidos?*',pedidos_piloto)
+  piloto.route('**/login',acesso_piloto)
+  piloto.route('**/logout',acesso_piloto)
+  piloto.goto('http://127.0.0.1:'+str(http.server_port)+'/piloto_ame.html')
+  expect(piloto.get_by_role('heading',name='Acesso às integrações')).to_be_visible()
+  expect(piloto.get_by_role('table')).not_to_be_visible()
+  piloto.get_by_label('Usuário').fill('operador')
+  piloto.get_by_label('Senha').fill('ficticia')
+  piloto.get_by_role('button',name='Entrar').click()
+  expect(piloto.locator('#msg')).to_contain_text('12 pedidos')
+  piloto.get_by_role('button',name='Sair').click()
+  expect(piloto.get_by_label('Usuário')).to_be_visible()
+  expect(piloto.get_by_role('table')).not_to_be_visible()
   assert not errs,errs
   browser.close();http.shutdown();http.server_close()
   print('OK · navegação em Chromium, sessão, importação, conferência, reserva, unidade, configurador de etiquetas e desassociação com motivo.')

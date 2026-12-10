@@ -12,6 +12,11 @@ jobs:
         run: |
           node --check integracao/static/app.js
           bash -n deploy/producao.sh
+          bash -n deploy/piloto-ame.sh
+          PILOTO_AME_ODBC=teste docker compose -f compose.piloto-ame.yml config --quiet
+          tls=$(mktemp -d)
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -keyout "$tls/tls.key" -out "$tls/tls.crt" 2>/dev/null
+          docker run --rm --add-host consulta:127.0.0.1 -v "$PWD/deploy/piloto-ame.nginx.conf:/etc/nginx/conf.d/default.conf:ro" -v "$tls/tls.key:/etc/nginx/tls.key:ro" -v "$tls/tls.crt:/etc/nginx/tls.crt:ro" nginx:stable-alpine nginx -t
           AMBIENTE_PRODUCAO="$PWD/deploy/producao.env.example" docker compose -f compose.producao.yml config --quiet
           bash -n deploy/homologar.sh
           python -m compileall -q integracao tests

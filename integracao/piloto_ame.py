@@ -1,15 +1,23 @@
-"""Consulta do legado AME na produção, usando a sessão do Cassetes."""
-from contextlib import closing, contextmanager
-from hashlib import sha256
+"""Consulta do legado AME na produção com acesso próprio da Central de Integrações."""
+from contextlib import asynccontextmanager, closing, contextmanager
 import logging
-import re
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
-from .db import connection_string
+from . import piloto_sessao as sessao
+from .acesso import Login, verificar_credencial
+from .db import access, connection_string
+from .requisicao import same_site
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+@asynccontextmanager
+async def lifespan(app):
+    sessao.inicializar()
+    yield
+
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 audit = logging.getLogger("uvicorn.error")
 origens = {1: "AME SBO", 2: "AME LIMEIRA"}
 sem_numero = "NULLIF(LTRIM(RTRIM(iap_id_exame)), '') IS NULL"
@@ -29,8 +37,8 @@ def leitura():
 
 def conferir_base():
     with leitura() as c:
-        c.execute("""SELECT TOP(0) s.token_hash,s.expira_em,u.Id_Usuario,u.ativo,u.trocar_senha,u.P_supervisao_adm
-            FROM dbo.CasseteSessao s JOIN dbo.T_Usuarios u ON u.Id_Usuario=s.operador""")
+        c.execute("""SELECT TOP(0) Id_Usuario,Senha_Usuario,ativo,trocar_senha,p_reserva_exame,
+            P_supervisao_adm,P_Administracao_Usuarios,P_Emissao_Laudos,p_integracao_gerenciamento FROM dbo.T_Usuarios""")
         ativos = dict(c.execute("""SELECT id_origem_int,UPPER(LTRIM(RTRIM(NOME_INTEGRACAO)))
             FROM dbo.t_config_integracoes WHERE ativo=1 AND id_origem_int IN (1,2)""").fetchall())
         if ativos != origens:
@@ -55,23 +63,57 @@ def pagina():
     return FileResponse(Path(__file__).with_name("static") / "piloto_ame.html")
 
 
+@app.get("/iap.png")
+def marca():
+    return FileResponse(Path(__file__).with_name("static") / "iap.png")
+
+
+@app.post("/login")
+def entrar(body: Login, request: Request, response: Response):
+    same_site(request)
+    conta = body.user.strip()
+    ip = request.headers.get("x-real-ip") or request.client.host
+    try:
+        sessao.registrar_tentativa(conta, ip)
+        with leitura() as c:
+            usuario = verificar_credencial(c, conta, body.password)
+            if not usuario:
+                raise HTTPException(401, "Usuário ou senha inválidos.")
+            if usuario[1]:
+                raise HTTPException(403, "Solicite a troca da senha ao administrador.")
+            access(c, usuario[0])
+    except HTTPException as exc:
+        audit.info("Login AME recusado usuario=%r status=%d", conta, exc.status_code)
+        raise
+    token = sessao.iniciar(usuario[0], request.cookies.get(sessao.COOKIE, ""), ip)
+    response.set_cookie(sessao.COOKIE, token, secure=True, httponly=True, samesite="strict",
+                        path=sessao.CAMINHO, max_age=sessao.DURACAO)
+    audit.info("Login AME usuario=%r", usuario[0])
+    return {"authenticated": True}
+
+
+@app.post("/logout")
+def sair(request: Request, response: Response):
+    same_site(request)
+    token = request.cookies.get(sessao.COOKIE, "")
+    usuario = sessao.identificar(token)
+    sessao.encerrar(token)
+    response.delete_cookie(sessao.COOKIE, path=sessao.CAMINHO, secure=True, httponly=True, samesite="strict")
+    if usuario:
+        audit.info("Logout AME usuario=%r", usuario)
+    return {"saiu": True}
+
+
 @app.get("/pedidos")
 def pedidos(request: Request, origem: int, busca: str = Query("", max_length=30), pagina: int = Query(1, ge=1, le=100000)):
     if origem not in origens:
         raise HTTPException(404, "Origem indisponível.")
-    token = request.cookies.get("__Host-cassetes-session", "")
-    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
-        raise HTTPException(401, "Entre no Cassetes e volte a esta página.")
+    usuario = sessao.identificar(request.cookies.get(sessao.COOKIE, ""))
+    if usuario is None:
+        raise HTTPException(401, "Entre na Central de Integrações.")
     with leitura() as c:
-        usuario = c.execute("""SELECT u.Id_Usuario,u.P_supervisao_adm FROM dbo.CasseteSessao s
-            JOIN dbo.T_Usuarios u ON u.Id_Usuario=s.operador WHERE s.token_hash=?
-            AND s.expira_em>SYSUTCDATETIME() AND u.ativo=1 AND ISNULL(u.trocar_senha,0)=0""",
-            sha256(token.encode()).digest()).fetchone()
-        if not usuario:
-            raise HTTPException(401, "Entre no Cassetes e volte a esta página.")
-        if not usuario[1]:
-            raise HTTPException(403, "O piloto requer supervisão administrativa.")
-        audit.info("Consulta AME usuario=%s origem=%d pagina=%d", usuario[0], origem, pagina)
+        access(c, usuario)
+        audit.info("Consulta AME usuario=%r origem=%d pagina=%d", usuario, origem, pagina)
         total, com = c.execute(f"""SELECT COUNT_BIG(*),COUNT_BIG(CASE WHEN {sem_numero} THEN NULL ELSE 1 END)
             FROM dbo.t_pedidos_ame2 WHERE id_origem_int=?""", origem).fetchone()
         args = [origem]

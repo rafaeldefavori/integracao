@@ -1,27 +1,137 @@
-<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Consulta AME · IAP</title>
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Central de Integrações · IAP</title>
 <style>
-*{box-sizing:border-box}body{font:16px system-ui,sans-serif;background:#f3f6fa;color:#142c49;margin:0}main,header div{max-width:1440px;margin:auto;padding:20px}header{background:#16365c;color:white}h1{font-size:22px;margin:0}form,nav{display:flex;gap:12px;align-items:end;flex-wrap:wrap}label{display:grid;gap:5px}select,input,button{padding:8px;font:inherit;border:1px solid #becbdd;border-radius:5px}button{cursor:pointer}.tabela{overflow:auto}table{background:white;border-collapse:collapse;width:100%}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #d9e2eb}tbody tr:nth-child(even){background:#edf2f7}th{background:#dce6f2}nav{margin-top:12px;align-items:center}a{color:#17488d}
+*{box-sizing:border-box} [hidden]{display:none!important}
+body{font:16px system-ui,sans-serif;background:#f3f6fa;color:#142c49;margin:0}
+main,.barra{max-width:1440px;margin:auto;padding:20px}
+header{background:#16365c;color:white}.barra{display:flex;gap:16px;justify-content:space-between;align-items:center}
+h1{font-size:22px;margin:0}h2{font-size:21px;margin:0 0 12px}
+form,nav{display:flex;gap:12px;align-items:end;flex-wrap:wrap}label{display:grid;gap:5px}
+select,input,button{padding:8px;font:inherit;border:1px solid #becbdd;border-radius:5px}
+button{cursor:pointer}button:disabled{cursor:default}
+.acesso{display:grid;max-width:370px;margin:6vh auto;padding:24px;background:white;border:1px solid #d9e2eb;border-radius:10px;gap:16px}
+.acesso img{width:132px}.acesso h2{margin:0}.acesso button{color:white;background:#184979}
+.tabela{overflow:auto}table{background:white;border-collapse:collapse;width:100%}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #d9e2eb}
+tbody tr:nth-child(even){background:#edf2f7}th{background:#dce6f2}nav{margin-top:12px;align-items:center}
+#erro:empty{display:none}#erro{margin:0;color:#983225}
 </style>
-<header><div><h1>IAP · Consulta de pedidos AME</h1></div></header><main><form id="f"><label>Origem<select id="origem"><option value="1">AME SBO</option><option value="2">AME Limeira</option></select></label><label>Pedido ou número do exame<input id="busca" maxlength="30"></label><button>Pesquisar</button></form>
-<p id="msg" role="status"></p><p id="login" hidden><a href="https://192.168.0.66:7443/cassetes/" target="_blank" rel="noopener">Entrar no Cassetes</a> e depois clicar em Pesquisar.</p>
-<div class="tabela"><table><thead><tr><th>Item do pedido</th><th>Paciente</th><th>Data do pedido</th><th>Sincronização</th><th>Exame IAP</th><th>Situação</th></tr></thead><tbody></tbody></table></div>
-<nav><button id="ant" disabled>Anterior</button><span id="pag"></span><button id="prox" disabled>Próxima</button></nav></main>
+</head><body>
+<header><div class="barra"><h1>Central de Integrações</h1><button type="button" id="sair" hidden>Sair</button></div></header>
+<main>
+<form class="acesso" id="acesso" method="post" hidden>
+  <img src="iap.png" alt="IAP Anatomia Patológica">
+  <h2>Acesso às integrações</h2>
+  <label>Usuário<input id="usuario" autocomplete="username" maxlength="20" required></label>
+  <label>Senha<input id="senha" type="password" autocomplete="current-password" maxlength="256" required></label>
+  <button id="entrar">Entrar</button><p id="erro" role="alert"></p>
+</form>
+<section id="consulta" hidden>
+  <h2>Consulta de pedidos AME</h2>
+  <form id="f"><label>Origem<select id="origem"><option value="1">AME SBO</option><option value="2">AME Limeira</option></select></label>
+  <label>Pedido ou número do exame<input id="busca" maxlength="30"></label><button>Pesquisar</button></form>
+  <p id="msg" role="status"></p>
+  <div class="tabela"><table><thead><tr><th>Item do pedido</th><th>Paciente</th><th>Data do pedido</th><th>Sincronização</th><th>Exame IAP</th><th>Situação</th></tr></thead><tbody></tbody></table></div>
+  <nav><button id="ant" disabled>Anterior</button><span id="pag"></span><button id="prox" disabled>Próxima</button></nav>
+</section></main>
 <script>
-const el=id=>document.getElementById(id),tbody=document.querySelector('tbody');let page=1,sequence=0;
-function data(v){return v?v.slice(0,10).split('-').reverse().join('/')+(v.length>10?' '+v.slice(11,16):''):'—'}
-async function listar(){
- const seq=++sequence;tbody.replaceChildren();el('login').hidden=true;el('ant').disabled=el('prox').disabled=true;el('pag').textContent='';el('msg').textContent='Consultando…';
- try{
- const res=await fetch('pedidos?'+new URLSearchParams({origem:el('origem').value,busca:el('busca').value,pagina:page}),{cache:'no-store'});
- if(seq!==sequence)return;
- if(res.status===401){el('login').hidden=false;throw Error('Sessão necessária.')}
- if(res.status===403)throw Error('O piloto requer supervisão administrativa.');
- if(!res.ok)throw Error('Consulta indisponível.');
- const d=await res.json();if(seq!==sequence)return;
- el('msg').textContent='Total da origem: '+d.total+' pedidos · '+d.comExame+' com exame · '+(d.total-d.comExame)+' sem número de exame.';
- for(const r of d.items){const tr=tbody.insertRow();for(const v of [r.item,r.paciente,data(r.pedido),data(r.importacao),r.exame,r.situacao])tr.insertCell().textContent=v||'—'}
- el('pag').textContent=d.items.length?'Página '+page:'Nenhum pedido encontrado';el('ant').disabled=page===1;el('prox').disabled=!d.proxima;
- }catch(e){if(seq===sequence)el('msg').textContent=e.message}
+const el = id => document.getElementById(id);
+const tbody = document.querySelector('tbody');
+let page = 1, sequence = 0;
+
+function mostrarLogin(mensagem = '') {
+  sequence++;
+  page = 1;
+  tbody.replaceChildren();
+  el('f').reset();
+  el('acesso').reset();
+  el('msg').textContent = el('pag').textContent = '';
+  el('consulta').hidden = el('sair').hidden = true;
+  el('erro').textContent = mensagem;
+  el('acesso').hidden = false;
+  el('usuario').focus();
 }
-el('f').onsubmit=e=>{e.preventDefault();page=1;listar()};el('origem').onchange=()=>{page=1;listar()};el('ant').onclick=()=>{page--;listar()};el('prox').onclick=()=>{page++;listar()};listar();
-</script></html>
+
+async function enviar(rota, dados) {
+  const res = await fetch(rota, {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(dados)
+  });
+  if (!res.ok) {
+    const erro = await res.json().catch(() => ({}));
+    throw Error(typeof erro.detail === 'string' ? erro.detail : 'A operação não pôde ser concluída.');
+  }
+}
+
+el('acesso').onsubmit = async e => {
+  e.preventDefault();
+  el('entrar').disabled = true;
+  el('erro').textContent = '';
+  try {
+    await enviar('login', {user: el('usuario').value, password: el('senha').value});
+    el('senha').value = '';
+    await listar();
+  } catch (erro) {
+    el('erro').textContent = erro.message;
+  } finally {
+    el('entrar').disabled = false;
+  }
+};
+
+el('sair').onclick = async () => {
+  el('sair').disabled = true;
+  sequence++;
+  try {
+    await enviar('logout', {});
+    mostrarLogin();
+  } catch {
+    el('msg').textContent = 'Não foi possível encerrar a sessão. Tente sair novamente.';
+  } finally {
+    el('sair').disabled = false;
+  }
+};
+
+function data(v) {
+  return v ? v.slice(0,10).split('-').reverse().join('/') + (v.length > 10 ? ' ' + v.slice(11,16) : '') : '—';
+}
+
+async function listar() {
+  const seq = ++sequence;
+  tbody.replaceChildren();
+  el('ant').disabled = el('prox').disabled = true;
+  el('pag').textContent = '';
+  el('msg').textContent = 'Consultando…';
+  try {
+    const params = new URLSearchParams({origem: el('origem').value, busca: el('busca').value, pagina: page});
+    const res = await fetch('pedidos?' + params, {cache: 'no-store'});
+    if (seq !== sequence) return;
+    if (res.status === 401 || res.status === 403) {
+      mostrarLogin(res.status === 403 ? 'Seu usuário não tem acesso à consulta de integrações.' : '');
+      return;
+    }
+    if (!res.ok) throw Error('Consulta indisponível.');
+    const d = await res.json();
+    if (seq !== sequence) return;
+    el('acesso').hidden = true;
+    el('consulta').hidden = el('sair').hidden = false;
+    el('msg').textContent = 'Total da origem: ' + d.total + ' pedidos · ' + d.comExame + ' com exame · ' + (d.total - d.comExame) + ' sem número de exame.';
+    for (const r of d.items) {
+      const tr = tbody.insertRow();
+      for (const v of [r.item, r.paciente, data(r.pedido), data(r.importacao), r.exame, r.situacao]) tr.insertCell().textContent = v || '—';
+    }
+    el('pag').textContent = d.items.length ? 'Página ' + page : 'Nenhum pedido encontrado';
+    el('ant').disabled = page === 1;
+    el('prox').disabled = !d.proxima;
+  } catch {
+    if (seq !== sequence) return;
+    if (el('consulta').hidden) mostrarLogin('Consulta indisponível. Tente novamente.');
+    else el('msg').textContent = 'Consulta indisponível. Tente novamente.';
+  }
+}
+el('f').onsubmit = e => { e.preventDefault(); page = 1; listar(); };
+el('origem').onchange = () => { page = 1; listar(); };
+el('ant').onclick = () => { page--; listar(); };
+el('prox').onclick = () => { page++; listar(); };
+listar();
+</script></body></html>

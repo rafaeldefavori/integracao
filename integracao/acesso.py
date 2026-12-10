@@ -11,6 +11,12 @@ class Login(BaseModel):
     user:str=Field(min_length=1,max_length=20)
     password:str=Field(min_length=1,max_length=256)
 
+def verificar_credencial(c, user, password):
+    u = c.execute('SELECT Id_Usuario,Senha_Usuario,trocar_senha FROM dbo.T_Usuarios WHERE Id_Usuario=? AND ativo=1', user).fetchone()
+    if u and u[1] and hmac.compare_digest(digest(u[1]), digest(password)):
+        return u[0], bool(u[2])
+    return None
+
 def session(c,req):
     token=req.cookies.get(COOKIE,'')
     if len(token)!=64:return None
@@ -36,9 +42,9 @@ def login(body:Login,request:Request,response:Response):
         if c.execute("SELECT COUNT(*) FROM dbo.IntegradorReqLogin WITH(UPDLOCK,HOLDLOCK) WHERE chave=? OR ip=?",key,ip[:64]).fetchval()>=30:
             raise HTTPException(429,'Aguarde antes de tentar novamente.')
         c.execute('INSERT dbo.IntegradorReqLogin(chave,ip) VALUES(?,?)',key,ip[:64])
-        u=c.execute('SELECT Id_Usuario,Senha_Usuario,trocar_senha FROM dbo.T_Usuarios WHERE Id_Usuario=? AND ativo=1',user).fetchone()
-        ok=u and u[1] and hmac.compare_digest(digest(u[1]),digest(body.password))
-        expired=bool(ok and u[2]);denied=False
+        u=verificar_credencial(c,user,body.password)
+        ok=u is not None
+        expired=bool(ok and u[1]);denied=False
         if ok and not expired:
             try:access(c,u[0])
             except HTTPException:denied=True

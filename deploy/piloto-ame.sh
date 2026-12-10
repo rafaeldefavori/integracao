@@ -22,7 +22,7 @@ tls=()
 if [[ -r /etc/iap-cassetes/ca.crt ]]; then tls+=(--cacert /etc/iap-cassetes/ca.crt); fi
 url=https://192.168.0.66:7444/integracao/
 for _ in {1..15}; do
-    if curl --noproxy '*' "${tls[@]}" -fsS --max-time 4 "$url" | grep -Fq 'Consulta de pedidos AME' &&
+    if curl --noproxy '*' "${tls[@]}" -fs --max-time 4 "$url" | grep -Fq 'Acesso às integrações' &&
        [[ $(curl --noproxy '*' "${tls[@]}" -sS --max-time 4 -o /dev/null -w '%{http_code}' "${url}pedidos?origem=1") == 401 ]]; then
         echo "Piloto pronto: $url"
         exit 0

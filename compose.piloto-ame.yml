@@ -5,6 +5,9 @@ services:
     command: ["uvicorn","integracao.piloto_ame:app","--host","0.0.0.0","--port","8080","--no-access-log"]
     environment:
       INTEGRACAO_ODBC: ${PILOTO_AME_ODBC:?use deploy/piloto-ame.sh}
+      PUBLIC_ORIGIN: https://192.168.0.66:7444
+    tmpfs:
+      - /run/iap-integracao:uid=65534,gid=65534,mode=0700
     restart: unless-stopped
   https:
     image: nginx:stable-alpine
